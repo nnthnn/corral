@@ -382,14 +382,16 @@ describe("PrPane", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("shows Ready to merge when there are no checks or required reviews", () => {
+  it("shows Ready to merge when there are no checks or required reviews", async () => {
     useStore.setState({
       prDetailsByWtId: new Map([
         ["corral/hulling", { ...details, review_decision: "", reviews: [] }],
       ]),
     });
     render(<PrPane wt={wt} />);
-    expect(screen.getByText("Ready to merge")).toBeInTheDocument();
+    // Deferred until `pr_checks` has answered: an empty list before the fetch
+    // resolves means "not fetched yet", not "no CI configured".
+    await screen.findByText("Ready to merge");
     expect(
       screen.getByText("No required checks or reviews."),
     ).toBeInTheDocument();
@@ -478,6 +480,65 @@ describe("PrPane", () => {
       />,
     );
     expect(screen.getByText("#42")).toBeInTheDocument();
+  });
+
+  it("doesn't claim Ready to merge before the checks fetch settles", () => {
+    useStore.setState({
+      // Details already known, review policy satisfied — the only thing
+      // missing is this render's own `pr_checks` result.
+      prDetailsByWtId: new Map([
+        ["corral/hulling", { ...details, review_decision: "", reviews: [] }],
+      ]),
+      prInfoByWtId: new Map([
+        [
+          "corral/hulling",
+          { number: 1, url: "https://x/pr/1", state: "open", is_draft: false },
+        ],
+      ]),
+    });
+    render(<PrPane wt={wt} />);
+    // Details are in, but this render's `pr_checks` hasn't resolved.
+    expect(screen.queryByText("Ready to merge")).not.toBeInTheDocument();
+    expect(screen.getByText("Loading checks…")).toBeInTheDocument();
+  });
+
+  it("takes a failing verdict from the poll's pr_checks while the live fetch is pending", () => {
+    render(
+      <PrPane
+        wt={{
+          ...wt,
+          pr_state: {
+            number: 9,
+            url: "https://x/pr/9",
+            state: "open",
+            is_draft: false,
+          },
+          pr_checks: { total: 3, pending: 0, failed: 2 },
+        }}
+      />,
+    );
+    expect(screen.getByText("Checks failed")).toBeInTheDocument();
+    // The poll only counts terminal failures, so one of the three is spent.
+    expect(screen.getByText("1/3 passed")).toBeInTheDocument();
+  });
+
+  it("says Merged, not Open pull request, once a merged PR is known", () => {
+    render(
+      <PrPane
+        wt={{
+          ...wt,
+          pr_state: {
+            number: 3,
+            url: "https://x/pr/3",
+            state: "merged",
+            is_draft: false,
+          },
+        }}
+      />,
+    );
+    // Once in the status chip, once as the verdict headline.
+    expect(screen.getAllByText("Merged")).toHaveLength(2);
+    expect(screen.queryByText("Open pull request")).not.toBeInTheDocument();
   });
 
   it("shows a Ready for review button for a draft PR, and calls markPrReady", () => {

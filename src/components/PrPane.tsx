@@ -25,11 +25,23 @@ import {
   markPrReady,
 } from "../lib/checks";
 import { useStore } from "../store";
-import type { CheckRun, PrComment, PrInfo, PrReview, Worktree } from "../types";
+import type {
+  CheckRun,
+  ChecksSummary,
+  PrComment,
+  PrInfo,
+  PrReview,
+  Worktree,
+} from "../types";
 import { relativeTime, resolvePrInfo, wtId } from "../utils";
 import { Button } from "./Button";
 import { LassoSpinner } from "./LassoSpinner";
 import { MarkdownPreview } from "./MarkdownPreview";
+
+/** "Nothing known about this PR's checks yet" — distinct from a fetched,
+ * genuinely empty list only via `checksKnown`, so callers must not treat a
+ * zero `total` here as "no CI configured". */
+const ZERO_CHECKS: ChecksSummary = { total: 0, pending: 0, failed: 0 };
 
 const PR_STATUS_LABEL: Record<"draft" | PrInfo["state"], string> = {
   draft: "Draft",
@@ -378,13 +390,28 @@ export function PrPane({
   const [checksOpen, setChecksOpen] = useState(false);
   const [approvalsOpen, setApprovalsOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  // Whether this PR's check runs have *settled* — a `pr_checks` fetch for it
+  // has resolved (possibly empty: a repo with no CI configured).
+  // `checksByWtId` alone can't tell "fetched, no CI" from "not fetched yet",
+  // and the verdict below must not call a mid-fetch list green. Only ever set
+  // to `true` (a stale `refresh()` closure can't wrongly clear it) and keyed
+  // by the worktree below.
+  const [checksFetchedForId, setChecksFetchedForId] = useState<string | null>(
+    null,
+  );
+  const checksFetched = checksFetchedForId === id;
   const [refreshError, setRefreshError] = useState(false);
   const commentsRef = useRef<HTMLElement>(null);
 
   function refresh() {
     setRefreshing(true);
     Promise.all([fetchPrDetails(wt), fetchPrChecks(wt)])
-      .then(([detailsOk, checksOk]) => setRefreshError(!detailsOk || !checksOk))
+      .then(([detailsOk, checksOk]) => {
+        setRefreshError(!detailsOk || !checksOk);
+        // A *rejected* fetch leaves whatever was cached in place, so only a
+        // successful one is evidence that the (possibly empty) list is real.
+        if (checksOk) setChecksFetchedForId(id);
+      })
       .finally(() => setRefreshing(false));
   }
 
@@ -407,7 +434,45 @@ export function PrPane({
   ).length;
   const pending = checkList.filter((c) => c.bucket === "pending").length;
   const total = checkList.length;
-  const checksRunning = checksArePending(checkList);
+  // A PR is now shown as soon as the coarse background poll knows about it
+  // (`resolvePrInfo`), so this pane routinely opens before its own live
+  // `pr_checks` fetch has run — and that fetch and the `pr_details` one settle
+  // independently. An empty `checksByWtId` therefore often means "not fetched
+  // yet", not "no checks configured": fall back to the poll's coarse summary
+  // (`checks.ts`'s `summarizeChecks` mirrors the backend's) so the verdict and
+  // the Checks column don't claim "Ready to merge / No checks" for a PR whose
+  // CI is actually failing or still running.
+  const polledChecks = wt.pr_checks ?? null;
+  // Whether anything is actually known about this PR's checks at all. This is
+  // checked *first*: without it, an empty list is indistinguishable from
+  // "fetched, no CI configured", and a "0 failed" summary would read as green.
+  // `checksFetched` covers "the live fetch succeeded and returned nothing";
+  // the poll's summary covers a pane opened on a worktree whose live fetch
+  // hasn't run (or is still running) this app-run.
+  const checksKnown = total > 0 || checksFetched || !!polledChecks;
+  const checksSummary: ChecksSummary =
+    total > 0 ? { total, pending, failed } : (polledChecks ?? ZERO_CHECKS);
+  // Proportions for the Checks bar, from whichever source is authoritative.
+  // The poll only counts *terminal* failures, so its "not failed" counts are
+  // split as pass or pending — an in-flight run must not read as green.
+  const passedCount =
+    total > 0
+      ? passed
+      : checksSummary.total - checksSummary.pending - checksSummary.failed;
+  const failedCount = total > 0 ? failed : checksSummary.failed;
+  const settledPct =
+    checksSummary.total > 0 ? (passedCount / checksSummary.total) * 100 : 0;
+  const failedPct =
+    checksSummary.total > 0 ? (failedCount / checksSummary.total) * 100 : 0;
+  const checksColumn = !checksKnown
+    ? "Loading…"
+    : checksSummary.total === 0
+      ? "No checks"
+      : `${passedCount}/${checksSummary.total} passed`;
+  // Either source can say "something is still running": the live list names
+  // pending runs, the poll only counts them.
+  const checksRunning =
+    checksArePending(checkList) || checksSummary.pending > 0;
   const comments = details?.comments ?? [];
   // Reviews arrive oldest-first, so writing in order leaves each reviewer's
   // latest state in the map — GitHub shows one row per reviewer, not one per
@@ -425,39 +490,70 @@ export function PrPane({
   // The one-line verdict GitHub puts above the Checks/Comments/Approvals
   // columns. Checks are the only signal corral can act on; the review decision
   // just tells you whether GitHub is still waiting on a human.
-  let headline = "Open pull request";
-  let subtitle = "Open the pull request on GitHub for the full detail.";
+  //
+  // This pane now opens as soon as the coarse background poll knows the PR
+  // (`resolvePrInfo`), so `details` and the live `checkList` are routinely
+  // empty on first render. A green verdict therefore needs positive evidence
+  // (`checksKnown`: the live fetch *or* the poll's coarse `wt.pr_checks`).
+  // Without it, "0 failed" only means "nothing fetched yet", so say so instead
+  // of claiming "Ready to merge".
+  let headline: string;
+  let subtitle: string;
   let tone: "success" | "warning" | "danger" | "muted" = "muted";
-  if (failed > 0) {
-    headline = "Checks failed";
-    subtitle = `${failed} check${failed === 1 ? "" : "s"} did not pass.`;
-    tone = "danger";
-  } else if (changesRequested) {
+  const failedSummary = checksSummary.failed;
+  if (changesRequested) {
     headline = "Changes requested";
     subtitle = "A reviewer requested changes before this can merge.";
+    tone = "danger";
+  } else if (failedSummary > 0) {
+    headline = "Checks failed";
+    subtitle =
+      total > 0
+        ? // Live check runs can name the failures; the coarse poll only counts.
+          `${failedSummary} check${failedSummary === 1 ? "" : "s"} did not pass.`
+        : `${failedSummary} check${failedSummary === 1 ? "" : "s"} did not pass. Open the pull request on GitHub for the details.`;
     tone = "danger";
   } else if (approvalRequired) {
     headline = "Approval required";
     subtitle = "Request another approving review before this can merge.";
     tone = "warning";
-  } else if (pending > 0) {
+  } else if (checksSummary.pending > 0) {
     headline = "Checks in progress";
     subtitle = "Some checks are still running.";
     tone = "warning";
-  } else if (approved) {
-    headline = total > 0 ? "All checks have passed" : "Approved";
-    subtitle = total > 0 ? "Approved and all checks have passed." : "Approved.";
+  } else if (prInfo?.state === "merged") {
+    headline = "Merged";
+    subtitle = "This pull request has been merged.";
     tone = "success";
-  } else if (total > 0) {
+  } else if (prInfo?.state === "closed") {
+    headline = "Closed without merging";
+    subtitle = "This pull request was closed and not merged.";
+    tone = "muted";
+  } else if (!checksKnown) {
+    // No check data from either source yet — `refresh()` is still in flight.
+    headline = "Loading checks…";
+    subtitle = "Fetching this pull request's check runs from GitHub.";
+    tone = "muted";
+  } else if (approved) {
+    headline = checksSummary.total > 0 ? "All checks have passed" : "Approved";
+    subtitle =
+      checksSummary.total > 0
+        ? "Approved and all checks have passed."
+        : "Approved.";
+    tone = "success";
+  } else if (checksSummary.total > 0) {
     // No review required (the common case) and CI is green.
     headline = "All checks have passed";
     subtitle = "No review required. Ready to merge.";
     tone = "success";
-  } else if (details) {
-    // No required checks and no required review.
-    headline = "Ready to merge";
-    subtitle = "No required checks or reviews.";
-    tone = "success";
+  } else {
+    // No required checks and no required review. Requires `details`: without
+    // them the review decision is simply unknown, not "not required".
+    headline = details ? "Ready to merge" : "Open pull request";
+    subtitle = details
+      ? "No required checks or reviews."
+      : "Open the pull request on GitHub for the full detail.";
+    tone = details ? "success" : "muted";
   }
 
   const SummaryIcon =
@@ -603,7 +699,7 @@ export function PrPane({
             >
               <SummarySegment
                 label="Checks"
-                detail={total === 0 ? "No checks" : `${passed}/${total} passed`}
+                detail={checksColumn}
                 ariaLabel="Checks"
                 icon={
                   checksOpen ? (
@@ -615,14 +711,8 @@ export function PrPane({
                 onClick={() => setChecksOpen((open) => !open)}
               >
                 <Bar>
-                  <BarFill
-                    pct={total === 0 ? 0 : (passed / total) * 100}
-                    tone="success"
-                  />
-                  <BarFill
-                    pct={total === 0 ? 0 : (failed / total) * 100}
-                    tone="danger"
-                  />
+                  <BarFill pct={settledPct} tone="success" />
+                  <BarFill pct={failedPct} tone="danger" />
                 </Bar>
               </SummarySegment>
 

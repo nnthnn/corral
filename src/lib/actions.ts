@@ -159,6 +159,12 @@ function finishRowExit(id: string): void {
   // `prInfoByWtId`) plus dead checks and Run/Setup output — so sweep the whole
   // set rather than the handful this used to delete. `removingIds` is
   // deliberately kept: the sidebar row's exit animation still depends on it.
+  //
+  // `prInfoByWtId` is only the *live* per-worktree cache. `resolvePrInfo` also
+  // falls back to `wt.pr_state`, so this sweep alone isn't what clears a
+  // reused id's stale PR: that comes from `pr_poll`'s removal eviction plus
+  // `list_worktrees` rebuilding `pr_state` from the (now empty) cache. Keep
+  // this entry anyway — it's the live half of the same invariant.
   useStore.setState({
     sessions: withoutKey(s.sessions, id),
     unreadOutput: withoutMember(s.unreadOutput, id),
