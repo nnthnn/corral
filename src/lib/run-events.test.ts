@@ -47,6 +47,23 @@ describe("initRun", () => {
     expect(state?.exit_code).toBe(0);
   });
 
+  it("keeps the previous run's exit code when output arrives after a missed exit", async () => {
+    await initRun();
+    useStore.setState({
+      run: new Map([
+        ["corral/weeding", { output: [104], running: true, exit_code: 0 }],
+      ]),
+    });
+    listeners.get("run-output")?.({
+      payload: { key: "corral/weeding", data: "IQ==" },
+    });
+
+    const state = useStore.getState().run.get("corral/weeding");
+    expect(state?.output).toEqual([104, 33]);
+    expect(state?.running).toBe(true);
+    expect(state?.exit_code).toBe(0);
+  });
+
   it("caps retained output instead of growing unbounded", async () => {
     await initRun();
     const cap = 1024 * 1024;

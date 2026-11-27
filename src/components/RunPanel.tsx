@@ -78,13 +78,21 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     // Reattach: a panel mounted after navigating away and back has no
     // in-memory entry yet (the event listeners only ever append to an
     // existing one), so fetch the backend's retained state directly.
-    if (!useStore.getState().run.has(id)) {
+    //
+    // Also refetch an entry that still *looks* running: the backend is the
+    // authority on liveness, and a missed `run-exit` (a torn-down listener on
+    // a dev reload, say) would otherwise leave the store stuck `running: true`
+    // with nothing to clear it, since the entry already exists.
+    const existing = useStore.getState().run.get(id);
+    if (!existing || existing.running) {
       invoke("get_run_output", { key: id })
         .then((fetched) => {
           if (!fetched) return;
           // Live events can create the entry while this fetch is in flight;
           // installing the older snapshot would clobber the bytes they added.
-          if (useStore.getState().run.has(id)) return;
+          // But an entry they left looking running gets the backend's verdict.
+          const current = useStore.getState().run.get(id);
+          if (current && !current.running) return;
           const run = new Map(useStore.getState().run);
           run.set(id, fetched);
           useStore.setState({ run });

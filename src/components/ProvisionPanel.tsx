@@ -53,19 +53,25 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     // app restart, for output still retained in the backend's in-memory
     // registry) has no in-memory entry yet — the event listeners only ever
     // append to an existing one — so fetch the backend's retained state
-    // directly.
-    if (useStore.getState().provisioning.has(id)) return;
-    invoke("get_provision_output", { key: id })
-      .then((fetched) => {
-        if (!fetched) return;
-        // Live events can create the entry while this fetch is in flight;
-        // installing the older snapshot would clobber the bytes they added.
-        if (useStore.getState().provisioning.has(id)) return;
-        const provisioning = new Map(useStore.getState().provisioning);
-        provisioning.set(id, fetched);
-        useStore.setState({ provisioning });
-      })
-      .catch((err) => showError(`Setup output wouldn't load: ${err}`));
+    // directly. An entry that still looks running is refetched too: the
+    // backend owns liveness, and a missed `provision-exit` would otherwise
+    // leave it stuck (see `RunPanel`'s identical guard).
+    const existing = useStore.getState().provisioning.get(id);
+    if (!existing || existing.running) {
+      invoke("get_provision_output", { key: id })
+        .then((fetched) => {
+          if (!fetched) return;
+          // Live events can create the entry while this fetch is in flight;
+          // installing the older snapshot would clobber the bytes they added.
+          // But an entry they left looking running gets the backend's verdict.
+          const current = useStore.getState().provisioning.get(id);
+          if (current && !current.running) return;
+          const provisioning = new Map(useStore.getState().provisioning);
+          provisioning.set(id, fetched);
+          useStore.setState({ provisioning });
+        })
+        .catch((err) => showError(`Setup output wouldn't load: ${err}`));
+    }
   }, [id]);
 
   // Create the terminal (once per worktree id) and write any newly-arrived

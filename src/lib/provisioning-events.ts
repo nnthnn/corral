@@ -24,8 +24,9 @@ function appendOutput(
 ): ProvisionState {
   return {
     ...appendBoundedOutput(prev, data, MAX_PROVISION_OUTPUT_BYTES),
+    // See `run-events.ts`'s `appendOutput` — same reasoning.
     running: true,
-    exit_code: null,
+    exit_code: prev?.exit_code ?? null,
   };
 }
 

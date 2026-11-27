@@ -18,8 +18,12 @@ interface ExitEvent {
 function appendOutput(prev: RunState | undefined, data: number[]): RunState {
   return {
     ...appendBoundedOutput(prev, data, MAX_RUN_OUTPUT_BYTES),
+    // Output only arrives from a live process, so this is a safe liveness
+    // signal. `exit_code` is inherited rather than reset, so an append can't
+    // erase how the *previous* run ended if that run's exit event was missed
+    // (see `RunPanel`'s reattach guard).
     running: true,
-    exit_code: null,
+    exit_code: prev?.exit_code ?? null,
   };
 }
 
