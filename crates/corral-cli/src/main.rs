@@ -42,11 +42,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Create a worktree (branch feat/<feature>) and launch claude inside it.
-    /// Omit `feature` to get an auto-picked placeholder name.
+    /// Create a worktree (branch feat/<slug>) and launch claude inside it.
+    /// Pass a title like "Fix Login Timeout" to name it up front (the folder
+    /// and branch slug are derived from it); omit it to get an auto-picked
+    /// placeholder name for the agent to rename.
     New {
         project: String,
-        feature: Option<String>,
+        name: Option<String>,
         /// Create the worktree but don't launch claude.
         #[arg(long)]
         no_agent: bool,
@@ -206,9 +208,9 @@ fn main() -> Result<()> {
     match cli.command {
         Commands::New {
             project,
-            feature,
+            name,
             no_agent,
-        } => cmd_new(&project, feature.as_deref(), no_agent),
+        } => cmd_new(&project, name.as_deref(), no_agent),
         Commands::List => cmd_list(),
         Commands::Open { feature, project } => cmd_open(&feature, project.as_deref()),
         Commands::Done {
@@ -232,18 +234,52 @@ fn main() -> Result<()> {
     }
 }
 
-fn cmd_new(project: &str, feature: Option<&str>, no_agent: bool) -> Result<()> {
+/// Split a `corral new` name into the physical feature slug and an optional
+/// display title. A slug-shaped name (`fix-login-timeout`, `weaning`) stays a
+/// placeholder — an agent launched there renames itself once it knows the
+/// task — while a title-shaped one (`Fix Login Timeout`, `fix login timeout`)
+/// is slugified for the folder/branch and saved as the human-readable title
+/// up front. Mirrors `corral rename`'s title semantics without a second
+/// argument.
+fn title_and_feature(input: &str) -> Result<(String, Option<String>)> {
+    let trimmed = input.trim();
+    let feature = corral_core::names::slugify(trimmed);
+    if feature.is_empty() {
+        anyhow::bail!("invalid worktree name {input:?}");
+    }
+    let title_shaped = trimmed != feature
+        && (trimmed.chars().any(char::is_whitespace) || trimmed.chars().any(char::is_uppercase));
+    Ok((feature, title_shaped.then(|| trimmed.to_string())))
+}
+
+fn cmd_new(project: &str, name: Option<&str>, no_agent: bool) -> Result<()> {
     let generated;
-    let feature = match feature {
-        Some(f) => f,
+    let parsed;
+    let (feature, title): (&str, Option<String>) = match name {
+        Some(name) => {
+            let (feature, title) = title_and_feature(name)?;
+            parsed = feature;
+            (&parsed, title)
+        }
         None => {
             generated = corral_core::names::generate(project).context("picking a feature name")?;
             println!("picked feature name: {generated}");
-            &generated
+            (&generated, None)
         }
     };
     let wt = worktree::create(project, feature)
         .with_context(|| format!("creating worktree {project}/{feature}"))?;
+
+    // Save the display title before anything can observe the worktree, so the
+    // GUI's create-triggered reload paints the human name immediately.
+    // Best-effort like `rename`: the worktree already exists, and a store
+    // failure shouldn't turn a successful create into an error.
+    if let Some(title) = title.as_deref() {
+        let key = corral_core::agent_session::key(project, feature);
+        if let Err(e) = corral_core::worktree_settings::set_title(&key, title) {
+            eprintln!("warning: failed to save worktree title: {e}");
+        }
+    }
     println!("→ {}", wt.path.display());
 
     if no_agent {
@@ -273,9 +309,10 @@ fn cmd_new(project: &str, feature: Option<&str>, no_agent: bool) -> Result<()> {
         .arg(corral_core::onboarding::system_prompt(
             project,
             feature,
-            // `corral new` just created this worktree, so it's still on its
-            // placeholder name — `wt.title` is empty here.
-            &wt.title,
+            // The freshly-created `wt` has an empty title; pass the one saved
+            // above (or "" for a placeholder) so an explicitly named worktree
+            // isn't told to rename itself again.
+            title.as_deref().unwrap_or(""),
             &settings.extra_instructions,
             settings.co_author_trailer,
             &project_settings.project_prompt,
@@ -636,6 +673,34 @@ fn try_notify_hook(event: &HookEvent) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_shaped_new_name_sets_a_title_and_slugifies_the_feature() {
+        let (feature, title) = title_and_feature("Fix Login Timeout").unwrap();
+        assert_eq!(feature, "fix-login-timeout");
+        assert_eq!(title.as_deref(), Some("Fix Login Timeout"));
+    }
+
+    #[test]
+    fn lowercase_words_with_spaces_are_still_a_title() {
+        let (feature, title) = title_and_feature("fix login timeout").unwrap();
+        assert_eq!(feature, "fix-login-timeout");
+        assert_eq!(title.as_deref(), Some("fix login timeout"));
+    }
+
+    #[test]
+    fn slug_shaped_new_name_stays_a_placeholder() {
+        for name in ["fix-login-timeout", "weaning", "  weaning  "] {
+            let (feature, title) = title_and_feature(name).unwrap();
+            assert_eq!(feature, name.trim());
+            assert!(title.is_none(), "{name:?} should not produce a title");
+        }
+    }
+
+    #[test]
+    fn new_name_without_slug_characters_is_rejected() {
+        assert!(title_and_feature(" -- ").is_err());
+    }
 
     #[test]
     fn parse_hook_input_extracts_the_cwd_field() {

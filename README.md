@@ -126,8 +126,8 @@ gibberish.
 
 ```fish
 cargo run -p corral-cli -- list           # or build & use `corral` directly
-corral new <project> <feature>            # create worktree + launch the agent
-corral new <project> <feature> --no-agent # create worktree only
+corral new <project> <title>              # create worktree + launch the agent (slug derived from title)
+corral new <project> <title> --no-agent   # create worktree only
 corral list                               # show all worktrees + git status
 corral open <feature>                     # open the worktree in Zed
 corral rename "<title>"                   # rename the current worktree (slugified from the title)
@@ -141,6 +141,12 @@ corral config reset                       # revert to the default (~/corral)
 corral awake -- <command>                 # run a command under a sleep/idle inhibitor
 corral doctor                             # paste-able machine/state snapshot for bug reports
 ```
+
+`corral new` treats its name argument as a title: `corral new corral "Fix Login
+Timeout"` creates `feat/fix-login-timeout` (folder `fix-login-timeout`) and
+saves "Fix Login Timeout" as the sidebar name. A slug-shaped name such as
+`fix-login-timeout` is kept as a placeholder for the agent to rename, and
+omitting the argument picks one automatically.
 
 `corral doctor` prints a read-only snapshot of the machine as corral sees it:
 resolved agent/git/`gh` executables and versions, desktop + WebKit versions,
