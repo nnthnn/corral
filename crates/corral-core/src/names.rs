@@ -118,6 +118,26 @@ pub fn slugify(input: &str) -> String {
     slug.trim_end_matches('-').to_string()
 }
 
+/// Render a slug as a display title: `fix-login-timeout` becomes `Fix Login
+/// Timeout`, `weaning` becomes `Weaning`. Only each word's first letter is
+/// upper-cased, so this is [`slugify`]'s rough inverse — it can't recover
+/// intentional capitalisation (an acronym slugged as `fix-http-timeout` comes
+/// back as `Fix Http Timeout`; type the title in that case and it's kept as
+/// written).
+pub fn titleize(slug: &str) -> String {
+    slug.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,5 +160,17 @@ mod tests {
     #[test]
     fn slugify_of_empty_input_is_empty() {
         assert_eq!(slugify(""), "");
+    }
+
+    #[test]
+    fn titleize_uppercases_each_word() {
+        assert_eq!(titleize("fix-login-timeout"), "Fix Login Timeout");
+        assert_eq!(titleize("weaning"), "Weaning");
+        assert_eq!(titleize("a-b"), "A B");
+    }
+
+    #[test]
+    fn titleize_of_empty_input_is_empty() {
+        assert_eq!(titleize(""), "");
     }
 }

@@ -142,11 +142,13 @@ corral awake -- <command>                 # run a command under a sleep/idle inh
 corral doctor                             # paste-able machine/state snapshot for bug reports
 ```
 
-`corral new` treats its name argument as a title: `corral new corral "Fix Login
-Timeout"` creates `feat/fix-login-timeout` (folder `fix-login-timeout`) and
-saves "Fix Login Timeout" as the sidebar name. A slug-shaped name such as
-`fix-login-timeout` is kept as a placeholder for the agent to rename, and
-omitting the argument picks one automatically.
+`corral new` names the worktree: `corral new corral "Fix Login Timeout"`
+creates `feat/fix-login-timeout` (folder `fix-login-timeout`) and saves "Fix
+Login Timeout" as the sidebar name. A slug works too — `corral new corral
+fix-login-timeout` keeps that slug for the branch and folder and title-cases it
+to "Fix Login Timeout" in the sidebar. Omitting the argument still picks a
+placeholder (a farm chore like `weaning`) for the agent to rename once it knows
+the task.
 
 `corral doctor` prints a read-only snapshot of the machine as corral sees it:
 resolved agent/git/`gh` executables and versions, desktop + WebKit versions,
