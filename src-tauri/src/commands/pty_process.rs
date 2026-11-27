@@ -24,7 +24,7 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use super::StrErr;
+use super::{CappedBuffer, StrErr};
 
 /// Generous fixed size for a command's PTY — resized to the actual viewer
 /// once the frontend mounts its terminal (see [`resize`]).
@@ -35,9 +35,8 @@ const INITIAL_PTY_SIZE: PtySize = PtySize {
     pixel_height: 0,
 };
 
-#[derive(Default)]
 struct Inner {
-    output: Vec<u8>,
+    output: CappedBuffer,
     running: bool,
     exit_code: Option<i32>,
 }
@@ -64,11 +63,13 @@ fn failed_run(
     message: String,
 ) {
     tracing::warn!("{event_prefix}: {message}");
+    let mut output = CappedBuffer::new(super::MAX_PTY_OUTPUT_BUFFER);
+    output.push(message.as_bytes());
     let run = Arc::new(Run {
         child: Mutex::new(None),
         master: Mutex::new(None),
         inner: Mutex::new(Inner {
-            output: message.into_bytes(),
+            output,
             running: false,
             exit_code: None,
         }),
@@ -199,7 +200,7 @@ pub fn start(
         child: Mutex::new(Some(child)),
         master: Mutex::new(Some(pair.master)),
         inner: Mutex::new(Inner {
-            output: Vec::new(),
+            output: CappedBuffer::new(super::MAX_PTY_OUTPUT_BUFFER),
             running: true,
             exit_code: None,
         }),
@@ -209,11 +210,7 @@ pub fn start(
     std::thread::spawn(move || {
         let output_event = format!("{event_prefix}-output");
         stream_output(reader, |chunk| {
-            super::append_capped(
-                &mut run.inner.lock().output,
-                chunk,
-                super::MAX_PTY_OUTPUT_BUFFER,
-            );
+            run.inner.lock().output.push(chunk);
             let _ = app.emit(
                 &output_event,
                 OutputEvent {
@@ -277,7 +274,7 @@ pub fn get_output(registry: &Registry, key: &str) -> Option<PtyProcessState> {
     registry.runs.lock().get(key).map(|run| {
         let inner = run.inner.lock();
         PtyProcessState {
-            output: inner.output.clone(),
+            output: inner.output.to_vec(),
             running: inner.running,
             exit_code: inner.exit_code,
         }
@@ -348,7 +345,7 @@ mod tests {
             child: Mutex::new(Some(child)),
             master: Mutex::new(Some(master)),
             inner: Mutex::new(Inner {
-                output: Vec::new(),
+                output: CappedBuffer::new(1024),
                 running: true,
                 exit_code: None,
             }),
@@ -374,7 +371,7 @@ mod tests {
             child: Mutex::new(Some(child)),
             master: Mutex::new(Some(master)),
             inner: Mutex::new(Inner {
-                output: Vec::new(),
+                output: CappedBuffer::new(1024),
                 running: true,
                 exit_code: None,
             }),
@@ -401,11 +398,13 @@ mod tests {
     #[test]
     fn get_output_returns_a_snapshot_of_retained_state() {
         let registry = Registry::default();
+        let mut output = CappedBuffer::new(1024);
+        output.push(b"hi");
         let run = Arc::new(Run {
             child: Mutex::new(None),
             master: Mutex::new(None),
             inner: Mutex::new(Inner {
-                output: b"hi".to_vec(),
+                output,
                 running: false,
                 exit_code: Some(0),
             }),
