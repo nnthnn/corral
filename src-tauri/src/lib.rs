@@ -33,10 +33,10 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 /// anything else — including unknown/future desktop environments — defaults
 /// to real decorations rather than guessing wrong toward "hide everything."
 ///
-/// Only Linux calls this — `should_decorate`'s non-Linux branch is a constant
-/// `true` — so it doesn't exist in a non-Linux build at all; the `cfg` is what
-/// keeps it from being an unused item there. `test` is included so the unit
-/// tests below compile and run on every platform.
+/// Only Linux calls this, so it isn't compiled anywhere else — that's what
+/// keeps it from being an unused item on macOS, where `should_decorate` is a
+/// constant `true`. `test` is included so the unit tests below compile and run
+/// on every platform.
 #[cfg(any(target_os = "linux", test))]
 fn decorations_for_desktop(current_desktop: Option<&str>) -> bool {
     // The tiling-WM list lives in `corral_core::diagnostics` so `corral

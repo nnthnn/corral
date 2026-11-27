@@ -51,10 +51,11 @@ pub(crate) const MAX_PTY_OUTPUT_BUFFER: usize = 32 * 1024 * 1024;
 ///
 /// Trimming happens *before* appending (and the dead prefix is flushed in the
 /// same call), so the backing `Vec`'s length stays within
-/// `max_len + max_len/4` rather than transiently doubling. Its *capacity*
-/// can still reach 2× `max_len`, since `Vec` grows by doubling the first time
-/// the length crosses `max_len`; that's the price of keeping the retained
-/// bytes contiguous.
+/// `max_len + max_len/4` rather than transiently doubling. Its *capacity* is
+/// less tidy: `Vec` grows by doubling the first time the length crosses
+/// `max_len`, and an oversized single chunk can overshoot that point first, so
+/// expect up to roughly `2 × max_len` plus a chunk that large — that's the
+/// price of keeping the retained bytes contiguous.
 pub(crate) struct CappedBuffer {
     bytes: Vec<u8>,
     /// Index of the first live byte in `bytes`; everything before it is dead.
@@ -64,6 +65,10 @@ pub(crate) struct CappedBuffer {
 
 impl CappedBuffer {
     pub(crate) fn new(max_len: usize) -> Self {
+        assert!(
+            max_len > 0,
+            "CappedBuffer needs a nonzero cap to retain anything"
+        );
         Self {
             bytes: Vec::new(),
             head: 0,
@@ -178,9 +183,9 @@ mod tests {
 
     #[test]
     fn capped_buffer_with_zero_capacity_keeps_nothing() {
-        let mut buffer = CappedBuffer::new(0);
-        buffer.push(b"ignored");
-        assert!(buffer.as_slice().is_empty());
+        // A zero cap is a programmer error, not a quiet "disable": every push
+        // would drain the dead prefix (`head >= 0` always holds) for nothing.
+        assert!(std::panic::catch_unwind(|| CappedBuffer::new(0)).is_err());
     }
 
     #[test]

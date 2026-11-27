@@ -522,6 +522,69 @@ describe("PrPane", () => {
     expect(screen.getByText("1/3 passed")).toBeInTheDocument();
   });
 
+  it("doesn't keep a stale polled verdict once the live checks have settled", () => {
+    // Live list all-pass, so `usePrChecksPolling` stopped polling — but the
+    // coarse poll's cached summary still says 2 pending. The header must not
+    // contradict the Checks column with a "still running" chip forever.
+    useStore.setState({
+      checksByWtId: new Map([
+        [
+          "corral/hulling",
+          [
+            { name: "build", workflow: "ci", bucket: "pass", url: "u1" },
+            { name: "test", workflow: "ci", bucket: "pass", url: "u2" },
+            { name: "lint", workflow: "ci", bucket: "pass", url: "u3" },
+          ] as CheckRun[],
+        ],
+      ]),
+    });
+    render(
+      <PrPane
+        wt={{
+          ...wt,
+          pr_state: {
+            number: 9,
+            url: "https://x/pr/9",
+            state: "open",
+            is_draft: false,
+          },
+          pr_checks: { total: 3, pending: 2, failed: 0 },
+        }}
+      />,
+    );
+    expect(screen.getByText("All checks have passed")).toBeInTheDocument();
+    expect(screen.getByText("3/3 passed")).toBeInTheDocument();
+    expect(screen.queryByText("Checks running")).not.toBeInTheDocument();
+  });
+
+  it("doesn't say Checks failed beside a merged PR", () => {
+    useStore.setState({
+      checksByWtId: new Map([
+        [
+          "corral/hulling",
+          [
+            { name: "build", workflow: "ci", bucket: "fail", url: "u1" },
+          ] as CheckRun[],
+        ],
+      ]),
+    });
+    render(
+      <PrPane
+        wt={{
+          ...wt,
+          pr_state: {
+            number: 3,
+            url: "https://x/pr/3",
+            state: "merged",
+            is_draft: false,
+          },
+        }}
+      />,
+    );
+    expect(screen.getAllByText("Merged")).toHaveLength(2);
+    expect(screen.queryByText("Checks failed")).not.toBeInTheDocument();
+  });
+
   it("says Merged, not Open pull request, once a merged PR is known", () => {
     render(
       <PrPane
@@ -586,7 +649,9 @@ describe("PrPane", () => {
       ]),
     });
     render(<PrPane wt={wt} />);
-    expect(screen.getByText("Merged")).toBeInTheDocument();
+    // The status chip plus the verdict headline — `details` is present, so
+    // this also covers the merged arm winning over the empty-checks fallback.
+    expect(screen.getAllByText("Merged")).toHaveLength(2);
   });
 
   it("manual refresh re-fetches checks and details", async () => {

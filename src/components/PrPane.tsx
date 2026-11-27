@@ -450,16 +450,28 @@ export function PrPane({
   // the poll's summary covers a pane opened on a worktree whose live fetch
   // hasn't run (or is still running) this app-run.
   const checksKnown = total > 0 || checksFetched || !!polledChecks;
-  const checksSummary: ChecksSummary =
-    total > 0 ? { total, pending, failed } : (polledChecks ?? ZERO_CHECKS);
+  // The live list wins whenever this app-run has one, for *every* number below
+  // — not just when it happens to be non-empty. A live all-pass list means the
+  // PR's CI is done, so `usePrChecksPolling` stops polling it; meanwhile the
+  // coarse poll's cached `wt.pr_checks` can still be minutes old and say
+  // "2 pending". Mixing the two sources (live count for the columns, polled
+  // count for the "Checks running" chip) made the header contradict the
+  // Checks column indefinitely — nothing re-fetches until the tab is
+  // toggled or the 5-minute poll catches up. So the poll is a *fallback* for
+  // worktrees whose live checks were never fetched this app-run, and nothing
+  // more; `liveChecks` below is `total > 0`, but note an empty live list that
+  // did settle (`checksFetched`) is authoritative too.
+  const usePolled = total === 0 && !checksFetched;
+  const checksSummary: ChecksSummary = usePolled
+    ? (polledChecks ?? ZERO_CHECKS)
+    : { total, pending, failed };
   // Proportions for the Checks bar, from whichever source is authoritative.
   // The poll only counts *terminal* failures, so its "not failed" counts are
   // split as pass or pending — an in-flight run must not read as green.
-  const passedCount =
-    total > 0
-      ? passed
-      : checksSummary.total - checksSummary.pending - checksSummary.failed;
-  const failedCount = total > 0 ? failed : checksSummary.failed;
+  const passedCount = usePolled
+    ? checksSummary.total - checksSummary.pending - checksSummary.failed
+    : passed;
+  const failedCount = checksSummary.failed;
   const settledPct =
     checksSummary.total > 0 ? (passedCount / checksSummary.total) * 100 : 0;
   const failedPct =
@@ -469,10 +481,13 @@ export function PrPane({
     : checksSummary.total === 0
       ? "No checks"
       : `${passedCount}/${checksSummary.total} passed`;
-  // Either source can say "something is still running": the live list names
-  // pending runs, the poll only counts them.
-  const checksRunning =
-    checksArePending(checkList) || checksSummary.pending > 0;
+  // Worktrees whose live checks were never fetched this app-run fall back to
+  // the poll's summary, so the poll's pending count only means "running" when
+  // it's the source above. Otherwise the live list decides, and
+  // `usePrChecksPolling` has already stopped polling it.
+  const checksRunning = usePolled
+    ? checksSummary.pending > 0
+    : checksArePending(checkList);
   const comments = details?.comments ?? [];
   // Reviews arrive oldest-first, so writing in order leaves each reviewer's
   // latest state in the map — GitHub shows one row per reviewer, not one per
@@ -501,34 +516,39 @@ export function PrPane({
   let subtitle: string;
   let tone: "success" | "warning" | "danger" | "muted" = "muted";
   const failedSummary = checksSummary.failed;
-  if (changesRequested) {
+  const merged = prInfo?.state === "merged";
+  const prClosed = prInfo?.state === "closed";
+  if (merged) {
+    // First, ahead of every CI/review arm: a merged PR's check runs and review
+    // decision are history (`wt.pr_checks` is a snapshot from while it was
+    // open), and "Checks failed" next to a merged badge reads as something
+    // still to act on.
+    headline = "Merged";
+    subtitle = "This pull request has been merged.";
+    tone = "success";
+  } else if (prClosed) {
+    headline = "Closed without merging";
+    subtitle = "This pull request was closed and not merged.";
+    tone = "muted";
+  } else if (changesRequested) {
     headline = "Changes requested";
     subtitle = "A reviewer requested changes before this can merge.";
     tone = "danger";
   } else if (failedSummary > 0) {
     headline = "Checks failed";
-    subtitle =
-      total > 0
-        ? // Live check runs can name the failures; the coarse poll only counts.
-          `${failedSummary} check${failedSummary === 1 ? "" : "s"} did not pass.`
-        : `${failedSummary} check${failedSummary === 1 ? "" : "s"} did not pass. Open the pull request on GitHub for the details.`;
+    // Live check runs can name the failures; the coarse poll only counts them.
+    subtitle = `${failedSummary} check${failedSummary === 1 ? "" : "s"} did not pass.${
+      usePolled ? " Open the pull request on GitHub for the details." : ""
+    }`;
     tone = "danger";
   } else if (approvalRequired) {
     headline = "Approval required";
     subtitle = "Request another approving review before this can merge.";
     tone = "warning";
-  } else if (checksSummary.pending > 0) {
+  } else if (checksRunning) {
     headline = "Checks in progress";
     subtitle = "Some checks are still running.";
     tone = "warning";
-  } else if (prInfo?.state === "merged") {
-    headline = "Merged";
-    subtitle = "This pull request has been merged.";
-    tone = "success";
-  } else if (prInfo?.state === "closed") {
-    headline = "Closed without merging";
-    subtitle = "This pull request was closed and not merged.";
-    tone = "muted";
   } else if (!checksKnown) {
     // No check data from either source yet — `refresh()` is still in flight.
     headline = "Loading checks…";
@@ -598,7 +618,10 @@ export function PrPane({
   // gate merges) still earn the column, since there's a reviewer to list.
   const showApprovals = reviewDecision !== "" || reviewers.size > 0;
 
-  const showSummary = !!details || !!prInfo || total > 0;
+  // Unknown checks count too: the coarse poll knows the PR before the live
+  // fetch settles, and a verdict banner with no Checks column under it reads
+  // as "this PR has no checks" rather than "they're still loading".
+  const showSummary = !!details || !!prInfo || checksKnown;
 
   return (
     <div className="pr-pane h-full min-h-0 overflow-y-auto">

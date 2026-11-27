@@ -20,6 +20,56 @@ export interface BoundedOutput {
 /** Cap for the Setup tab's retained output. */
 export const MAX_PROVISION_OUTPUT_BYTES = 256 * 1024;
 
+/** The liveness half of a Run/Setup entry — what a reattach fetch must
+ * reconcile with whatever the store holds by the time it resolves. */
+export interface RunLiveness {
+  running: boolean;
+  exit_code: number | null;
+}
+
+/** Reconcile a backend reattach snapshot (`get_run_output` /
+ * `get_provision_output`) with the entry live events may have written while
+ * the fetch was in flight, returning the entry to install, or `undefined`
+ * when the store already moved on and the snapshot should be discarded.
+ *
+ * Two orderings matter, and they pull in opposite directions:
+ *
+ * - An entry that finished while the fetch was in flight is *newer* than the
+ *   snapshot, so installing the snapshot would resurrect `running: true`.
+ *   Discard it.
+ * - A snapshot that says `running: false` carries the exit code whenever the
+ *   backend could produce one, and it was read from the finished process — so
+ *   its `exit_code` is the truth, and the store's `null` (an initial
+ *   "not yet exited" value that no `-exit` event ever replaced) must not win.
+ *   Keep the snapshot's: `RunPanel` treats a missing exit code as "exited",
+ *   and `setupTitle` renders it as "Setup went down (exit ?)", i.e. as a
+ *   failure that never happened.
+ *
+ * Output is merged rather than replaced, for the same reason the callers
+ * originally refused to install a snapshot over an existing entry: chunks
+ * streamed after the snapshot was taken aren't in it. */
+export function reconcileReattach<T extends BoundedOutput & RunLiveness>(
+  current: T | undefined,
+  fetched: T,
+): T | undefined {
+  if (current && !current.running) return undefined;
+  // Events append to `current`; the snapshot's bytes are a prefix of that
+  // same stream, so the suffix past the store's length is what's new. Uncapped
+  // on purpose: this adopts the backend's retained buffer exactly, and the
+  // next live chunk trims it back to its cap.
+  const known = current?.output.length ?? 0;
+  const dropped = current?.dropped ?? 0;
+  if (!current) return fetched;
+  // The snapshot may also lag `current` (it was serialized earlier), so only
+  // append the part of it the store hasn't seen.
+  const added = fetched.output.slice(known);
+  return {
+    ...fetched,
+    output: added.length > 0 ? current.output.concat(added) : current.output,
+    dropped,
+  };
+}
+
 /** Cap for the Run tab's retained output. Larger than Setup's: a dev server's
  * log is the thing you scroll back through after an error, and the backend's
  * own PTY buffer is far bigger (32 MB) — this only bounds the

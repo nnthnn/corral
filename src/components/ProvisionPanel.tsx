@@ -3,7 +3,7 @@ import type { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { RotateCw, Square } from "lucide-react";
 import { useEffect, useRef } from "react";
-import { drainOutput } from "../lib/output-buffer";
+import { drainOutput, reconcileReattach } from "../lib/output-buffer";
 import { invoke } from "../lib/tauri";
 import {
   applyTerminalFont,
@@ -55,19 +55,20 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     // append to an existing one — so fetch the backend's retained state
     // directly. An entry that still looks running is refetched too: the
     // backend owns liveness, and a missed `provision-exit` would otherwise
-    // leave it stuck (see `RunPanel`'s identical guard).
+    // leave it stuck (see `RunPanel`'s identical guard, and
+    // `reconcileReattach` for what the answer does to a live entry).
     const existing = useStore.getState().provisioning.get(id);
     if (!existing || existing.running) {
       invoke("get_provision_output", { key: id })
         .then((fetched) => {
           if (!fetched) return;
-          // Live events can create the entry while this fetch is in flight;
-          // installing the older snapshot would clobber the bytes they added.
-          // But an entry they left looking running gets the backend's verdict.
-          const current = useStore.getState().provisioning.get(id);
-          if (current && !current.running) return;
+          const next = reconcileReattach(
+            useStore.getState().provisioning.get(id),
+            fetched,
+          );
+          if (!next) return;
           const provisioning = new Map(useStore.getState().provisioning);
-          provisioning.set(id, fetched);
+          provisioning.set(id, next);
           useStore.setState({ provisioning });
         })
         .catch((err) => showError(`Setup output wouldn't load: ${err}`));

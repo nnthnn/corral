@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { appendBoundedOutput, drainOutput } from "./output-buffer";
+import {
+  appendBoundedOutput,
+  drainOutput,
+  reconcileReattach,
+} from "./output-buffer";
 
 describe("appendBoundedOutput", () => {
   it("appends without trimming below the cap", () => {
@@ -78,5 +82,49 @@ describe("drainOutput", () => {
       next: 2,
       reset: true,
     });
+  });
+});
+
+describe("reconcileReattach", () => {
+  it("keeps the backend's exit code for an entry that still looks running", () => {
+    // The missed-exit case this exists for: setup finished with 0, the exit
+    // event never landed, and the snapshot has the real code.
+    const next = reconcileReattach(
+      { output: [1], dropped: 0, running: true, exit_code: null },
+      { output: [1], dropped: 0, running: false, exit_code: 0 },
+    );
+    expect(next).toEqual({
+      output: [1],
+      dropped: 0,
+      running: false,
+      exit_code: 0,
+    });
+  });
+
+  it("discards a snapshot the store has already moved past", () => {
+    expect(
+      reconcileReattach(
+        { output: [1], dropped: 0, running: false, exit_code: 3 },
+        { output: [1], dropped: 0, running: true, exit_code: null },
+      ),
+    ).toBeUndefined();
+  });
+
+  it("merges output that arrived after the snapshot was taken", () => {
+    const next = reconcileReattach(
+      { output: [1, 2, 3], dropped: 0, running: true, exit_code: null },
+      { output: [1, 2], dropped: 0, running: true, exit_code: null },
+    );
+    expect(next).toEqual({
+      output: [1, 2, 3],
+      dropped: 0,
+      running: true,
+      exit_code: null,
+    });
+  });
+
+  it("installs a snapshot over no entry at all", () => {
+    const fetched = { output: [9], dropped: 0, running: true, exit_code: null };
+    expect(reconcileReattach(undefined, fetched)).toEqual(fetched);
   });
 });

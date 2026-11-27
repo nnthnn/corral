@@ -4,7 +4,7 @@ import "@xterm/xterm/css/xterm.css";
 import { clsx } from "clsx";
 import { Play, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { drainOutput } from "../lib/output-buffer";
+import { drainOutput, reconcileReattach } from "../lib/output-buffer";
 import { invoke } from "../lib/tauri";
 import {
   applyTerminalFont,
@@ -83,18 +83,23 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     // authority on liveness, and a missed `run-exit` (a torn-down listener on
     // a dev reload, say) would otherwise leave the store stuck `running: true`
     // with nothing to clear it, since the entry already exists.
+    //
+    // `reconcileReattach` merges the answer with whatever reached the store
+    // while the fetch was in flight. Only call from a mount/view effect: the
+    // backend command is synchronous and copies its whole retained buffer
+    // (up to 32MB), so it must not run on the GTK main thread.
     const existing = useStore.getState().run.get(id);
     if (!existing || existing.running) {
       invoke("get_run_output", { key: id })
         .then((fetched) => {
           if (!fetched) return;
-          // Live events can create the entry while this fetch is in flight;
-          // installing the older snapshot would clobber the bytes they added.
-          // But an entry they left looking running gets the backend's verdict.
-          const current = useStore.getState().run.get(id);
-          if (current && !current.running) return;
+          const next = reconcileReattach(
+            useStore.getState().run.get(id),
+            fetched,
+          );
+          if (!next) return;
           const run = new Map(useStore.getState().run);
-          run.set(id, fetched);
+          run.set(id, next);
           useStore.setState({ run });
         })
         .catch((err) => showError(`Run output wouldn't load: ${err}`));
