@@ -133,9 +133,9 @@ export function WrenchSpinner({ className }: { className?: string }) {
   );
 }
 
-/** A swinging dinner bell — a livelier alternative to the static 🔔 for the
- * "waiting for input" cue. The bell pivots from its top, so it reads as a
- * hung bell rather than a shape spinning in place. */
+/** A swinging dinner bell — the "waiting for input" cue in the sidebar. The
+ * bell pivots from its top, so it reads as a hung bell rather than a shape
+ * spinning in place. */
 export function BellSpinner({ className }: { className?: string }) {
   return (
     <span className={clsx(styles.swing, "inline-flex")} aria-hidden="true">

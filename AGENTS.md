@@ -648,10 +648,10 @@ not in a repo file. As of the latest work, implemented:
   existing File tab. Chromium-only operations (`trace.*`, `cpu.*`, `heap.*`,
   `lighthouse`) and downloads/capture files are reported as `unsupported`.
 - **3-pane shell**: sidebar (projects → worktrees) with a status dot, exit
-  animation on removal, and a fading 🔔 attention cue; center pane with
-  Agent / Run / Setup / Diff / File / PR tabs; right-hand branch-diff Changes pane
-  with click-to-view diffs. Keyboard-driven: `Ctrl+K` command palette,
-  `Ctrl+1–9` worktrees, `Ctrl+Tab` tabs, `Ctrl+[`/`]` prev/next.
+  animation on removal, and a fading swinging-bell attention cue; center pane
+  with Agent / Run / Setup / Diff / File / PR tabs; right-hand branch-diff
+  Changes pane with click-to-view diffs. Keyboard-driven: `Ctrl+K` command
+  palette, `Ctrl+1–9` worktrees, `Ctrl+Tab` tabs, `Ctrl+[`/`]` prev/next.
 - **Run panel**: a long-lived per-worktree "Run" command (e.g. `pnpm dev`)
   in its own tab, with best-effort auto-detection of the project's dev
   command and one-click target chips: the justfile's public recipes when the

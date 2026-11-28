@@ -1,7 +1,7 @@
 import { AlertTriangle, CircleX } from "lucide-react";
 import type { RightSlotIndicator as RightSlotIndicatorValue } from "../utils";
 import { LassoSpinner } from "./LassoSpinner";
-import { WagonWheelSpinner } from "./spinners";
+import { BellSpinner, WagonWheelSpinner } from "./spinners";
 
 /** Renders the sidebar row's right-hand status slot — whichever single
  * indicator `rightSlotIndicator()` (utils.ts) picked for this worktree, in
@@ -23,11 +23,8 @@ export function RightSlotIndicator({
       );
     case "attention":
       return (
-        <span
-          className="wt-bell text-sub leading-none grayscale"
-          title="Waiting for input"
-        >
-          🔔
+        <span title="Waiting for input">
+          <BellSpinner className="size-3.5 text-sub" />
         </span>
       );
     case "checks-failed":
