@@ -130,7 +130,7 @@ export interface AppState {
   filterText: string;
   attentionOnly: boolean;
   /** Worktree ids that produced output while backgrounded, not yet viewed —
-   * distinct from the fading 🔔 attention cue, which only lights up once a
+   * distinct from the fading bell attention cue, which only lights up once a
    * backgrounded session settles into "waiting". */
   unreadOutput: Set<string>;
   /** Worktree ids that were successfully merged into base this session —
@@ -237,7 +237,7 @@ export interface AppState {
    * `lib/toasts.ts`'s `showError`. */
   toasts: Toast[];
   /** Worktree ids whose current waiting period has already been viewed —
-   * keeps the fading 🔔 attention cue cleared after you've selected a
+   * keeps the fading bell attention cue cleared after you've selected a
    * waiting session, even once you navigate away again. Cleared whenever
    * the session starts working again, so the next waiting period re-alerts. */
   acknowledgedWaiting: Set<string>;
@@ -359,8 +359,8 @@ export function visibleWorktreeIds(s: AppState): string[] {
   );
 }
 
-/** A backgrounded, waiting agent wants your attention — shared by the fading
- * 🔔 cue and the "show only waiting worktrees" triage toggle. */
+/** A backgrounded, waiting agent wants your attention — shared by the swinging
+ * bell cue and the "show only waiting worktrees" triage toggle. */
 export function wantsAttention(s: AppState, id: string): boolean {
   return (
     sessionStatus(s, id)?.cls === "waiting" &&

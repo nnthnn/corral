@@ -1,5 +1,6 @@
 import { getVersion } from "@tauri-apps/api/app";
 import {
+  Bell,
   FolderGit2,
   FolderPlus,
   RefreshCw,
@@ -81,7 +82,7 @@ export function Sidebar() {
             title="Show only worktrees waiting at the gate"
             onClick={() => useStore.setState({ attentionOnly: !attentionOnly })}
           >
-            <span className="grayscale">🔔</span>
+            <Bell size={14} />
           </Button>
           <Button
             variant="ghost"

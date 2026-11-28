@@ -358,9 +358,9 @@ const SYNC_ICON_DETAIL: Record<SyncState, string> = {
 
 const RIGHT_SLOT_DETAIL: Record<RightSlotIndicatorValue["kind"], string> = {
   running:
-    "LassoSpinner (rotating) — a Run-tab command is active. Highest priority.",
+    "WagonWheelSpinner (turning) — a Run-tab command is active. Highest priority.",
   attention:
-    "🔔 — session waiting for input, not selected, not yet acknowledged.",
+    "BellSpinner (swinging) — session waiting for input, not selected, not yet acknowledged.",
   "checks-failed":
     "CircleX · text-danger — open PR has failed/cancelled check runs.",
   "checks-running":

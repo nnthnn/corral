@@ -21,7 +21,9 @@ describe("RightSlotIndicator", () => {
     const { getByTitle } = render(
       <RightSlotIndicator indicator={{ kind: "attention" }} />,
     );
-    expect(getByTitle("Waiting for input")).toHaveTextContent("🔔");
+    expect(
+      getByTitle("Waiting for input").querySelector("svg"),
+    ).toBeInTheDocument();
   });
 
   it("renders a conflict warning for kind 'conflict'", () => {
