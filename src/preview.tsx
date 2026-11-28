@@ -214,12 +214,17 @@ const COMMITTED_CANDIDATES: { label: string; icon: React.ReactNode }[] = [
   },
 ];
 
-/** Candidates for "a Run-tab command is active", currently a `LassoSpinner`
- * (shared with CI-running below). A non-spinner glyph would let the two be
- * told apart at a glance. */
+/** Alternates for "a Run-tab command is active", currently a
+ * `WagonWheelSpinner` so it doesn't share a glyph with CI-running below —
+ * the plain `LassoSpinner` was rejected for exactly that reason. A
+ * non-spinner glyph would be even easier to tell apart at a glance. */
 const RUN_ACTIVE_CANDIDATES: { label: string; icon: React.ReactNode }[] = [
   {
-    label: "current · LassoSpinner",
+    label: "current · WagonWheelSpinner",
+    icon: <WagonWheelSpinner className="size-4" />,
+  },
+  {
+    label: "LassoSpinner · shares the CI glyph",
     icon: <LassoSpinner className="size-4" />,
   },
   {
