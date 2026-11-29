@@ -336,6 +336,19 @@ on a Mac — keep that in mind when touching `process.rs`, `caffeinate.rs`, or
   it reports "not granted" even though the DBus send works. Request permission
   best-effort, then always attempt the send. The app logo is embedded and
   written to the cache dir via the `notify_icon` command.
+- **Notifications on macOS:** `send_notification` must call
+  `notify_rust::set_application(bundle_id)` before the first `show()` (see
+  `init_notification_bundle` in `commands/system.rs`). Otherwise
+  mac-notification-sys's one-time init looks up an app literally named
+  `use_default` via AppleScript, and macOS answers "app not found" with a
+  system-wide "Choose Application — Where is use_default?" panel (once per app
+  run, on the first notification), then attributes the notification to Finder.
+  Call it with `dev.corral.desktop` from the config identifier, or
+  `com.apple.Terminal` when the binary isn't inside an `.app` bundle (a `just
+  run` / `just build` / `pnpm tauri dev` binary) — claiming Corral's identifier
+  from a loose binary makes macOS hand the notification's click to the
+  *installed* copy, so unbundled builds use Terminal, the same attribution
+  tauri-plugin-notification uses in dev.
 - **git is shelled out**, not libgit2 — keeps deps small and matches the rest
   of corral's argv-vector `Command` style. `git.rs::git()` errors on nonzero
   exit; `git_diff()` tolerates exit 1.

@@ -30,6 +30,41 @@ pub fn notify_icon(app: tauri::AppHandle) -> Option<String> {
     Some(path.to_string_lossy().into_owned())
 }
 
+/// Point mac-notification-sys at corral's own bundle identifier before the
+/// first notification is sent.
+///
+/// Left to itself, its `ensure_application_set()` runs an AppleScript lookup
+/// (`get id of application "use_default"`) to find a bundle id. Nothing is
+/// installed under that name, and AppleScript's answer to "app not found" is a
+/// "Choose Application — Where is use_default?" panel on screen. It then falls
+/// back to `com.apple.Finder`, so the notification is attributed to Finder.
+/// Calling `set_application` first (the same thing tauri-plugin-notification
+/// does) skips that path entirely: it resolves the id with LaunchServices,
+/// installs the bundle-identifier hook, and marks the one-time init done.
+#[cfg(target_os = "macos")]
+fn init_notification_bundle(app: &tauri::AppHandle) {
+    use std::sync::Once;
+
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        // Only a binary inside an .app bundle actually *is* Corral, so only it
+        // should claim Corral's identifier: macOS routes a notification's click
+        // to whatever app registers that identifier, which for a `just run` /
+        // `just build` binary would be the installed copy, not this process.
+        // Unbundled builds (dev included) get Terminal, the same attribution
+        // tauri-plugin-notification uses in dev.
+        let bundled = std::env::current_exe()
+            .map(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"))
+            .unwrap_or(false);
+        let bundle = if bundled {
+            app.config().identifier.as_str()
+        } else {
+            "com.apple.Terminal"
+        };
+        let _ = notify_rust::set_application(bundle);
+    });
+}
+
 /// Sends an OS notification whose default (body-click) action focuses the
 /// main window. Replaces the frontend's non-actionable `sendNotification`
 /// path — see `src/lib/notifications.ts::notify`.
@@ -40,6 +75,9 @@ pub fn send_notification(
     body: String,
     icon: Option<String>,
 ) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    init_notification_bundle(&app);
+
     let mut notification = notify_rust::Notification::new();
     notification.summary(&title);
     notification.body(&body);
