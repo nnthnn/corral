@@ -225,16 +225,21 @@ takes the whole run down to `cancelled` and stops Linux publishing, since
 # On a Mac, from the tagged checkout:
 pnpm install
 just bundle                      # host arch — arm64 on Apple Silicon
+just universal                   # arm64 + x86_64 (app *and* bundled CLI)
 gh release upload vX.Y.Z target/release/bundle/dmg/*.dmg
+gh release upload vX.Y.Z target/universal-apple-darwin/release/bundle/dmg/*.dmg
 ```
 
-The released `.dmg` is **arm64**, not universal: Apple stopped selling Intel
-Macs in 2023. An arm64-only app fails loudly on an Intel Mac (it won't launch),
-which is preferable to a universal app with a thin CLI — that launches under
-Rosetta and then silently loses every hook-driven feature (`bad CPU type in
-executable`). An Intel user can build a fully fat dmg with `just universal`,
-which lipos both the app and the bundled CLI and prints `lipo -archs` for every
-nested executable.
+Two dmgs is the point: `just bundle` writes `Corral_<version>_aarch64.dmg` and
+`just universal` writes `Corral_<version>_universal.dmg`, in separate target
+dirs, so both can be uploaded side by side. The universal one is **not** the
+default: Apple stopped selling Intel Macs in 2023, and an arm64-only app fails
+loudly on an Intel Mac (it won't launch), which is preferable to a universal
+build whose CLI is thin — that launches under Rosetta and then silently loses
+every hook-driven feature (`bad CPU type in executable`). So any universal dmg
+must be fat all the way down: `scripts/stage-cli-sidecar.sh` lipos the CLI and
+`just universal` prints `lipo -archs` for every nested executable (`x86_64
+arm64` for each, or the build is wrong).
 
 There is no macOS job in the release workflow at all — the `.dmg` is always a
 manual build on a Mac. macOS signing + notarization is opt-in via repository
@@ -329,6 +334,21 @@ on a Mac — keep that in mind when touching `process.rs`, `caffeinate.rs`, or
 - **pnpm build scripts:** esbuild's postinstall is allow-listed in
   `pnpm-workspace.yaml` (`allowBuilds: { esbuild: true }`). pnpm 11 moved this
   out of `package.json`.
+- **`pnpm-lock.yaml` is two YAML documents under pnpm 12, and the first one is
+  load-bearing.** Because `package.json` pins `packageManager: pnpm@12.x`, pnpm
+  writes a *boot document* (`configDependencies` + `packageManagerDependencies`,
+  plus the `@pnpm/exe.*` resolutions) ahead of the project document, and both
+  carry `lockfileVersion: '9.0'` — see <https://pnpm.io/lockfile>. It is not
+  corruption, and a single-document reader will think the project has no
+  dependencies. `pnpm install --frozen-lockfile` fails with
+  `ERR_PNPM_FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE` ("Cannot update
+  packageManagerDependencies … because the lockfile is not up to date") when the
+  boot document is missing or its pin doesn't match, which is how the v0.7.0
+  Release run died while local installs still passed (a locally self-managed
+  pnpm considers its own version already resolved). Regenerate with
+  `pnpm install --lockfile-only` and commit the two-document result; do not
+  "fix" it with `pmOnFail: ignore` / `manage-package-manager-versions=false`,
+  which only silences the check by making pnpm stop enforcing the pin.
 - **Every Tauri command must be registered** in `generate_handler![...]` in
   `lib.rs` *and* usually needs an ACL permission in `capabilities/default.json`.
 - **Notifications on Linux:** do NOT gate `sendNotification` on the JS
@@ -402,9 +422,14 @@ on a Mac — keep that in mind when touching `process.rs`, `caffeinate.rs`, or
   `/usr/bin/corral` in the Linux packages. `tauri-build` requires the sidecar
   to exist at **compile** time and errors out when it is missing, so plain
   `cargo check` in a fresh checkout fails before the bundler runs — the
-  `justfile` therefore exports `TAURI_CONFIG` with `bundle.externalBin` emptied
-  for `just check` / `just build` (which also build the CLI into the same
-  profile dir, so `corral_cli_path` finds it as a sibling). Never work around
+  `justfile` therefore sets `TAURI_CONFIG` with `bundle.externalBin` emptied on
+  `just check` / `just lint` / `just test` / `just build` (which also build the
+  CLI into the same profile dir, so `corral_cli_path` finds it as a sibling). It
+  is set **per recipe, never with `export`**: `export` reaches every recipe,
+  `just bundle` / `just universal` included, and an emptied `externalBin` there
+  silently builds a `.app` / `.deb` / `.rpm` / `.AppImage` with no `corral`
+  inside at all (the release workflow calls `pnpm tauri build` directly, so CI
+  never caught it). Never work around
   this by writing a stub into `src-tauri/binaries/`: `tauri-build` would copy it
   next to a dev `corral-app`, where the sibling rule prefers it over a real CLI
   and every `corral` call exits 127. Do **not** switch
