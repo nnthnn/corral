@@ -51,7 +51,11 @@ pkg_json="package.json"
 tauri_conf="src-tauri/tauri.conf.json"
 
 # --- read the current version (source of truth: the workspace package version) ---
-current="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$cargo_toml" | head -n1)"
+cargo_version() {
+  sed -n 's/^version = "\([^"]*\)".*/\1/p' "$1" | head -n1
+}
+
+current="$(cargo_version "$cargo_toml")"
 if [[ -z "$current" ]]; then
   echo "error: couldn't read version from $cargo_toml" >&2
   exit 1
@@ -87,10 +91,43 @@ tag="v$next"
 echo "bumping $current -> $next"
 
 # --- edit the three files ---
+# Replace the first occurrence of a literal string in a file, in place.
+# awk rather than `sed -i`: BSD sed (macOS) has no `-i` without a backup
+# suffix, reads the following argument as that suffix, and doesn't support
+# GNU's `0,/re/` address range — so the GNU form silently breaks there.
+replace_first() {
+  local file="$1" old="$2" new="$3" tmp
+  tmp="$(mktemp "${TMPDIR:-/tmp}/corral-bump.XXXXXX")"
+  awk -v old="$old" -v new="$new" '
+    !done && (i = index($0, old)) {
+      $0 = substr($0, 1, i - 1) new substr($0, i + length(old))
+      done = 1
+    }
+    { print }
+  ' "$file" >"$tmp"
+  cat "$tmp" >"$file"
+  rm -f "$tmp"
+}
+
 # Cargo.toml: bump only the workspace.package version (the first `version =`
 # line at the top of the file is it; dependencies use `version.workspace`).
-sed -i "0,/^version = \"$current\"$/s//version = \"$next\"/" "$cargo_toml"
-sed -i "s/\"version\": \"$current\"/\"version\": \"$next\"/" "$pkg_json" "$tauri_conf"
+replace_first "$cargo_toml" "version = \"$current\"" "version = \"$next\""
+for f in "$pkg_json" "$tauri_conf"; do
+  replace_first "$f" "\"version\": \"$current\"" "\"version\": \"$next\""
+done
+
+# --- confirm the edits landed (a no-op replacement would otherwise only show
+# up much later, as a tag on the old version) ---
+if [[ "$(cargo_version "$cargo_toml")" != "$next" ]]; then
+  echo "error: failed to bump $cargo_toml to $next" >&2
+  exit 1
+fi
+for f in "$pkg_json" "$tauri_conf"; do
+  if [[ "$(json_version "$f")" != "$next" ]]; then
+    echo "error: failed to bump $f to $next" >&2
+    exit 1
+  fi
+done
 
 # --- refresh Cargo.lock (cargo metadata rewrites the three workspace-member
 # version entries so a `cargo build --locked` on the tag stays reproducible) ---

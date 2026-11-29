@@ -188,6 +188,14 @@ script, not by hand:
 in `App.test.tsx` / `Sidebar.test.tsx` are just `getVersion` mocks and don't
 need bumping.
 
+`scripts/bump-version.sh` runs from a Linux *or* macOS checkout, so it edits
+the files with `awk` instead of `sed -i`: BSD sed has no `-i` without a backup
+suffix (it reads the next argument — the script expression — as that suffix)
+and no GNU `0,/re/` address range, which made `just bump` fail on a Mac with
+`sed: invalid command code`. It re-reads all three files afterwards and aborts
+if any didn't change, so a future platform difference fails loudly instead of
+tagging the old version.
+
 Release flow:
 
 ```fish
