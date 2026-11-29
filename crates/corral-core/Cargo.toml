@@ -55,3 +55,9 @@ windows-native-keyring-store = "1"
 
 [dev-dependencies]
 tempfile = "3"
+# `secret::tests::os_store_calls_survive_a_tokio_worker_thread` builds the same
+# multi-thread runtime Tauri hands its commands, and must compile on every
+# platform, not just the Linux target that links tokio for the zbus store — the
+# `on_keyring_thread` entry point it guards is shared. Test-only: release builds
+# of corral-core still get tokio on Linux only.
+tokio = { version = "1", features = ["rt-multi-thread"] }

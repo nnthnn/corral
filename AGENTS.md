@@ -255,7 +255,13 @@ There is deliberately **no macOS job in `ci.yml`**: it would never run, and a
 green check that silently means "macOS was never compiled" is worse than none.
 `cfg(target_os = "macos")` code is therefore only compiled when someone builds
 on a Mac — keep that in mind when touching `process.rs`, `caffeinate.rs`, or
-`shell_env.rs`.
+`shell_env.rs`. That gap has already hidden one real break: `corral-core` links
+tokio only for Linux, so `secret::tests` failed to compile on macOS until tokio
+became a test-only dependency. `kill_opencode2_children`'s marker test can also
+fail locally for reasons that are not regressions — it depends on `ps -E`
+exposing another process's environment, which does work for corral's own
+`opencode serve` children but not for everything a shell spawns; check
+`ps -p <pid> -E -ww` directly before believing that failure.
 
 ## Gotchas / hard-won lessons
 
