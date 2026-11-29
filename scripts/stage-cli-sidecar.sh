@@ -41,19 +41,24 @@ if [[ -n "${CI:-}" ]]; then
 fi
 
 # `profile_dir` is where cargo puts the binary; `build_profile` is the flag that
-# selects it (`--debug` rather than no flag so the call sites stay uniform).
+# selects it. `--profile dev` (`tauri build --debug`) is two words, so it is
+# word-split deliberately at the call sites — cargo has no `--debug`, and passing
+# it quoted as one argument fails with `Usage: cargo build`. Only release is
+# used by `just build` / `just bundle` / `just universal` (they bypass the
+# bundler or pass no `--debug`), so this path only runs for a debug `tauri build`.
 profile_dir="release"
 build_profile="--release"
 if [[ "${TAURI_ENV_DEBUG:-}" == "true" ]]; then
   profile_dir="debug"
-  build_profile="--debug"
+  build_profile="--profile dev"
 fi
 
 run_cargo() {
+  # shellcheck disable=SC2086 # word-splitting `--profile dev` is intended
   if [[ -n "$locked" ]]; then
-    cargo build -p corral-cli "$build_profile" "$locked" "$@"
+    cargo build -p corral-cli $build_profile "$locked" "$@"
   else
-    cargo build -p corral-cli "$build_profile" "$@"
+    cargo build -p corral-cli $build_profile "$@"
   fi
 }
 
