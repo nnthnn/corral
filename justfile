@@ -7,16 +7,24 @@ frontend:
 
 # `bundle.externalBin` makes tauri-build copy the CLI sidecar next to the binary
 # at compile time, and *fail* when it is missing — so a fresh checkout can't
-# even `cargo check` until `just bundle` has staged one. Exporting an emptied
-# `externalBin` for every recipe here skips that copy (build.rs adds a hint to
-# the leftover error), and `build` / `build-release` compile the CLI into the
-# same profile dir so `bin::corral_cli_path` finds the real thing as a sibling.
+# even `cargo check` until `just bundle` has staged one. Pointing TAURI_CONFIG at
+# an emptied `externalBin` for the recipes that only compile skips that copy
+# (build.rs adds a hint to the leftover error), and `build` / `build-release`
+# compile the CLI into the same profile dir so `bin::corral_cli_path` finds the
+# real thing as a sibling.
+#
+# This must be set per recipe, never with `export`: `export` applies to *every*
+# recipe, `bundle` / `universal` included, and an emptied `externalBin` there
+# silently drops `Contents/MacOS/corral` (macOS) and `/usr/bin/corral` (deb/rpm/
+# AppImage) from the artifact — the packages build fine and only lose the CLI,
+# so status hooks, idle-timeout and `corral` itself break for every installed
+# user. The release workflow calls `pnpm tauri build` directly, so it never saw
+# this.
 no-sidecar := '{"bundle":{"externalBin":[]}}'
-export TAURI_CONFIG := no-sidecar
 
 # Compile-check the whole Rust workspace (no sidecar needed)
 check:
-    cargo check --workspace
+    TAURI_CONFIG='{{no-sidecar}}' cargo check --workspace
 
 # Format Rust + frontend code in place
 fmt:
@@ -30,12 +38,12 @@ fmt-check:
 
 # Lint Rust (clippy) + frontend (biome), warnings as errors
 lint:
-    cargo clippy --workspace --all-targets --all-features -- -D warnings
+    TAURI_CONFIG='{{no-sidecar}}' cargo clippy --workspace --all-targets --all-features -- -D warnings
     pnpm exec biome lint .
 
 # Run Rust + frontend test suites
 test:
-    cargo test --workspace
+    TAURI_CONFIG='{{no-sidecar}}' cargo test --workspace
     pnpm test
 
 # Frontend coverage report (text summary + coverage/index.html)
@@ -65,37 +73,40 @@ install-hooks:
 # The CLI is built into the same profile dir, so `bin::corral_cli_path` finds it
 # as a sibling of `corral-app` (which is what the session PATH relies on).
 build: frontend
-    cargo build -p corral-app --features tauri/custom-protocol
+    TAURI_CONFIG='{{no-sidecar}}' cargo build -p corral-app --features tauri/custom-protocol
     cargo build -p corral-cli
 
 # Same as `build`, but --release
 build-release: frontend
-    cargo build -p corral-app --release --features tauri/custom-protocol
+    TAURI_CONFIG='{{no-sidecar}}' cargo build -p corral-app --release --features tauri/custom-protocol
     cargo build --release -p corral-cli
 
+# Sidecar: `build.beforeBundleCommand` (scripts/stage-cli-sidecar.sh) builds the
+# CLI for the target triple and stages it as a Tauri sidecar — Contents/MacOS/
+# corral in the .app, /usr/bin/corral in the .deb / .rpm / .AppImage.
+#
+# NO_STRIP (Linux only): tauri's linuxdeploy ships binutils 2.35, which faults
+# on the `.relr.dyn` sections of modern (glibc >= 2.36) system libraries. It
+# reports that as a contentless "failed to run linuxdeploy", *after* the .deb /
+# .rpm have already been written, so only the AppImage goes missing. The
+# trade-off is an unstripped (~115 MB instead of ~35 MB) AppImage; the release
+# workflow builds on ubuntu-latest, whose older libraries linuxdeploy still
+# strips. Forwarded through the child process, so an explicit NO_STRIP=0 wins.
+# `os()`-scoped on purpose: linuxdeploy is the only thing that reads NO_STRIP,
+# and macOS builds the .app / .dmg without stripping anything, so on a Mac this
+# recipe has to be exactly `pnpm tauri build` — no phantom Linux workaround on
+# the command line, and no divergence from what release.yml runs.
+#
 # Full release build + platform bundling via tauri-cli — slow.
-# `build.beforeBundleCommand` (scripts/stage-cli-sidecar.sh) builds the CLI for
-# the target triple and stages it as a Tauri sidecar: Contents/MacOS/corral in
-# the .app and /usr/bin/corral in the .deb / .rpm / .AppImage.
-#
-# NO_STRIP: tauri's linuxdeploy ships binutils 2.35, which faults on the
-# `.relr.dyn` sections of modern (glibc >= 2.36) system libraries. It reports
-# that as a contentless "failed to run linuxdeploy", *after* the .deb / .rpm
-# have already been written, so only the AppImage goes missing. The trade-off
-# is an unstripped (~115 MB instead of ~35 MB) AppImage; the release workflow
-# builds on ubuntu-latest, whose older libraries linuxdeploy still strips.
-# Forwarded through the child process, so an explicit NO_STRIP=0 wins.
 bundle:
-    NO_STRIP=1 pnpm tauri build
+    {{ if os() == "linux" { "NO_STRIP=1 " } else { "" } }}pnpm tauri build
 
-# Universal (arm64 + x86_64) macOS .dmg, for the rare Intel Mac still running a
-# supported macOS. Not the release default — `bundle` produces a host-arch dmg
-# (arm64 on Apple Silicon).
-#
 # Both the app and the CLI must be fat: a universal app with an arm64-only
 # `corral` inside still launches under Rosetta and then fails every hook with
 # "bad CPU type in executable". The staging script lipos the CLI; the `lipo`
-# check below verifies every nested executable.
+# check below verifies every nested executable and prints the dmg path.
+#
+# Universal (arm64 + x86_64) macOS .dmg — not the release default.
 universal:
     rustup target add aarch64-apple-darwin x86_64-apple-darwin
     pnpm tauri build --target universal-apple-darwin
