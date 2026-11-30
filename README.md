@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="src-tauri/icons/icon.png" alt="corral logo" width="96" />
+<img src="docs/assets/icon.png" alt="corral logo" width="96" />
 
 # corral
 

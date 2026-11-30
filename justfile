@@ -156,6 +156,10 @@ universal:
     @echo "=== dmg ==="
     @ls -lh target/universal-apple-darwin/release/bundle/dmg/*.dmg
 
+# Regenerate the app icons from Buck's artwork (requires ImageMagick 7)
+icons:
+    ./scripts/make-app-icons.sh
+
 # Build and run the standalone debug binary
 run: build
     ./target/debug/corral-app

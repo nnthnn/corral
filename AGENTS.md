@@ -376,6 +376,19 @@ exposing another process's environment, which does work for corral's own
   from a loose binary makes macOS hand the notification's click to the
   *installed* copy, so unbundled builds use Terminal, the same attribution
   tauri-plugin-notification uses in dev.
+- **macOS app icons have to be opaque full-bleed art.** macOS 26 Tahoe
+  composites any icon with transparency onto its own light glass tile — that's
+  why Buck showed up inside a white-ish cube in the Dock, Launchpad, and the
+  DMG window even though `icon.icns` held a clean cutout. A pre-Tahoe Big Sur
+  squircle with transparent corners doesn't help: the system puts a white tile
+  behind it and insets the artwork inside that. Fill the whole 1024 canvas
+  (background included) and let macOS mask it into its squircle; older macOS
+  shows the square tile as-is. `just icons` regenerates the set from
+  `src/assets/buck/buck-head-threeq-front.png` via `scripts/make-app-icons.sh`
+  (needs ImageMagick 7), writing `src-tauri/icons/icon-source.png` as the
+  tracked source. That script deliberately leaves `docs/assets/icon.png`
+  alone: the README and landing page use that transparent Buck cut-out as the
+  marketing mark, since it reads better without a tile at logo sizes.
 - **git is shelled out**, not libgit2 — keeps deps small and matches the rest
   of corral's argv-vector `Command` style. `git.rs::git()` errors on nonzero
   exit; `git_diff()` tolerates exit 1.
