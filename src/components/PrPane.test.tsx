@@ -1,18 +1,37 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as checks from "../lib/checks";
+import { invoke } from "../lib/tauri";
 import { useStore } from "../store";
 import type { CheckRun, PrDetails, Worktree } from "../types";
 import { PrPane } from "./PrPane";
+
+// The checks mock's `fetchPrChecks` runs this; an unmocked Tauri `invoke`
+// throws outside a Tauri host.
+vi.mock("../lib/tauri", () => ({ invoke: vi.fn().mockResolvedValue([]) }));
+
+/** What the real `fetchPrChecks` does with a resolved list: cache it and,
+ * since the fetch succeeded, mark it as settled for this worktree (the
+ * verdict reads `fetchedChecksIds`). Mirrors `checks.ts` rather than calling
+ * it, because this module sits inside its import cycle (`store.ts` imports
+ * `output-buffer.ts`) and the real function would see `useStore` undefined. */
+async function realFetchPrChecks(wt: Worktree): Promise<boolean> {
+  const id = `${wt.project}/${wt.feature}`;
+  const state = useStore.getState();
+  const byWtId = new Map(state.checksByWtId);
+  byWtId.set(id, (await invoke("pr_checks", wt)) as CheckRun[]);
+  const fetchedChecksIds = new Set(state.fetchedChecksIds);
+  fetchedChecksIds.add(id);
+  useStore.setState({ checksByWtId: byWtId, fetchedChecksIds });
+  return true;
+}
 
 vi.mock("../lib/checks", async () => {
   const actual =
     await vi.importActual<typeof import("../lib/checks")>("../lib/checks");
   return {
     ...actual,
-    // Default to a successful fetch (`true`) so tests unrelated to error
-    // handling don't unexpectedly trip the refresh-failed banner.
-    fetchPrChecks: vi.fn().mockResolvedValue(true),
+    fetchPrChecks: vi.fn(),
     fetchPrDetails: vi.fn().mockResolvedValue(true),
     addCheckToChat: vi.fn(),
     addCommentsToChat: vi.fn(),
@@ -70,11 +89,13 @@ const pendingCheck: CheckRun = {
 
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
-  // Default to a successful fetch (`true`) so tests unrelated to error
-  // handling don't unexpectedly trip the refresh-failed banner — `mockReset`
-  // wipes the factory-level default above, so it's re-applied here every
-  // test; individual tests override with `mockResolvedValueOnce(false)`.
-  vi.mocked(checks.fetchPrChecks).mockReset().mockResolvedValue(true);
+  // Default to a successful fetch so tests unrelated to error handling don't
+  // unexpectedly trip the refresh-failed banner; `invoke` answers "no check
+  // runs". Individual tests override with `mockResolvedValueOnce(false)`.
+  vi.mocked(checks.fetchPrChecks)
+    .mockReset()
+    .mockImplementation((wt) => realFetchPrChecks(wt));
+  vi.mocked(invoke).mockReset().mockResolvedValue([]);
   vi.mocked(checks.fetchPrDetails).mockReset().mockResolvedValue(true);
   vi.mocked(checks.addCheckToChat).mockReset();
   vi.mocked(checks.addCommentsToChat).mockReset();
@@ -518,8 +539,31 @@ describe("PrPane", () => {
       />,
     );
     expect(screen.getByText("Checks failed")).toBeInTheDocument();
-    // The poll only counts terminal failures, so one of the three is spent.
+    // `summarize_checks` counts every check in `total`, so `total - pending -
+    // failed` really did pass — one of three, not "the rest".
     expect(screen.getByText("1/3 passed")).toBeInTheDocument();
+  });
+
+  it("doesn't call a live list of pending-only runs a settled, green PR", async () => {
+    // A live `pr_checks` list that only ever has in-flight runs says nothing
+    // about the outcome. Without the coarse poll, the verdict must not treat
+    // "0 passed, 0 failed" as green — say the checks are still running
+    // instead of "All checks have passed" / "Ready to merge".
+    vi.mocked(invoke).mockResolvedValue([
+      { name: "build", workflow: "ci", bucket: "pending", url: "u1" },
+    ]);
+    useStore.setState({
+      prDetailsByWtId: new Map([
+        ["corral/hulling", { ...details, review_decision: "", reviews: [] }],
+      ]),
+    });
+    render(<PrPane wt={wt} />);
+    await screen.findByText("Checks in progress");
+    expect(
+      screen.queryByText("All checks have passed"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Ready to merge")).not.toBeInTheDocument();
+    expect(screen.queryByText("No checks")).not.toBeInTheDocument();
   });
 
   it("doesn't keep a stale polled verdict once the live checks have settled", () => {

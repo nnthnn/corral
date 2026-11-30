@@ -53,12 +53,16 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     // app restart, for output still retained in the backend's in-memory
     // registry) has no in-memory entry yet — the event listeners only ever
     // append to an existing one — so fetch the backend's retained state
-    // directly. An entry that still looks running is refetched too: the
-    // backend owns liveness, and a missed `provision-exit` would otherwise
-    // leave it stuck (see `RunPanel`'s identical guard, and
-    // `reconcileReattach` for what the answer does to a live entry).
+    // directly. An entry that still looks running — or has finished without
+    // an exit code — is refetched too: the backend owns liveness, and a
+    // missed `provision-exit` would otherwise leave it stuck, or leave
+    // `setupTitle` saying "Setup went down (exit ?)" (see `RunPanel`'s
+    // identical guard, and `reconcileReattach` for what the answer does to
+    // each case).
     const existing = useStore.getState().provisioning.get(id);
-    if (!existing || existing.running) {
+    const needsFetch =
+      !existing || existing.running || existing.exit_code === null;
+    if (needsFetch) {
       invoke("get_provision_output", { key: id })
         .then((fetched) => {
           if (!fetched) return;

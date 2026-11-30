@@ -27,7 +27,12 @@ export function fetchPrChecks(wt: Worktree): Promise<boolean> {
     .then((checks: CheckRun[]) => {
       const checksByWtId = new Map(useStore.getState().checksByWtId);
       checksByWtId.set(id, checks);
-      useStore.setState({ checksByWtId });
+      // Records the list as *real*, so consumers can tell "fetched, no CI
+      // configured" (empty array + this) from "not fetched yet". Only a
+      // success qualifies: the error arm leaves the previous list in place.
+      const fetchedChecksIds = new Set(useStore.getState().fetchedChecksIds);
+      fetchedChecksIds.add(id);
+      useStore.setState({ checksByWtId, fetchedChecksIds });
       return true;
     })
     .catch((err) => {

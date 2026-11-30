@@ -179,6 +179,7 @@ function finishRowExit(id: string): void {
     preparingPr: withoutKey(s.preparingPr, id),
     prInfoByWtId: withoutKey(s.prInfoByWtId, id),
     checksByWtId: withoutKey(s.checksByWtId, id),
+    fetchedChecksIds: withoutMember(s.fetchedChecksIds, id),
     prDetailsByWtId: withoutKey(s.prDetailsByWtId, id),
     provisioning: withoutKey(s.provisioning, id),
     run: withoutKey(s.run, id),

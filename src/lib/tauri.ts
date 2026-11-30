@@ -147,6 +147,7 @@ interface CommandMap {
   };
   get_run_output: {
     args: { key: string };
+    /** Rejects if the backend's blocking task panicked (see the command). */
     result: RunState | null;
   };
   resize_run: {

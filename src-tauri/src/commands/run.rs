@@ -69,9 +69,21 @@ pub fn stop_run(registry: State<Registry>, key: String) -> Result<(), String> {
     pty_process::stop(&registry.0, &key)
 }
 
+/// `async` + `spawn_blocking` (see `worktrees.rs`'s `merge_worktree` reasoning):
+/// this copies the whole retained buffer (up to `MAX_PTY_OUTPUT_BUFFER`) onto
+/// a `Vec` before serializing it, and a non-`async` command runs inline on the
+/// GTK main-loop thread — a multi-megabyte dev-server log would freeze the UI
+/// every time the Run tab mounts. The registry's `Arc` clone keeps this safe
+/// to move into the blocking closure.
 #[tauri::command]
-pub fn get_run_output(registry: State<Registry>, key: String) -> Option<RunState> {
-    pty_process::get_output(&registry.0, &key)
+pub async fn get_run_output(
+    registry: State<'_, Registry>,
+    key: String,
+) -> Result<Option<RunState>, String> {
+    let registry = registry.handle();
+    tauri::async_runtime::spawn_blocking(move || pty_process::get_output(&registry.0, &key))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Resize a running Run command's PTY to match the frontend's terminal

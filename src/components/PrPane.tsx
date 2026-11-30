@@ -390,28 +390,25 @@ export function PrPane({
   const [checksOpen, setChecksOpen] = useState(false);
   const [approvalsOpen, setApprovalsOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  // Whether this PR's check runs have *settled* — a `pr_checks` fetch for it
-  // has resolved (possibly empty: a repo with no CI configured).
-  // `checksByWtId` alone can't tell "fetched, no CI" from "not fetched yet",
-  // and the verdict below must not call a mid-fetch list green. Only ever set
-  // to `true` (a stale `refresh()` closure can't wrongly clear it) and keyed
-  // by the worktree below.
-  const [checksFetchedForId, setChecksFetchedForId] = useState<string | null>(
-    null,
-  );
-  const checksFetched = checksFetchedForId === id;
+  // Whether this PR's checks have *settled* — this app-run's live `pr_checks`
+  // fetch for this worktree has resolved (possibly empty: a repo with no CI
+  // configured). Derived from the store's `fetchedChecksIds` (set by
+  // `fetchPrChecks` on success) rather than local state: local state dies with
+  // the component, so with a local flag a pane unmounted while its fetch was
+  // in flight, or one opened after the background poll already filled
+  // `checksByWtId`, rendered "Loading checks…" over a list it already had.
+  const checksFetched = useStore((s) => s.fetchedChecksIds.has(id));
   const [refreshError, setRefreshError] = useState(false);
   const commentsRef = useRef<HTMLElement>(null);
 
   function refresh() {
     setRefreshing(true);
     Promise.all([fetchPrDetails(wt), fetchPrChecks(wt)])
-      .then(([detailsOk, checksOk]) => {
-        setRefreshError(!detailsOk || !checksOk);
-        // A *rejected* fetch leaves whatever was cached in place, so only a
-        // successful one is evidence that the (possibly empty) list is real.
-        if (checksOk) setChecksFetchedForId(id);
-      })
+      // A *rejected* fetch leaves whatever was cached in place, so only a
+      // successful one records the list as real (possibly empty: a repo with
+      // no CI). `fetchPrChecks` does that itself, so every caller of it
+      // agrees — not just this pane's manual refresh.
+      .then(([detailsOk, checksOk]) => setRefreshError(!detailsOk || !checksOk))
       .finally(() => setRefreshing(false));
   }
 
@@ -443,17 +440,10 @@ export function PrPane({
   // the Checks column don't claim "Ready to merge / No checks" for a PR whose
   // CI is actually failing or still running.
   const polledChecks = wt.pr_checks ?? null;
-  // Whether anything is actually known about this PR's checks at all. This is
-  // checked *first*: without it, an empty list is indistinguishable from
-  // "fetched, no CI configured", and a "0 failed" summary would read as green.
-  // `checksFetched` covers "the live fetch succeeded and returned nothing";
-  // the poll's summary covers a pane opened on a worktree whose live fetch
-  // hasn't run (or is still running) this app-run.
-  const checksKnown = total > 0 || checksFetched || !!polledChecks;
   // The live list wins whenever this app-run has one, for *every* number below
-  // — not just when it happens to be non-empty. A live all-pass list means the
-  // PR's CI is done, so `usePrChecksPolling` stops polling it; meanwhile the
-  // coarse poll's cached `wt.pr_checks` can still be minutes old and say
+  // — not just when it happens to be non-empty or settled. A live all-pass
+  // list means the PR's CI is done, so `usePrChecksPolling` stops polling it;
+  // meanwhile the coarse poll's cached `wt.pr_checks` can still be minutes old and say
   // "2 pending". Mixing the two sources (live count for the columns, polled
   // count for the "Checks running" chip) made the header contradict the
   // Checks column indefinitely — nothing re-fetches until the tab is
@@ -462,12 +452,27 @@ export function PrPane({
   // more; `liveChecks` below is `total > 0`, but note an empty live list that
   // did settle (`checksFetched`) is authoritative too.
   const usePolled = total === 0 && !checksFetched;
+  // Whether anything is actually known about this PR's checks at all. This is
+  // checked *first*: without it, an empty list is indistinguishable from
+  // "fetched, no CI configured", and a "0 failed" summary would read as green.
+  // `checksFetched` covers "the live fetch succeeded and returned nothing";
+  // the poll's summary covers a pane opened on a worktree whose live fetch
+  // hasn't run (or is still running) this app-run. All-settled, not merely
+  // non-empty: a live list of *pending-only* runs has no passed/failed entry,
+  // so it says nothing about the outcome — the poll's summary is still the
+  // only evidence of one.
+  const checksKnown =
+    (!usePolled && total > 0 && total !== pending) ||
+    checksFetched ||
+    !!polledChecks;
   const checksSummary: ChecksSummary = usePolled
     ? (polledChecks ?? ZERO_CHECKS)
     : { total, pending, failed };
   // Proportions for the Checks bar, from whichever source is authoritative.
-  // The poll only counts *terminal* failures, so its "not failed" counts are
-  // split as pass or pending — an in-flight run must not read as green.
+  // The poll splits its total into pending and failed, and the bar draws
+  // `passedCount` as success and `failedCount` as danger — so a polled
+  // in-flight run stays in the empty (neutral) remainder rather than reading
+  // as green.
   const passedCount = usePolled
     ? checksSummary.total - checksSummary.pending - checksSummary.failed
     : passed;
@@ -484,10 +489,15 @@ export function PrPane({
   // Worktrees whose live checks were never fetched this app-run fall back to
   // the poll's summary, so the poll's pending count only means "running" when
   // it's the source above. Otherwise the live list decides, and
-  // `usePrChecksPolling` has already stopped polling it.
-  const checksRunning = usePolled
-    ? checksSummary.pending > 0
-    : checksArePending(checkList);
+  // `usePrChecksPolling` has already stopped polling it. A live list with
+  // nothing settled only tells us "not done"; like `checksKnown` above, that
+  // must fall back to the poll, which had actual evidence of a running check —
+  // otherwise the pane would claim "Checks in progress" from a list that says
+  // nothing about the outcome.
+  const checksRunning =
+    usePolled || (total > 0 && total === pending)
+      ? checksSummary.pending > 0
+      : checksArePending(checkList);
   const comments = details?.comments ?? [];
   // Reviews arrive oldest-first, so writing in order leaves each reviewer's
   // latest state in the map — GitHub shows one row per reviewer, not one per

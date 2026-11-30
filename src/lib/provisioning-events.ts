@@ -24,9 +24,11 @@ function appendOutput(
 ): ProvisionState {
   return {
     ...appendBoundedOutput(prev, data, MAX_PROVISION_OUTPUT_BYTES),
-    // See `run-events.ts`'s `appendOutput` — same reasoning.
+    // See `run-events.ts`'s `appendOutput` — same reasoning: a live process
+    // has no exit code yet, so a stale one from a previous run must not
+    // survive into this one.
     running: true,
-    exit_code: prev?.exit_code ?? null,
+    exit_code: null,
   };
 }
 

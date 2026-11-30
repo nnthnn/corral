@@ -19,11 +19,16 @@ function appendOutput(prev: RunState | undefined, data: number[]): RunState {
   return {
     ...appendBoundedOutput(prev, data, MAX_RUN_OUTPUT_BYTES),
     // Output only arrives from a live process, so this is a safe liveness
-    // signal. `exit_code` is inherited rather than reset, so an append can't
-    // erase how the *previous* run ended if that run's exit event was missed
-    // (see `RunPanel`'s reattach guard).
+    // signal — and a live process has no exit code *yet*. Leaving one here
+    // (inherited from a previous run whose exit event was missed, or kept by
+    // `reconcileReattach`) would label this run's output with another run's
+    // outcome. `RunPanel` treats a missing code as "exited" and
+    // `setupTitle` renders it as "(exit ?)", so a stale code is worse than
+    // none. The previous run's code also isn't lost by this: the reattach
+    // guard refetches whenever `running` is true, and `reconcileReattach`
+    // keeps the backend snapshot's `exit_code` for a finished entry.
     running: true,
-    exit_code: prev?.exit_code ?? null,
+    exit_code: null,
   };
 }
 

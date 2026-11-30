@@ -47,6 +47,23 @@ describe("initProvisioning", () => {
     expect(state?.exit_code).toBe(0);
   });
 
+  it("writes a fresh run's output without a previous run's exit code", async () => {
+    await initProvisioning();
+    useStore.setState({
+      provisioning: new Map([
+        ["corral/weeding", { output: [104], running: true, exit_code: 1 }],
+      ]),
+    });
+    listeners.get("provision-output")?.({
+      payload: { key: "corral/weeding", data: "IQ==" },
+    });
+
+    const state = useStore.getState().provisioning.get("corral/weeding");
+    expect(state?.output).toEqual([104, 33]);
+    expect(state?.running).toBe(true);
+    expect(state?.exit_code).toBeNull();
+  });
+
   it("caps retained output instead of growing unbounded", async () => {
     await initProvisioning();
     const cap = 256 * 1024;

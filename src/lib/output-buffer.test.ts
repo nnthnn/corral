@@ -110,6 +110,39 @@ describe("reconcileReattach", () => {
     ).toBeUndefined();
   });
 
+  it("heals a finished entry whose exit event was missed", () => {
+    // The store already says `running: false` (a `run-exit` landed, or the
+    // panel restored a finished entry) but never got the code. The snapshot
+    // is the only place the real value can come from, so discarding it — the
+    // old behaviour — left the entry showing "exited, code unknown" forever.
+    expect(
+      reconcileReattach(
+        { output: [1], dropped: 0, running: false, exit_code: null },
+        { output: [1], dropped: 0, running: false, exit_code: 7 },
+      ),
+    ).toEqual({ output: [1], dropped: 0, running: false, exit_code: 7 });
+  });
+
+  it("leaves a finished entry with a known exit code alone", () => {
+    // Nothing to heal, and the store's bytes are newer than the snapshot's.
+    expect(
+      reconcileReattach(
+        { output: [1, 2], dropped: 0, running: false, exit_code: 0 },
+        { output: [1], dropped: 0, running: false, exit_code: 0 },
+      ),
+    ).toBeUndefined();
+  });
+
+  it("keeps an unknown exit code when the snapshot has none either", () => {
+    // A killed run reports `None` for its code; that isn't a value to adopt.
+    expect(
+      reconcileReattach(
+        { output: [1], dropped: 0, running: false, exit_code: null },
+        { output: [1], dropped: 0, running: false, exit_code: null },
+      ),
+    ).toBeUndefined();
+  });
+
   it("merges output that arrived after the snapshot was taken", () => {
     const next = reconcileReattach(
       { output: [1, 2, 3], dropped: 0, running: true, exit_code: null },
@@ -118,6 +151,24 @@ describe("reconcileReattach", () => {
     expect(next).toEqual({
       output: [1, 2, 3],
       dropped: 0,
+      running: true,
+      exit_code: null,
+    });
+  });
+
+  it("keeps the store's dropped count when the backend buffer is shorter", () => {
+    // The store has already trimmed past its cap (so it holds the newest
+    // bytes of a stream starting at absolute offset `dropped`), and the
+    // backend's snapshot is a *shorter, older* window. Adopting its `dropped`
+    // would rewind the absolute cursor the terminal writes from, replaying
+    // bytes it already rendered.
+    const next = reconcileReattach(
+      { output: [2, 3, 4], dropped: 2, running: true, exit_code: null },
+      { output: [1, 2], dropped: 0, running: true, exit_code: null },
+    );
+    expect(next).toEqual({
+      output: [2, 3, 4],
+      dropped: 2,
       running: true,
       exit_code: null,
     });

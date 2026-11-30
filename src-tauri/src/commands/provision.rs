@@ -80,9 +80,18 @@ pub fn rerun_provision(
     Ok(())
 }
 
+/// `async` + `spawn_blocking` — same reasoning as `run::get_run_output`: the
+/// snapshot copies the whole retained buffer, and a blocking command would do
+/// that on the GTK main-loop thread.
 #[tauri::command]
-pub fn get_provision_output(registry: State<Registry>, key: String) -> Option<ProvisionState> {
-    pty_process::get_output(&registry.0, &key)
+pub async fn get_provision_output(
+    registry: State<'_, Registry>,
+    key: String,
+) -> Result<Option<ProvisionState>, String> {
+    let registry = registry.handle();
+    tauri::async_runtime::spawn_blocking(move || pty_process::get_output(&registry.0, &key))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Resize a running setup command's PTY to match the frontend's terminal

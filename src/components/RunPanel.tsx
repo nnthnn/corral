@@ -82,14 +82,19 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     // Also refetch an entry that still *looks* running: the backend is the
     // authority on liveness, and a missed `run-exit` (a torn-down listener on
     // a dev reload, say) would otherwise leave the store stuck `running: true`
-    // with nothing to clear it, since the entry already exists.
+    // with nothing to clear it, since the entry already exists. A finished
+    // entry with no exit code is fetched too — `reconcileReattach` heals the
+    // code from the snapshot, and that is where "exited with code ?" comes
+    // from. A finished entry that already knows its code is left alone.
     //
     // `reconcileReattach` merges the answer with whatever reached the store
-    // while the fetch was in flight. Only call from a mount/view effect: the
-    // backend command is synchronous and copies its whole retained buffer
-    // (up to 32MB), so it must not run on the GTK main thread.
+    // while the fetch was in flight. The command is `async` + `spawn_blocking`
+    // backend-side because it copies up to 32MB of retained output; a
+    // blocking command would do that on the GTK main thread.
     const existing = useStore.getState().run.get(id);
-    if (!existing || existing.running) {
+    const needsFetch =
+      !existing || existing.running || existing.exit_code === null;
+    if (needsFetch) {
       invoke("get_run_output", { key: id })
         .then((fetched) => {
           if (!fetched) return;
@@ -240,7 +245,36 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     entry.written = 0;
   }
 
+  // A finished entry for this key can be stale: `run-exit` lands async after
+  // the child is gone, so the backend may already have no run at all (app
+  // restart) or a newer one (started from another window, or by `corral
+  // open`) while the store still says `running: true`. The reattach fetch
+  // above fixes only the first case — `get_run_output` resolves `undefined`
+  // and there is nothing to reconcile — so ask again before letting Start
+  // through. Returns whether the caller should start a new run; `false` when
+  // a live backend run (or one started meanwhile) is the one to look at.
+  async function reconcileStaleRun(): Promise<boolean> {
+    const existing = useStore.getState().run.get(id);
+    if (!existing?.running) return true;
+    const fetched = await invoke("get_run_output", { key: id });
+    // Re-read: events may have moved the entry while the fetch was in flight.
+    const latest = useStore.getState().run.get(id);
+    if (!fetched) return latest?.running === false;
+    const run = new Map(useStore.getState().run);
+    run.set(id, fetched);
+    useStore.setState({ run });
+    return !fetched.running;
+  }
+
   async function startRun(cmd: string) {
+    let shouldStart = true;
+    try {
+      shouldStart = await reconcileStaleRun();
+    } catch {
+      // Best effort: a failed probe just means starting as before, which
+      // `start_run` itself will report if that also fails.
+    }
+    if (!shouldStart) return;
     resetLog();
     const run = new Map(useStore.getState().run);
     run.set(id, { output: [], running: true, exit_code: null });

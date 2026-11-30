@@ -30,20 +30,24 @@ export interface RunLiveness {
 /** Reconcile a backend reattach snapshot (`get_run_output` /
  * `get_provision_output`) with the entry live events may have written while
  * the fetch was in flight, returning the entry to install, or `undefined`
- * when the store already moved on and the snapshot should be discarded.
+ * when the snapshot should be discarded.
  *
- * Two orderings matter, and they pull in opposite directions:
+ * Three orderings matter:
  *
- * - An entry that finished while the fetch was in flight is *newer* than the
- *   snapshot, so installing the snapshot would resurrect `running: true`.
- *   Discard it.
+ * - An entry that finished while the fetch was in flight is *newer* than a
+ *   snapshot that still says `running: true` (it was serialized earlier), so
+ *   installing it would resurrect the old state. Discard that snapshot.
  * - A snapshot that says `running: false` carries the exit code whenever the
  *   backend could produce one, and it was read from the finished process — so
  *   its `exit_code` is the truth, and the store's `null` (an initial
  *   "not yet exited" value that no `-exit` event ever replaced) must not win.
- *   Keep the snapshot's: `RunPanel` treats a missing exit code as "exited",
- *   and `setupTitle` renders it as "Setup went down (exit ?)", i.e. as a
- *   failure that never happened.
+ *   That's the missed-exit case this function exists for: without it the
+ *   reattach fetch, whose whole purpose is recovering a lost `-exit` event,
+ *   would discard the answer exactly when the entry already looks finished.
+ *   `RunPanel` treats a missing exit code as "exited", and `setupTitle`
+ *   renders it as "Setup went down (exit ?)", i.e. a failure that never
+ *   happened.
+ * - Otherwise the store's liveness wins (see the merge below).
  *
  * Output is merged rather than replaced, for the same reason the callers
  * originally refused to install a snapshot over an existing entry: chunks
@@ -52,21 +56,30 @@ export function reconcileReattach<T extends BoundedOutput & RunLiveness>(
   current: T | undefined,
   fetched: T,
 ): T | undefined {
-  if (current && !current.running) return undefined;
-  // Events append to `current`; the snapshot's bytes are a prefix of that
-  // same stream, so the suffix past the store's length is what's new. Uncapped
-  // on purpose: this adopts the backend's retained buffer exactly, and the
-  // next live chunk trims it back to its cap.
-  const known = current?.output.length ?? 0;
-  const dropped = current?.dropped ?? 0;
   if (!current) return fetched;
+  if (!current.running) {
+    // Finished already: only a finished snapshot has anything to add (the
+    // exit code a missed `-exit` event never delivered). A `running: true`
+    // snapshot is older than this entry's own exit.
+    if (fetched.running) return undefined;
+    return current.exit_code === null && fetched.exit_code !== null
+      ? { ...current, exit_code: fetched.exit_code }
+      : undefined;
+  }
+  // Events append to `current`; the snapshot's bytes are a prefix of that
+  // same stream, so the suffix past the store's length is what's new.
+  const known = current.output.length;
   // The snapshot may also lag `current` (it was serialized earlier), so only
   // append the part of it the store hasn't seen.
   const added = fetched.output.slice(known);
   return {
     ...fetched,
     output: added.length > 0 ? current.output.concat(added) : current.output,
-    dropped,
+    // Keep the store's absolute offset, never the snapshot's: `drainOutput`'s
+    // cursor is `dropped + output.length`, and the terminal has already
+    // written up to `current`'s. Adopting a shorter snapshot's `dropped` would
+    // rewind that cursor and replay bytes already on screen.
+    dropped: current.dropped ?? 0,
   };
 }
 

@@ -47,8 +47,23 @@ describe("initRun", () => {
     expect(state?.exit_code).toBe(0);
   });
 
-  it("keeps the previous run's exit code when output arrives after a missed exit", async () => {
+  it("writes the current run's output even after a previous run exited", async () => {
+    // The reattach guard refetches whenever `running` is true, so a missed
+    // `run-exit` leaves the *previous* run's exit code on the entry while the
+    // new run streams into it (see `reconcileReattach`, which deliberately
+    // keeps the snapshot's code). A live append must not therefore inherit
+    // that stale code — it would mislabel the new run's output as a finished
+    // process's.
     await initRun();
+    listeners.get("run-output")?.({
+      payload: { key: "corral/weeding", data: "aA==" },
+    });
+    listeners.get("run-exit")?.({
+      payload: { key: "corral/weeding", code: 0 },
+    });
+    // The store then still reads `running: true` (a missed exit, or a
+    // reattach snapshot that kept the code) while the new run's output
+    // arrives.
     useStore.setState({
       run: new Map([
         ["corral/weeding", { output: [104], running: true, exit_code: 0 }],
@@ -61,7 +76,7 @@ describe("initRun", () => {
     const state = useStore.getState().run.get("corral/weeding");
     expect(state?.output).toEqual([104, 33]);
     expect(state?.running).toBe(true);
-    expect(state?.exit_code).toBe(0);
+    expect(state?.exit_code).toBeNull();
   });
 
   it("caps retained output instead of growing unbounded", async () => {
