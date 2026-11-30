@@ -33,7 +33,7 @@ import type {
   PrReview,
   Worktree,
 } from "../types";
-import { relativeTime, resolvePrInfo, wtId } from "../utils";
+import { checksWereFetched, relativeTime, resolvePrInfo, wtId } from "../utils";
 import { Button } from "./Button";
 import { LassoSpinner } from "./LassoSpinner";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -397,7 +397,9 @@ export function PrPane({
   // the component, so with a local flag a pane unmounted while its fetch was
   // in flight, or one opened after the background poll already filled
   // `checksByWtId`, rendered "Loading checks…" over a list it already had.
-  const checksFetched = useStore((s) => s.fetchedChecksIds.has(id));
+  const checksFetched = useStore((s) =>
+    checksWereFetched(id, s.fetchedChecksIds),
+  );
   const [refreshError, setRefreshError] = useState(false);
   const commentsRef = useRef<HTMLElement>(null);
 
@@ -452,19 +454,20 @@ export function PrPane({
   // more; `liveChecks` below is `total > 0`, but note an empty live list that
   // did settle (`checksFetched`) is authoritative too.
   const usePolled = total === 0 && !checksFetched;
+  // A live list whose runs are *all* pending says "not done" but nothing about
+  // the outcome (no passed/failed entry). One rule, shared by the two
+  // derived values below, so they can't disagree.
+  const livePendingOnly = !usePolled && total > 0 && total === pending;
   // Whether anything is actually known about this PR's checks at all. This is
   // checked *first*: without it, an empty list is indistinguishable from
   // "fetched, no CI configured", and a "0 failed" summary would read as green.
   // `checksFetched` covers "the live fetch succeeded and returned nothing";
   // the poll's summary covers a pane opened on a worktree whose live fetch
   // hasn't run (or is still running) this app-run. All-settled, not merely
-  // non-empty: a live list of *pending-only* runs has no passed/failed entry,
-  // so it says nothing about the outcome — the poll's summary is still the
-  // only evidence of one.
+  // non-empty: `livePendingOnly` falls back to the poll, the only evidence of
+  // an outcome.
   const checksKnown =
-    (!usePolled && total > 0 && total !== pending) ||
-    checksFetched ||
-    !!polledChecks;
+    (!usePolled && !livePendingOnly) || checksFetched || !!polledChecks;
   const checksSummary: ChecksSummary = usePolled
     ? (polledChecks ?? ZERO_CHECKS)
     : { total, pending, failed };
@@ -495,7 +498,7 @@ export function PrPane({
   // otherwise the pane would claim "Checks in progress" from a list that says
   // nothing about the outcome.
   const checksRunning =
-    usePolled || (total > 0 && total === pending)
+    usePolled || livePendingOnly
       ? checksSummary.pending > 0
       : checksArePending(checkList);
   const comments = details?.comments ?? [];

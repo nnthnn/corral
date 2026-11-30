@@ -123,6 +123,7 @@ interface CommandMap {
   };
   get_provision_output: {
     args: { key: string };
+    /** `null` when the backend holds no setup run for this key. */
     result: ProvisionState | null;
   };
   resize_provision: {
@@ -147,7 +148,8 @@ interface CommandMap {
   };
   get_run_output: {
     args: { key: string };
-    /** Rejects if the backend's blocking task panicked (see the command). */
+    /** `null` when the backend holds no run for this key. Rejects if the
+     * backend's blocking task panicked (see the command). */
     result: RunState | null;
   };
   resize_run: {

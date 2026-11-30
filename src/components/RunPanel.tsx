@@ -4,7 +4,11 @@ import "@xterm/xterm/css/xterm.css";
 import { clsx } from "clsx";
 import { Play, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { drainOutput, reconcileReattach } from "../lib/output-buffer";
+import {
+  drainOutput,
+  MAX_RUN_OUTPUT_BYTES,
+  reconcileReattach,
+} from "../lib/output-buffer";
 import { invoke } from "../lib/tauri";
 import {
   applyTerminalFont,
@@ -97,10 +101,10 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     if (needsFetch) {
       invoke("get_run_output", { key: id })
         .then((fetched) => {
-          if (!fetched) return;
           const next = reconcileReattach(
             useStore.getState().run.get(id),
-            fetched,
+            fetched ?? null,
+            MAX_RUN_OUTPUT_BYTES,
           );
           if (!next) return;
           const run = new Map(useStore.getState().run);
@@ -251,18 +255,38 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   // open`) while the store still says `running: true`. The reattach fetch
   // above fixes only the first case — `get_run_output` resolves `undefined`
   // and there is nothing to reconcile — so ask again before letting Start
-  // through. Returns whether the caller should start a new run; `false` when
-  // a live backend run (or one started meanwhile) is the one to look at.
+  // through. Returns whether the caller should start a new run; `false` only
+  // when the *backend* still has this key's process alive. The store's own
+  // verdict is never trusted here — not even a finished one, since that is
+  // what a missed exit leaves behind.
+  //
+  // The answer goes through `reconcileReattach` rather than being installed
+  // wholesale, for the same reason the reattach fetch does: output can arrive
+  // while the probe is in flight, and the snapshot's `dropped` is an older
+  // absolute offset than the store's, so installing it would rewind the
+  // terminal's replay cursor.
   async function reconcileStaleRun(): Promise<boolean> {
-    const existing = useStore.getState().run.get(id);
-    if (!existing?.running) return true;
+    // Unconditional, including an entry that already looks finished: the
+    // store's `running: false` is exactly what a missed `run-exit` leaves
+    // behind, so its verdict can't be what decides whether a backend run is
+    // live (see the block comment above).
     const fetched = await invoke("get_run_output", { key: id });
-    // Re-read: events may have moved the entry while the fetch was in flight.
-    const latest = useStore.getState().run.get(id);
-    if (!fetched) return latest?.running === false;
-    const run = new Map(useStore.getState().run);
-    run.set(id, fetched);
-    useStore.setState({ run });
+    const next = fetched
+      ? reconcileReattach(
+          useStore.getState().run.get(id),
+          fetched,
+          MAX_RUN_OUTPUT_BYTES,
+        )
+      : undefined;
+    if (next) {
+      const run = new Map(useStore.getState().run);
+      run.set(id, next);
+      useStore.setState({ run });
+    }
+    // No snapshot means the backend holds no run for this key, so the store's
+    // `running` was the stale half — start. A snapshot that says `running` is
+    // the live one, whoever started it (another window, `corral open`).
+    if (!fetched) return true;
     return !fetched.running;
   }
 
@@ -270,9 +294,12 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     let shouldStart = true;
     try {
       shouldStart = await reconcileStaleRun();
-    } catch {
-      // Best effort: a failed probe just means starting as before, which
-      // `start_run` itself will report if that also fails.
+    } catch (err) {
+      // Fail closed: if the backend can't say whether a run is already alive,
+      // starting anyway would hit `start_run`'s "already running" and report
+      // that instead of the real problem.
+      showError(`Couldn't check the current run: ${err}`);
+      return;
     }
     if (!shouldStart) return;
     resetLog();

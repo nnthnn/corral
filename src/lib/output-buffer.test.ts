@@ -86,12 +86,16 @@ describe("drainOutput", () => {
 });
 
 describe("reconcileReattach", () => {
+  /** Generous cap for the cases that aren't about trimming. */
+  const CAP = 1024;
+
   it("keeps the backend's exit code for an entry that still looks running", () => {
     // The missed-exit case this exists for: setup finished with 0, the exit
     // event never landed, and the snapshot has the real code.
     const next = reconcileReattach(
       { output: [1], dropped: 0, running: true, exit_code: null },
       { output: [1], dropped: 0, running: false, exit_code: 0 },
+      CAP,
     );
     expect(next).toEqual({
       output: [1],
@@ -106,6 +110,7 @@ describe("reconcileReattach", () => {
       reconcileReattach(
         { output: [1], dropped: 0, running: false, exit_code: 3 },
         { output: [1], dropped: 0, running: true, exit_code: null },
+        CAP,
       ),
     ).toBeUndefined();
   });
@@ -119,6 +124,7 @@ describe("reconcileReattach", () => {
       reconcileReattach(
         { output: [1], dropped: 0, running: false, exit_code: null },
         { output: [1], dropped: 0, running: false, exit_code: 7 },
+        CAP,
       ),
     ).toEqual({ output: [1], dropped: 0, running: false, exit_code: 7 });
   });
@@ -129,6 +135,7 @@ describe("reconcileReattach", () => {
       reconcileReattach(
         { output: [1, 2], dropped: 0, running: false, exit_code: 0 },
         { output: [1], dropped: 0, running: false, exit_code: 0 },
+        CAP,
       ),
     ).toBeUndefined();
   });
@@ -139,14 +146,34 @@ describe("reconcileReattach", () => {
       reconcileReattach(
         { output: [1], dropped: 0, running: false, exit_code: null },
         { output: [1], dropped: 0, running: false, exit_code: null },
+        CAP,
       ),
     ).toBeUndefined();
   });
 
-  it("merges output that arrived after the snapshot was taken", () => {
+  it("merges output that landed in the store after the snapshot was taken", () => {
+    // Both are the same stream, the store one chunk ahead of the snapshot; the
+    // store's bytes win and nothing is re-copied from the snapshot.
     const next = reconcileReattach(
-      { output: [1, 2, 3], dropped: 0, running: true, exit_code: null },
+      { output: [1, 2, 3], dropped: 4, running: true, exit_code: null },
+      { output: [1, 2], dropped: 4, running: true, exit_code: null },
+      CAP,
+    );
+    expect(next).toEqual({
+      output: [1, 2, 3],
+      dropped: 4,
+      running: true,
+      exit_code: null,
+    });
+  });
+
+  it("appends the snapshot bytes the store is missing", () => {
+    // A store that hasn't seen the newest chunk (the listener was attached
+    // after the fetch was issued) still ends up with it.
+    const next = reconcileReattach(
       { output: [1, 2], dropped: 0, running: true, exit_code: null },
+      { output: [1, 2, 3], dropped: 0, running: true, exit_code: null },
+      CAP,
     );
     expect(next).toEqual({
       output: [1, 2, 3],
@@ -154,6 +181,79 @@ describe("reconcileReattach", () => {
       running: true,
       exit_code: null,
     });
+  });
+
+  it("leaves the store alone when the snapshot adds nothing", () => {
+    // The whole stream is already in the store and liveness agrees: no reason
+    // to copy a possibly megabyte-long array into an identical entry.
+    expect(
+      reconcileReattach(
+        { output: [1, 2], dropped: 0, running: true, exit_code: null },
+        { output: [1], dropped: 0, running: true, exit_code: null },
+        CAP,
+      ),
+    ).toBeUndefined();
+    expect(
+      reconcileReattach(
+        { output: [1, 2], dropped: 0, running: true, exit_code: null },
+        { output: [1, 2], dropped: 0, running: true, exit_code: null },
+        CAP,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("promotes a running entry the snapshot says has finished", () => {
+    const next = reconcileReattach(
+      { output: [1, 2], dropped: 0, running: true, exit_code: null },
+      { output: [1, 2], dropped: 0, running: false, exit_code: 4 },
+      CAP,
+    );
+    expect(next).toEqual({
+      output: [1, 2],
+      dropped: 0,
+      running: false,
+      exit_code: 4,
+    });
+  });
+
+  it("settles a brand-new entry the backend has no run for", () => {
+    // Seeded optimistically by Start/Re-run, but the backend never had it (an
+    // app restart) or its process is already gone. Nothing else would ever
+    // clear `running`, so the panel would offer a Stop button for a process
+    // that doesn't exist.
+    expect(
+      reconcileReattach(
+        { output: [], dropped: 0, running: true, exit_code: null },
+        null,
+        CAP,
+      ),
+    ).toEqual({ output: [], dropped: 0, running: false, exit_code: null });
+  });
+
+  it("doesn't settle a running entry that already has bytes", () => {
+    // A flushed-then-registered run can legitimately resolve `null` while
+    // output is still streaming; that entry is mid-run, not gone.
+    expect(
+      reconcileReattach(
+        { output: [1], dropped: 0, running: true, exit_code: null },
+        null,
+        CAP,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("ignores a null snapshot for an entry that already finished", () => {
+    expect(
+      reconcileReattach(
+        { output: [], dropped: 0, running: false, exit_code: 0 },
+        null,
+        CAP,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("installs nothing for a null snapshot over no entry at all", () => {
+    expect(reconcileReattach(undefined, null, CAP)).toBeUndefined();
   });
 
   it("keeps the store's dropped count when the backend buffer is shorter", () => {
@@ -165,6 +265,7 @@ describe("reconcileReattach", () => {
     const next = reconcileReattach(
       { output: [2, 3, 4], dropped: 2, running: true, exit_code: null },
       { output: [1, 2], dropped: 0, running: true, exit_code: null },
+      CAP,
     );
     expect(next).toEqual({
       output: [2, 3, 4],
@@ -176,6 +277,25 @@ describe("reconcileReattach", () => {
 
   it("installs a snapshot over no entry at all", () => {
     const fetched = { output: [9], dropped: 0, running: true, exit_code: null };
-    expect(reconcileReattach(undefined, fetched)).toEqual(fetched);
+    expect(reconcileReattach(undefined, fetched, CAP)).toEqual(fetched);
+  });
+
+  it("caps the merged entry at the caller's limit", () => {
+    // The snapshot is the backend's 32 MB buffer, the store's cap is far
+    // smaller. Installing it whole would hand the panel an entry bigger than
+    // any live append could keep — and appends never trim back under the cap
+    // once it's exceeded. The trim advances the absolute cursor like an
+    // append would, so the terminal doesn't lose its place.
+    const next = reconcileReattach(
+      { output: [1, 2], dropped: 0, running: true, exit_code: null },
+      { output: [1, 2, 3, 4, 5], dropped: 0, running: true, exit_code: null },
+      3,
+    );
+    expect(next).toEqual({
+      output: [3, 4, 5],
+      dropped: 2,
+      running: true,
+      exit_code: null,
+    });
   });
 });

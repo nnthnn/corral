@@ -3,7 +3,11 @@ import type { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { RotateCw, Square } from "lucide-react";
 import { useEffect, useRef } from "react";
-import { drainOutput, reconcileReattach } from "../lib/output-buffer";
+import {
+  drainOutput,
+  MAX_PROVISION_OUTPUT_BYTES,
+  reconcileReattach,
+} from "../lib/output-buffer";
 import { invoke } from "../lib/tauri";
 import {
   applyTerminalFont,
@@ -65,10 +69,10 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     if (needsFetch) {
       invoke("get_provision_output", { key: id })
         .then((fetched) => {
-          if (!fetched) return;
           const next = reconcileReattach(
             useStore.getState().provisioning.get(id),
-            fetched,
+            fetched ?? null,
+            MAX_PROVISION_OUTPUT_BYTES,
           );
           if (!next) return;
           const provisioning = new Map(useStore.getState().provisioning);
