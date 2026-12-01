@@ -4,6 +4,7 @@ import "@xterm/xterm/css/xterm.css";
 import { RotateCw, Square } from "lucide-react";
 import { useEffect, useRef } from "react";
 import {
+  decodeSnapshot,
   drainOutput,
   MAX_PROVISION_OUTPUT_BYTES,
   reconcileReattach,
@@ -63,15 +64,21 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     // `setupTitle` saying "Setup went down (exit ?)" (see `RunPanel`'s
     // identical guard, and `reconcileReattach` for what the answer does to
     // each case).
-    const existing = useStore.getState().provisioning.get(id);
-    const needsFetch =
-      !existing || existing.running || existing.exit_code === null;
+    //
+    // `before` is the entry as it was when the fetch was issued, so a Re-run
+    // that lands while it is in flight isn't settled by the older answer —
+    // `reconcileReattach` drops the snapshot in that case. The snapshot's
+    // output is base64 (see `decodeSnapshot`): the backend retains up to
+    // 32 MB, which as JSON numbers would be a several-hundred-MB parse here.
+    const before = useStore.getState().provisioning.get(id);
+    const needsFetch = !before || before.running || before.exit_code === null;
     if (needsFetch) {
       invoke("get_provision_output", { key: id })
-        .then((fetched) => {
+        .then((wire) => {
           const next = reconcileReattach(
+            before,
             useStore.getState().provisioning.get(id),
-            fetched ?? null,
+            decodeSnapshot(wire),
             MAX_PROVISION_OUTPUT_BYTES,
           );
           if (!next) return;

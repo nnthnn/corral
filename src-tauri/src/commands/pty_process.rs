@@ -91,11 +91,22 @@ pub struct Registry {
     runs: Arc<Mutex<HashMap<String, Arc<Run>>>>,
 }
 
+/// Reattach snapshot for a Run/Setup process. Serialized on every panel mount
+/// (see `RunPanel`/`ProvisionPanel`), so `output` uses the same base64 adapter
+/// as the `-output` events: the retained buffer is capped at 32 MB, and as a
+/// JSON array of numbers that would arrive as a ~300 MB string to parse in the
+/// webview. The frontend's `decodeSnapshot` turns it back into bytes.
 #[derive(Clone, Serialize)]
 pub struct PtyProcessState {
+    #[serde(with = "super::base64_bytes")]
     pub output: Vec<u8>,
     pub running: bool,
     pub exit_code: Option<i32>,
+    /// Whether the process had produced any output when this was taken —
+    /// `output` being empty can't tell "nothing yet" from "still starting
+    /// up". `reconcileReattach` uses it to avoid settling a run whose spawn
+    /// hasn't been registered yet.
+    pub has_output: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -273,8 +284,10 @@ pub fn stop(registry: &Registry, key: &str) -> Result<(), String> {
 pub fn get_output(registry: &Registry, key: &str) -> Option<PtyProcessState> {
     registry.runs.lock().get(key).map(|run| {
         let inner = run.inner.lock();
+        let output = inner.output.to_vec();
         PtyProcessState {
-            output: inner.output.to_vec(),
+            has_output: !output.is_empty(),
+            output,
             running: inner.running,
             exit_code: inner.exit_code,
         }
@@ -413,7 +426,46 @@ mod tests {
 
         let state = get_output(&registry, "proj/feat").unwrap();
         assert_eq!(state.output, b"hi");
+        assert!(state.has_output);
         assert!(!state.running);
         assert_eq!(state.exit_code, Some(0));
+    }
+
+    #[test]
+    fn get_output_serializes_the_buffer_as_base64() {
+        // The snapshot is fetched on every Run/Setup panel mount, so its
+        // output travels like the `-output` events (see `PtyProcessState`).
+        let mut output = CappedBuffer::new(1024);
+        output.push(b"hi");
+        let state = PtyProcessState {
+            output: output.to_vec(),
+            has_output: true,
+            running: false,
+            exit_code: Some(0),
+        };
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["output"], "aGk=");
+        assert_eq!(json["running"], false);
+        assert_eq!(json["exit_code"], 0);
+    }
+
+    #[test]
+    fn get_output_distinguishes_an_empty_buffer_from_having_output() {
+        let registry = Registry::default();
+        let run = Arc::new(Run {
+            child: Mutex::new(None),
+            master: Mutex::new(None),
+            inner: Mutex::new(Inner {
+                output: CappedBuffer::new(1024),
+                running: true,
+                exit_code: None,
+            }),
+        });
+        registry.runs.lock().insert("proj/feat".to_string(), run);
+
+        let state = get_output(&registry, "proj/feat").unwrap();
+        assert!(state.output.is_empty());
+        assert!(!state.has_output);
+        assert!(state.running);
     }
 }

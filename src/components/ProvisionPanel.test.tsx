@@ -96,7 +96,12 @@ describe("ProvisionPanel", () => {
   it("reattaches retained backend output on mount", async () => {
     vi.mocked(invoke).mockImplementation((cmd) =>
       cmd === "get_provision_output"
-        ? Promise.resolve({ output: [104, 105], running: false, exit_code: 0 })
+        ? Promise.resolve({
+            output: "aGk=",
+            running: false,
+            exit_code: 0,
+            has_output: true,
+          })
         : Promise.resolve(undefined),
     );
     render(<ProvisionPanel wt={wt} />);

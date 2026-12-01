@@ -295,6 +295,11 @@ export interface ProvisionState {
   dropped?: number;
   running: boolean;
   exit_code: number | null;
+  /** Whether the process had written anything when this snapshot was taken.
+   * Only backend snapshots carry it (live events append, so their output is
+   * non-empty by construction); see `decodeSnapshot` in
+   * `lib/output-buffer.ts`. */
+  has_output?: boolean;
 }
 
 export interface RunState {
@@ -303,6 +308,8 @@ export interface RunState {
   dropped?: number;
   running: boolean;
   exit_code: number | null;
+  /** See `ProvisionState.has_output`. */
+  has_output?: boolean;
 }
 
 /** One clickable Run-tab target: a public `justfile` recipe or a

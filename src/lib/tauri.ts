@@ -14,13 +14,12 @@ import type {
   PrDetails,
   PrInfo,
   ProjectSettings,
-  ProvisionState,
   RebaseResult,
-  RunState,
   RunTargets,
   Settings,
   Worktree,
 } from "../types";
+import type { SnapshotWire } from "./output-buffer";
 
 /**
  * One entry per `#[tauri::command]` in src-tauri/src/commands/ — keep in
@@ -123,8 +122,9 @@ interface CommandMap {
   };
   get_provision_output: {
     args: { key: string };
-    /** `null` when the backend holds no setup run for this key. */
-    result: ProvisionState | null;
+    /** `null` when the backend holds no setup run for this key. Output is
+     * base64 — pass it through `decodeSnapshot`. */
+    result: SnapshotWire | null;
   };
   resize_provision: {
     args: { key: string; rows: number; cols: number };
@@ -148,9 +148,10 @@ interface CommandMap {
   };
   get_run_output: {
     args: { key: string };
-    /** `null` when the backend holds no run for this key. Rejects if the
-     * backend's blocking task panicked (see the command). */
-    result: RunState | null;
+    /** `null` when the backend holds no run for this key. Output is base64 —
+     * pass it through `decodeSnapshot`. Rejects if the backend's blocking
+     * task panicked (see the command). */
+    result: SnapshotWire | null;
   };
   resize_run: {
     args: { key: string; rows: number; cols: number };

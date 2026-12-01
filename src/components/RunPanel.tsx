@@ -5,6 +5,7 @@ import { clsx } from "clsx";
 import { Play, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
+  decodeSnapshot,
   drainOutput,
   MAX_RUN_OUTPUT_BYTES,
   reconcileReattach,
@@ -91,19 +92,25 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     // code from the snapshot, and that is where "exited with code ?" comes
     // from. A finished entry that already knows its code is left alone.
     //
-    // `reconcileReattach` merges the answer with whatever reached the store
-    // while the fetch was in flight. The command is `async` + `spawn_blocking`
-    // backend-side because it copies up to 32MB of retained output; a
-    // blocking command would do that on the GTK main thread.
+    // `reconcileReattach` takes the entry as it was when the fetch was issued,
+    // so a run started while it was in flight is never clobbered by the older
+    // answer (see its docs), and merges whatever else reached the store in
+    // between. The command is `async` + `spawn_blocking` backend-side because
+    // it copies up to 32MB of retained output; a blocking command would do
+    // that on the GTK main thread. The snapshot's output is base64 (see
+    // `decodeSnapshot`), so parsing megabytes of log numbers doesn't stall
+    // the webview on every mount.
     const existing = useStore.getState().run.get(id);
     const needsFetch =
       !existing || existing.running || existing.exit_code === null;
     if (needsFetch) {
+      const before = existing;
       invoke("get_run_output", { key: id })
-        .then((fetched) => {
+        .then((wire) => {
           const next = reconcileReattach(
+            before,
             useStore.getState().run.get(id),
-            fetched ?? null,
+            decodeSnapshot(wire),
             MAX_RUN_OUTPUT_BYTES,
           );
           if (!next) return;
@@ -264,20 +271,21 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   // wholesale, for the same reason the reattach fetch does: output can arrive
   // while the probe is in flight, and the snapshot's `dropped` is an older
   // absolute offset than the store's, so installing it would rewind the
-  // terminal's replay cursor.
+  // terminal's replay cursor. The probe is unconditional — the store's
+  // `running: false` is exactly what a missed `run-exit` leaves behind, so its
+  // verdict can't decide whether a backend run is live — and the decision is
+  // taken from the backend's answer, not from whatever installing the
+  // snapshot leaves in the store.
   async function reconcileStaleRun(): Promise<boolean> {
-    // Unconditional, including an entry that already looks finished: the
-    // store's `running: false` is exactly what a missed `run-exit` leaves
-    // behind, so its verdict can't be what decides whether a backend run is
-    // live (see the block comment above).
-    const fetched = await invoke("get_run_output", { key: id });
-    const next = fetched
-      ? reconcileReattach(
-          useStore.getState().run.get(id),
-          fetched,
-          MAX_RUN_OUTPUT_BYTES,
-        )
-      : undefined;
+    const before = useStore.getState().run.get(id);
+    const wire = await invoke("get_run_output", { key: id });
+    const fetched = decodeSnapshot(wire);
+    const next = reconcileReattach(
+      before,
+      useStore.getState().run.get(id),
+      fetched,
+      MAX_RUN_OUTPUT_BYTES,
+    );
     if (next) {
       const run = new Map(useStore.getState().run);
       run.set(id, next);

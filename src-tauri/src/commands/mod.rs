@@ -121,9 +121,11 @@ impl CappedBuffer {
 /// chunk into `104, 105, ...` (up to ~4x the bytes, and thousands of JSON
 /// number tokens to parse per event); base64 is ~1.33x and the frontend
 /// decodes it in a single `atob` pass. Used by the `-output` event payloads
-/// (the high-frequency streaming path) — the one-shot re-attach buffers
-/// (`Attach.buffer`, `PtyProcessState.output`) intentionally stay arrays,
-/// since they're fetched once, not per chunk.
+/// (the high-frequency streaming path) and by `PtyProcessState.output`, whose
+/// 32 MB cap would otherwise reach the webview as a ~4x-larger JSON array on
+/// every Run/Setup panel mount. `Attach.buffer` still stays an array: it is
+/// the agent PTY's scrollback, read once per attach, and no larger than the
+/// session's configured limit.
 pub(crate) mod base64_bytes {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;

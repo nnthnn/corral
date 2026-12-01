@@ -276,16 +276,25 @@ describe("RunPanel", () => {
 
   it("doesn't start over a run the backend still has alive", async () => {
     // Started from another window while this one's listener missed the exit:
-    // the store looks finished, the backend has a live run.
-    seedFinishedEntry([104]);
+    // the store looks finished (and has seen one byte of it), the backend has
+    // the live run.
+    useStore.setState({
+      run: new Map([
+        [
+          "corral/weeding",
+          { output: [104], dropped: 0, running: false, exit_code: 3 },
+        ],
+      ]),
+    });
     vi.mocked(invoke).mockImplementation((cmd) => {
       if (cmd === "resolve_run_command") return Promise.resolve("pnpm dev");
       if (cmd === "get_run_output" && probeOnly) {
+        // `"aGk="` is "hi": the backend's snapshot output is base64.
         return Promise.resolve({
-          output: [104, 105],
-          dropped: 0,
+          output: "aGk=",
           running: true,
           exit_code: null,
+          has_output: true,
         });
       }
       if (cmd === "get_run_output") return Promise.resolve(null);
@@ -294,20 +303,69 @@ describe("RunPanel", () => {
     probeOnly = true;
     render(<RunPanel wt={wt} />);
     // The mount-time reattach fetch sees `null` (its snapshot is gone) and
-    // settles the optimistic "running"; the click's probe is the one that
-    // finds the live run.
+    // settles the entry it was asked about; the click's probe is the one that
+    // finds the live run. Let that first answer land before clicking, so the
+    // probe is the snapshot under test.
     const runButton = await screen.findByTitle("Run");
-
+    await waitFor(() => {
+      const e = useStore.getState().run.get("corral/weeding");
+      expect(e?.running).toBe(false);
+      expect(e?.output).toEqual([104]);
+    });
     fireEvent.click(runButton);
 
-    // The probe's extra "hi" is merged in rather than the older snapshot being
-    // installed wholesale, and `start_run` is never sent.
+    // The probe's snapshot is merged over the finished entry — its one new
+    // byte appended, not its whole buffer copied in — and `start_run` is
+    // never sent.
     await waitFor(() => {
       const entry = useStore.getState().run.get("corral/weeding");
       expect(entry?.running).toBe(true);
       expect(entry?.output).toEqual([104, 105]);
     });
     expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
+  });
+
+  it("never lets a reattach answer settle a run started while it was in flight", async () => {
+    // The mount-time fetch is issued for "no entry", then Start lands and
+    // seeds the new run before the backend answers `null` (it read its
+    // snapshot before `start_run` registered the process). Applying that
+    // answer would mark the live run exited.
+    let answerMountFetch: () => void = () => {};
+    let mountFetchIssued = false;
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "resolve_run_command") return Promise.resolve("pnpm dev");
+      if (cmd === "get_run_output" && !mountFetchIssued) {
+        mountFetchIssued = true;
+        return new Promise((resolve) => {
+          answerMountFetch = () => resolve(null);
+        });
+      }
+      if (cmd === "get_run_output") return Promise.resolve(null);
+      if (cmd === "start_run") return Promise.resolve(undefined);
+      return Promise.resolve(null);
+    });
+    render(<RunPanel wt={wt} />);
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText("e.g. pnpm dev")).toHaveValue(
+        "pnpm dev",
+      ),
+    );
+
+    fireEvent.click(screen.getByTitle("Run"));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("start_run", {
+        project: "corral",
+        feature: "weeding",
+        command: "pnpm dev",
+      }),
+    );
+
+    await act(async () => {
+      answerMountFetch();
+    });
+    const entry = useStore.getState().run.get("corral/weeding");
+    expect(entry?.running).toBe(true);
+    expect(entry?.output).toEqual([]);
   });
 
   it("reports a failed liveness probe instead of starting anyway", async () => {
