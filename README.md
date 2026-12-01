@@ -126,8 +126,8 @@ gibberish.
 
 ```fish
 cargo run -p corral-cli -- list           # or build & use `corral` directly
-corral new <project> <title>              # create worktree + launch the agent (slug derived from title)
-corral new <project> <title> --no-agent   # create worktree only
+corral new <project>                      # create worktree + launch the agent (auto-picked placeholder)
+corral new <project> --no-agent           # create worktree only
 corral list                               # show all worktrees + git status
 corral open <feature>                     # open the worktree in Zed
 corral rename "<title>"                   # rename the current worktree (slugified from the title)
@@ -142,13 +142,16 @@ corral awake -- <command>                 # run a command under a sleep/idle inh
 corral doctor                             # paste-able machine/state snapshot for bug reports
 ```
 
-`corral new` names the worktree: `corral new corral "Fix Login Timeout"`
-creates `feat/fix-login-timeout` (folder `fix-login-timeout`) and saves "Fix
-Login Timeout" as the sidebar name. A slug works too — `corral new corral
-fix-login-timeout` keeps that slug for the branch and folder and title-cases it
-to "Fix Login Timeout" in the sidebar. Omitting the argument still picks a
-placeholder (a farm chore like `weaning`) for the agent to rename once it knows
-the task.
+`corral new` takes no name: it picks a free placeholder (a farm chore like
+`weaning`) for the branch and folder, and the agent renames it the moment it
+knows the task. A title is only ever set by `corral rename "<title>"` — run by
+you, or by the agent on its own once it has enough context. `corral new corral`
+followed by `corral rename "Fix Login Timeout"` gives branch and folder
+`fix-login-timeout` and the sidebar name "Fix Login Timeout".
+
+The folder name is deliberately never user input: a name supplied up front has
+no way to know the task yet, and saving it as the title would tell the agent not
+to rename, leaving the sidebar stuck on a placeholder-flavoured name.
 
 `corral doctor` prints a read-only snapshot of the machine as corral sees it:
 resolved agent/git/`gh` executables and versions, desktop + WebKit versions,
