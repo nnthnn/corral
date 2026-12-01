@@ -410,6 +410,49 @@ describe("reconcileReattach", () => {
     );
   });
 
+  it("caps a first install over no entry at all", () => {
+    // A silent run's first reconcile installs the whole 32 MB backend buffer
+    // unless it is capped like a merge is; appends never trim back under
+    // `max` once it has been exceeded.
+    expect(
+      reconcileReattach(
+        undefined,
+        undefined,
+        { output: [1, 2, 3, 4], dropped: 0, running: true, exit_code: null },
+        2,
+      ),
+    ).toEqual({
+      output: [3, 4],
+      dropped: 2,
+      running: true,
+      exit_code: null,
+    });
+  });
+
+  it("doesn't replay the last live chunk from a later snapshot", () => {
+    // Two reconciles against the same backend stream: a mount-time fetch and
+    // then the Start probe, or two panel mounts. The live event already
+    // carried bytes 3-4, and the snapshot was read *before* those reached the
+    // backend's buffer, so it stops at the start of that chunk. Re-appending
+    // them would print the tail of the log twice.
+    const live = {
+      output: [1, 2, 3, 4],
+      dropped: 0,
+      running: true,
+      exit_code: null,
+      unsynced: 2,
+    };
+    const stale = {
+      output: [1, 2],
+      dropped: 0,
+      running: true,
+      exit_code: null,
+    };
+    // The store already holds those bytes, so a snapshot that only reaches
+    // their start must not append them a second time.
+    expect(reconcileReattach(live, live, stale, CAP)).toBeUndefined();
+  });
+
   it("caps the merged entry at the caller's limit", () => {
     // The snapshot is the backend's 32 MB buffer, the store's cap is far
     // smaller. Installing it whole would hand the panel an entry bigger than

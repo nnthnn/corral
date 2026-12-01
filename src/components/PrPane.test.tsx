@@ -427,7 +427,7 @@ describe("PrPane", () => {
     });
     render(<PrPane wt={wt} />);
     expect(screen.getByText("Checks failed")).toBeInTheDocument();
-    expect(screen.getByText("1 check did not pass.")).toBeInTheDocument();
+    expect(screen.getByText(/check did not pass/)).toBeInTheDocument();
   });
 
   it("Add all comments to chat sends every comment", () => {
@@ -776,6 +776,82 @@ describe("PrPane", () => {
     await vi.waitFor(() =>
       expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument(),
     );
+  });
+
+  it("doesn't call a live list of in-flight runs green when the poll saw the previous push pass", () => {
+    // The coarse poll last ran on the previous commit and saw everything pass;
+    // the push since then has one new run in flight (a green check "re-runs"
+    // as pending, so a live list can also be pending-*only* with the old
+    // passes dropped from it). The banner must not contradict the Checks
+    // column, which this list is the source for: "All checks have passed"
+    // over an in-flight run.
+    useStore.setState({
+      checksByWtId: new Map([
+        [
+          "corral/hulling",
+          [{ name: "build", workflow: "ci", bucket: "pending", url: "u1" }],
+        ],
+      ]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+      prDetailsByWtId: new Map([
+        ["corral/hulling", { ...details, review_decision: "", reviews: [] }],
+      ]),
+    });
+    render(
+      <PrPane
+        wt={{
+          ...wt,
+          pr_state: {
+            number: 9,
+            url: "https://x/pr/9",
+            state: "open",
+            is_draft: false,
+          },
+          pr_checks: { total: 2, pending: 0, failed: 0 },
+        }}
+      />,
+    );
+    expect(screen.getByText("Checks in progress")).toBeInTheDocument();
+    expect(
+      screen.queryByText("All checks have passed"),
+    ).not.toBeInTheDocument();
+    // The column counts the poll's settled pass alongside the live run —
+    // the pass didn't disappear because its check re-ran.
+    expect(screen.getByText("1/2 passed")).toBeInTheDocument();
+  });
+
+  it("still takes a failure the poll knows about while the live list is all pending", () => {
+    // Same shape, but the coarse poll saw a failed run from this push: the
+    // failure must not disappear behind the in-flight live list.
+    useStore.setState({
+      prDetailsByWtId: new Map([
+        ["corral/hulling", { ...details, review_decision: "", reviews: [] }],
+      ]),
+      checksByWtId: new Map([
+        [
+          "corral/hulling",
+          [{ name: "build", workflow: "ci", bucket: "pending", url: "u1" }],
+        ],
+      ]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+    });
+    render(
+      <PrPane
+        wt={{
+          ...wt,
+          pr_state: {
+            number: 9,
+            url: "https://x/pr/9",
+            state: "open",
+            is_draft: false,
+          },
+          pr_checks: { total: 2, pending: 0, failed: 1 },
+        }}
+      />,
+    );
+    // The banner names it; the header chip keeps reporting the live run that
+    // is still going, since the column now counts the full polled set.
+    expect(screen.getByText(/check did not pass/)).toBeInTheDocument();
   });
 
   it("never shows the error banner before any PR has been pushed, even if the fetch fails", async () => {

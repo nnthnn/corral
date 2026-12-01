@@ -427,7 +427,6 @@ export function PrPane({
   // A failed fetch before a PR exists is normal, not a user-facing error.
   const prExists = !!prInfo;
 
-  const passed = checkList.filter((c) => c.bucket === "pass").length;
   const failed = checkList.filter(
     (c) => c.bucket === "fail" || c.bucket === "cancel",
   ).length;
@@ -470,25 +469,37 @@ export function PrPane({
     (!usePolled && !livePendingOnly) || checksFetched || !!polledChecks;
   const checksSummary: ChecksSummary = usePolled
     ? (polledChecks ?? ZERO_CHECKS)
-    : { total, pending, failed };
-  // Proportions for the Checks bar, from whichever source is authoritative.
-  // The poll splits its total into pending and failed, and the bar draws
-  // `passedCount` as success and `failedCount` as danger — so a polled
-  // in-flight run stays in the empty (neutral) remainder rather than reading
-  // as green.
-  const passedCount = usePolled
-    ? checksSummary.total - checksSummary.pending - checksSummary.failed
-    : passed;
+    : livePendingOnly
+      ? // The live list is the truth for what is still running, but says
+        // nothing about the outcome: the poll is the only evidence of failures
+        // *and* of the passes an in-flight re-run replaced (a green check that
+        // re-runs turns pending; it doesn't disappear from the total), so its
+        // totals extend the live ones rather than being replaced by them.
+        {
+          total: Math.max(total, (polledChecks ?? ZERO_CHECKS).total),
+          pending: Math.max(pending, (polledChecks ?? ZERO_CHECKS).pending),
+          failed: (polledChecks ?? ZERO_CHECKS).failed,
+        }
+      : { total, pending, failed };
+  // Passed is everything the total doesn't account for as running or failed
+  // (the poll splits exactly that way, and so does `summarizeChecks`), so one
+  // rule covers both sources. Clamped: an in-flight re-run can momentarily
+  // make the live counts exceed the poll-extended total above.
+  const passedCount = Math.max(
+    0,
+    checksSummary.total - checksSummary.pending - checksSummary.failed,
+  );
   const failedCount = checksSummary.failed;
-  const settledPct =
-    checksSummary.total > 0 ? (passedCount / checksSummary.total) * 100 : 0;
-  const failedPct =
-    checksSummary.total > 0 ? (failedCount / checksSummary.total) * 100 : 0;
   const checksColumn = !checksKnown
     ? "Loading…"
     : checksSummary.total === 0
       ? "No checks"
       : `${passedCount}/${checksSummary.total} passed`;
+  // Proportions for the bar, from the same numbers the column shows.
+  const passedPct =
+    checksSummary.total > 0 ? (passedCount / checksSummary.total) * 100 : 0;
+  const failedPct =
+    checksSummary.total > 0 ? (failedCount / checksSummary.total) * 100 : 0;
   // Worktrees whose live checks were never fetched this app-run fall back to
   // the poll's summary, so the poll's pending count only means "running" when
   // it's the source above. Otherwise the live list decides, and
@@ -501,6 +512,10 @@ export function PrPane({
     usePolled || livePendingOnly
       ? checksSummary.pending > 0
       : checksArePending(checkList);
+  // Whether the column's detail is still guesswork: nothing known yet, or a
+  // live list that only has in-flight runs (its "0/1 passed" is true but
+  // reads like a settled count).
+  const checksLoading = !checksKnown || livePendingOnly;
   const comments = details?.comments ?? [];
   // Reviews arrive oldest-first, so writing in order leaves each reviewer's
   // latest state in the map — GitHub shows one row per reviewer, not one per
@@ -575,10 +590,17 @@ export function PrPane({
         : "Approved.";
     tone = "success";
   } else if (checksSummary.total > 0) {
-    // No review required (the common case) and CI is green.
-    headline = "All checks have passed";
-    subtitle = "No review required. Ready to merge.";
-    tone = "success";
+    // No review required (the common case). Green needs positive evidence:
+    // a live list with nothing settled only says "not done", never "ready".
+    if (passedCount === checksSummary.total) {
+      headline = "All checks have passed";
+      subtitle = "No review required. Ready to merge.";
+      tone = "success";
+    } else {
+      headline = "Checks in progress";
+      subtitle = "Some checks are still running.";
+      tone = "warning";
+    }
   } else {
     // No required checks and no required review. Requires `details`: without
     // them the review decision is simply unknown, not "not required".
@@ -705,7 +727,7 @@ export function PrPane({
                   toneIconClass,
                 )}
               >
-                {tone === "warning" && pending > 0 ? (
+                {tone === "warning" && checksSummary.pending > 0 ? (
                   <LassoSpinner className="size-5" />
                 ) : (
                   <SummaryIcon size={18} />
@@ -738,7 +760,9 @@ export function PrPane({
                 detail={checksColumn}
                 ariaLabel="Checks"
                 icon={
-                  checksOpen ? (
+                  checksLoading ? (
+                    <LassoSpinner className="size-4" />
+                  ) : checksOpen ? (
                     <ChevronDown size={16} />
                   ) : (
                     <ChevronRight size={16} />
@@ -747,7 +771,7 @@ export function PrPane({
                 onClick={() => setChecksOpen((open) => !open)}
               >
                 <Bar>
-                  <BarFill pct={settledPct} tone="success" />
+                  <BarFill pct={passedPct} tone="success" />
                   <BarFill pct={failedPct} tone="danger" />
                 </Bar>
               </SummarySegment>

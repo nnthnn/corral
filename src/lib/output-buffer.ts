@@ -94,18 +94,23 @@ export type OutputEntry = BoundedOutput & RunLiveness;
  *   mid-stream, or inside `pty_process::start`'s window between spawning the
  *   PTY and registering it in the registry, where a snapshot legitimately
  *   resolves `None` and the run's first chunk is still on its way.
- * - Otherwise the snapshot's bytes are merged in (see below).
+ * - Otherwise the snapshot's bytes are merged in (see below), or installed
+ *   whole when the store had no entry for this key at all.
  *
  * `fetched` is `null` when the backend answered for the key but holds nothing
- * (a `Result<Option<_>>` command that resolved `None`).
+ * (a `Result<Option<_>>` command that resolved `None`). A `null` snapshot is
+ * never something to install: it answers "there is no run", not "a run with
+ * no output".
  *
  * `max` is the callers' `appendBoundedOutput` cap. The snapshot is the
  * backend's much larger buffer (32 MB) while the store's is trimmed at
  * `max`, so installing it uncapped would hand `RunPanel` an entry bigger than
  * any live event could produce — merging it into the baseline also *keeps*
  * those extra bytes, because appends trim against `max` and nothing ever gets
- * back under it by itself. The merged entry is therefore capped the same way
- * an append would be. */
+ * back under it by itself. Every snapshot installed or merged here is
+ * therefore capped the same way an append would be, first install included:
+ * a run that has been silent for a long time is exactly the case whose first
+ * reconcile hands over the whole backend buffer. */
 export function reconcileReattach(
   before: OutputEntry | undefined,
   current: OutputEntry | undefined,
@@ -115,7 +120,20 @@ export function reconcileReattach(
   // A writer replaced the entry after the fetch was issued: that state is
   // newer than anything the snapshot can say.
   if (current !== before) return undefined;
-  if (!before) return fetched ?? undefined;
+  if (!before) {
+    if (!fetched) return undefined;
+    // Nothing to keep on a first install, and the snapshot is the backend's
+    // 32 MB buffer — trim it down to what an append would have kept, so a
+    // silent run's first reconcile doesn't park the whole thing in the store.
+    const overflow = Math.max(0, fetched.output.length - max);
+    return overflow > 0
+      ? {
+          ...fetched,
+          output: fetched.output.slice(overflow),
+          dropped: (fetched.dropped ?? 0) + overflow,
+        }
+      : fetched;
+  }
   if (!fetched) {
     const untouched =
       (before.dropped ?? 0) === 0 &&
@@ -144,24 +162,28 @@ export function reconcileReattach(
       : undefined;
   }
   // Running snapshot. Only the suffix past the store's agreed prefix (see
-  // `known`) is new; bytes the store already trimmed away can never be shown
-  // again, so they are skipped rather than replayed out of order, same as
-  // `drainOutput`. With nothing new, the store already says everything the
-  // snapshot does.
+  // `known`) is worth appending: bytes the store already trimmed away can
+  // never be shown again, so they are skipped rather than replayed out of
+  // order, same as `drainOutput`. A snapshot no longer than `known` adds
+  // nothing — if the store was trimmed, everything past its start is already
+  // present, and the last live chunk is present by definition (an entry with
+  // no `unsynced` has nothing discounted).
   if (fetched.output.length <= known) return undefined;
   const added = fetched.output.slice(known);
   const merged = before.output.concat(added);
   // Same trim `appendBoundedOutput` applies, so the store never holds more
   // than a live append would keep (the snapshot is the backend's 32 MB
   // buffer, the store's cap is orders of magnitude smaller).
-  const overflow = merged.length - max;
+  const overflow = Math.max(0, merged.length - max);
   return {
     ...before,
-    // Bytes past the agreed prefix mean the store's finished state was stale,
-    // so its `running: false` must not survive (`unsynced > 0` makes
-    // `known < end`, so a snapshot covering the last event always lands here,
-    // and that is where the event's bytes stop being discounted).
-    unsynced: fetched.output.length >= end ? undefined : before.unsynced,
+    // This is the most recent live chunk, so it is still the only part of
+    // `output` that a snapshot read now may or may not include — whatever
+    // `before.unsynced` was, a *different* snapshot cannot have caught up to
+    // a chunk it never saw. Clearing it here (the old behaviour) claimed every
+    // merged byte was agreed on, so the next reconcile counted the last live
+    // chunk again and re-`slice`d it in from whatever snapshot came along.
+    unsynced: before.unsynced,
     running: true,
     output: overflow > 0 ? merged.slice(overflow) : merged,
     // Keep the store's absolute offset, never the snapshot's: `drainOutput`'s
@@ -169,7 +191,7 @@ export function reconcileReattach(
     // written up to `before`'s. Adopting a shorter snapshot's `dropped` would
     // rewind that cursor and replay bytes already on screen. What the trim
     // above drops still advances that same absolute cursor.
-    dropped: dropped + Math.max(0, overflow),
+    dropped: dropped + overflow,
   };
 }
 
