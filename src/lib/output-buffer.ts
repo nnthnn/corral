@@ -24,10 +24,10 @@ export const MAX_PROVISION_OUTPUT_BYTES = 256 * 1024;
 
 /** What `get_run_output` / `get_provision_output` serialize: the backend's
  * `PtyProcessState`, whose output is base64 rather than a number array — the
- * buffer it copies is capped at 32 MB, which as JSON numbers would reach the
- * webview as several hundred MB per panel mount. Live `-output` events are
- * base64 for the same reason; pass both through `decodeSnapshot`/
- * `decodeBase64`. */
+ * buffer it copies is capped per consumer (`run.rs`/`provision.rs`) but still
+ * large, and as JSON numbers would reach the webview several times its size on
+ * every panel mount. Live `-output` events are base64 for the same reason;
+ * pass both through `decodeSnapshot`/`decodeBase64`. */
 export interface SnapshotWire {
   output: string;
   running: boolean;
@@ -45,12 +45,6 @@ export interface RunLiveness {
   /** Whether the process has written anything when the snapshot was taken —
    * set by `decodeSnapshot`, which preserves it across reconciles. */
   has_output?: boolean;
-  /** How many bytes of `output` came from the most recent live `-output`
-   * event. Those were broadcast by the backend after its buffer was updated,
-   * so a snapshot read at the same moment may or may not include them;
-   * `reconcileReattach` subtracts them so the comparison starts from state
-   * both sides agree on. Absent means "not from a live event". */
-  unsynced?: number;
 }
 
 /** A Run/Setup store entry: the byte stream plus its liveness. */
@@ -111,8 +105,9 @@ export function outcomeUnknown(
  *   `pty_process::start`'s window between spawning the PTY and registering it
  *   in the registry, where a snapshot legitimately resolves `None` and the
  *   run's first chunk is still on its way.
- * - Otherwise the snapshot's bytes are merged in (see below), or installed
- *   whole when the store had no entry for this key at all.
+ * - Otherwise the snapshot is discarded: an entry the store already has is
+ *   not re-seeded from the backend's buffer (see the branch itself for why
+ *   merging the two was removed).
  *
  * `fetched` is `null` when the backend answered for the key but holds nothing
  * (a `Result<Option<_>>` command that resolved `None`). A `null` snapshot is
@@ -120,14 +115,12 @@ export function outcomeUnknown(
  * no output".
  *
  * `max` is the callers' `appendBoundedOutput` cap. The snapshot is the
- * backend's much larger buffer (32 MB) while the store's is trimmed at
- * `max`, so installing it uncapped would hand `RunPanel` an entry bigger than
- * any live event could produce — merging it into the baseline also *keeps*
- * those extra bytes, because appends trim against `max` and nothing ever gets
- * back under it by itself. Every snapshot installed or merged here is
- * therefore capped the same way an append would be, first install included:
- * a run that has been silent for a long time is exactly the case whose first
- * reconcile hands over the whole backend buffer. */
+ * backend's buffer while the store's is trimmed at `max`, so installing it
+ * uncapped would hand `RunPanel` an entry bigger than any live event could
+ * produce — appends trim against `max` and nothing ever gets back under it by
+ * itself. A first install is therefore capped the same way an append would
+ * be: a run that has been silent for a long time is exactly the case whose
+ * fetch hands over the whole backend buffer. */
 export function reconcileReattach(
   before: OutputEntry | undefined,
   current: OutputEntry | undefined,
@@ -140,7 +133,7 @@ export function reconcileReattach(
   if (!before) {
     if (!fetched) return undefined;
     // Nothing to keep on a first install, and the snapshot is the backend's
-    // 32 MB buffer — trim it down to what an append would have kept, so a
+    // whole buffer — trim it down to what an append would have kept, so a
     // silent run's first reconcile doesn't park the whole thing in the store.
     const overflow = Math.max(0, fetched.output.length - max);
     return overflow > 0
@@ -160,56 +153,38 @@ export function reconcileReattach(
       ? { ...before, running: false, exit_code: null }
       : undefined;
   }
-  // Absolute offset where the store's stream ends. It shares a coordinate
-  // system with the snapshot, whose stream starts at 0 (nothing is trimmed
-  // backend-side). Subtracting what the last `-output` event added (see
-  // `RunLiveness.unsynced`) leaves the store's state as of before that push,
-  // which is the state the snapshot was taken in: the snapshot's bytes past
-  // *that* are the ones the store hasn't applied yet. A comparable length
-  // would have to assume `dropped === 0` and an empty `unsynced`.
-  const dropped = before.dropped ?? 0;
-  const end = dropped + before.output.length;
-  const known = end - (before.unsynced ?? 0);
   if (!fetched.running) {
-    // Finished snapshot: its exit code is the only thing the store might lack
-    // (its bytes are a prefix of the store's, or exactly its).
+    // A finished snapshot only ever supplies the exit code — it never touches
+    // `output`, so there is nothing here to mis-align. That's the missed-exit
+    // case this function exists for: the `-exit` event was lost, and the
+    // backend is the only thing that still knows how the run ended.
+    //
+    // The code is adopted even when the store already looks finished, because
+    // the store's `null` means "no code yet", not "no code exists": it's what
+    // an entry carries from the moment its run starts until an `-exit` lands.
+    // A snapshot with `null` of its own (a killed process has no code to
+    // report) adds nothing.
     if (fetched.exit_code === null) return undefined;
     return before.exit_code === null || before.running
       ? { ...before, running: false, exit_code: fetched.exit_code }
       : undefined;
   }
-  // Running snapshot. Only the suffix past the store's agreed prefix (see
-  // `known`) is worth appending: bytes the store already trimmed away can
-  // never be shown again, so they are skipped rather than replayed out of
-  // order, same as `drainOutput`. A snapshot no longer than `known` adds
-  // nothing — if the store was trimmed, everything past its start is already
-  // present, and the last live chunk is present by definition (an entry with
-  // no `unsynced` has nothing discounted).
-  if (fetched.output.length <= known) return undefined;
-  const added = fetched.output.slice(known);
-  const merged = before.output.concat(added);
-  // Same trim `appendBoundedOutput` applies, so the store never holds more
-  // than a live append would keep (the snapshot is the backend's 32 MB
-  // buffer, the store's cap is orders of magnitude smaller).
-  const overflow = Math.max(0, merged.length - max);
-  return {
-    ...before,
-    // This is the most recent live chunk, so it is still the only part of
-    // `output` that a snapshot read now may or may not include — whatever
-    // `before.unsynced` was, a *different* snapshot cannot have caught up to
-    // a chunk it never saw. Clearing it here (the old behaviour) claimed every
-    // merged byte was agreed on, so the next reconcile counted the last live
-    // chunk again and re-`slice`d it in from whatever snapshot came along.
-    unsynced: before.unsynced,
-    running: true,
-    output: overflow > 0 ? merged.slice(overflow) : merged,
-    // Keep the store's absolute offset, never the snapshot's: `drainOutput`'s
-    // cursor is `dropped + output.length`, and the terminal has already
-    // written up to `before`'s. Adopting a shorter snapshot's `dropped` would
-    // rewind that cursor and replay bytes already on screen. What the trim
-    // above drops still advances that same absolute cursor.
-    dropped: dropped + overflow,
-  };
+  // A running snapshot over an existing entry is discarded, never merged.
+  //
+  // Merging was tried and removed: the store's buffer is trimmed at `max`
+  // while the backend's is trimmed at its own, much larger cap, and neither
+  // records the absolute offset where its retained window starts. Once either
+  // has trimmed, the two can only be compared by content, and no bookkeeping
+  // the frontend can do locally (a `dropped` count, the size of the last live
+  // chunk) recovers the alignment — every rule that fixed one interleaving
+  // re-appended bytes under another, printing a stretch of the log twice.
+  //
+  // Dropping it costs only what the store already has or will get: the fetch
+  // is issued for a worktree whose entry the panel did not create this
+  // app-run (`before` is undefined, handled above) or whose entry is already
+  // complete for that frame. Output that arrives while the fetch is in flight
+  // still reaches the store through its own `-output` event.
+  return undefined;
 }
 
 /** Turn a backend snapshot into a store entry. `null` stays `null`: the
@@ -229,7 +204,7 @@ export function decodeSnapshot(wire: SnapshotWire | null | undefined) {
 
 /** Cap for the Run tab's retained output. Larger than Setup's: a dev server's
  * log is the thing you scroll back through after an error, and the backend's
- * own PTY buffer is far bigger (32 MB) — this only bounds the
+ * own PTY buffer is bigger — this only bounds the
  * replayed-on-reattach copy held in the store. */
 export const MAX_RUN_OUTPUT_BYTES = 1024 * 1024;
 
@@ -241,19 +216,13 @@ export function appendBoundedOutput(
   prev: BoundedOutput | undefined,
   data: number[],
   max: number,
-): BoundedOutput & { unsynced: number } {
+): BoundedOutput {
   const output = (prev?.output ?? []).concat(data);
   const dropped = prev?.dropped ?? 0;
   const overflow = output.length - max;
-  return {
-    output: overflow > 0 ? output.slice(overflow) : output,
-    dropped: overflow > 0 ? dropped + overflow : dropped,
-    // Spread into the caller's entry rather than returned alone — see
-    // `RunLiveness.unsynced`. This chunk is the newest part of the stream, so
-    // all of it counts even when trimming ate into it: an older snapshot is
-    // still missing those bytes.
-    unsynced: data.length,
-  };
+  return overflow > 0
+    ? { output: output.slice(overflow), dropped: dropped + overflow }
+    : { output, dropped };
 }
 
 export interface OutputDelta {

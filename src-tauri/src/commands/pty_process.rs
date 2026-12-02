@@ -65,10 +65,11 @@ fn failed_run(
     registry: &Registry,
     key: String,
     event_prefix: &str,
+    max_buffer: usize,
     message: String,
 ) {
     tracing::warn!("{event_prefix}: {message}");
-    let mut output = CappedBuffer::new(super::MAX_PTY_OUTPUT_BUFFER);
+    let mut output = CappedBuffer::new(max_buffer);
     output.push(message.as_bytes());
     let run = Arc::new(Run {
         child: Mutex::new(None),
@@ -101,7 +102,7 @@ pub struct Registry {
 
 /// Reattach snapshot for a Run/Setup process. Serialized on every panel mount
 /// (see `RunPanel`/`ProvisionPanel`), so `output` uses the same base64 adapter
-/// as the `-output` events: the retained buffer is capped at 32 MB, and as a
+/// as the `-output` events: the retained buffer is capped by the caller, and as a
 /// JSON array of numbers that would arrive as a ~300 MB string to parse in the
 /// webview. The frontend's `decodeSnapshot` turns it back into bytes.
 #[derive(Clone, Serialize)]
@@ -156,6 +157,11 @@ fn stream_output(mut reader: impl Read, mut on_chunk: impl FnMut(&[u8])) {
 /// failure is logged and surfaced as a synthetic failed run rather than
 /// propagated, since a bad command should never fail the caller's own
 /// workflow (worktree creation for Setup, clicking Run for the Run tab).
+///
+/// `max_buffer` caps the retained bytes. It belongs to the caller because the
+/// two consumers keep very different amounts frontend-side (the Run tab's log
+/// is 1 MB, Setup's 256 KB), and every reattach snapshot copies, encodes, and
+/// ships the whole retained buffer to the webview.
 pub fn start(
     app: AppHandle,
     registry: &Registry,
@@ -163,6 +169,7 @@ pub fn start(
     cwd: &Path,
     command: String,
     event_prefix: &'static str,
+    max_buffer: usize,
 ) {
     let pair = match native_pty_system().openpty(INITIAL_PTY_SIZE) {
         Ok(pair) => pair,
@@ -172,6 +179,7 @@ pub fn start(
                 registry,
                 key,
                 event_prefix,
+                max_buffer,
                 format!("failed to open pty: {e}"),
             );
             return;
@@ -192,6 +200,7 @@ pub fn start(
                 registry,
                 key,
                 event_prefix,
+                max_buffer,
                 format!("failed to start command: {e}"),
             );
             return;
@@ -210,6 +219,7 @@ pub fn start(
                 registry,
                 key,
                 event_prefix,
+                max_buffer,
                 format!("failed to read command output: {e}"),
             );
             return;
@@ -220,7 +230,7 @@ pub fn start(
         child: Mutex::new(Some(child)),
         master: Mutex::new(Some(pair.master)),
         inner: Mutex::new(Inner {
-            output: CappedBuffer::new(super::MAX_PTY_OUTPUT_BUFFER),
+            output: CappedBuffer::new(max_buffer),
             running: true,
             exit_code: None,
             wrote_anything: false,

@@ -25,15 +25,6 @@ impl<T, E: std::fmt::Display> StrErr<T> for Result<T, E> {
     }
 }
 
-/// Cap for PTY output retained in memory, shared by both Setup (provisioning)
-/// and Run processes. These are one-shot/long-lived commands, so this is
-/// generous, but it still bounds growth the way `session::Session`'s PTY
-/// scrollback already does for `write_session` — before this existed, a long
-/// or noisy command's buffer grew without limit. Raised well past the old
-/// 2MB cap, which could silently drop the head of a verbose build's log on
-/// reattach.
-pub(crate) const MAX_PTY_OUTPUT_BUFFER: usize = 32 * 1024 * 1024;
-
 /// Bounded byte buffer that retains the most recent `max_len` bytes. Shared
 /// by `session::Session`'s PTY scrollback and the one-shot Run/Setup output
 /// buffers — both keep "recent output" in memory so a UI panel can reattach

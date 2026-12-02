@@ -16,6 +16,12 @@ use super::pty_process::{self, PtyProcessState};
 
 const EVENT_PREFIX: &str = "provision";
 
+/// Retained output for this registry's runs. Matches the Setup panel's own
+/// `MAX_PROVISION_OUTPUT_BYTES` (`src/lib/output-buffer.ts`): the panel trims
+/// to that cap, so retaining the shared 32 MB maximum only made every reattach
+/// snapshot copy, encode, and ship ~120× more than the tab can show.
+const MAX_PROVISION_OUTPUT_BUFFER: usize = 256 * 1024;
+
 /// Registry of provisioning runs, keyed like `agent_session::key`
 /// (`<project>/<feature>`). Held as Tauri managed state. Wraps
 /// `pty_process::Registry` in its own type so Tauri's `State<T>` extraction
@@ -41,7 +47,15 @@ impl Registry {
 /// rather than propagated, since a bad setup command should never fail
 /// worktree creation itself.
 pub fn start(app: AppHandle, registry: &Registry, key: String, cwd: &Path, command: String) {
-    pty_process::start(app, &registry.0, key, cwd, command, EVENT_PREFIX);
+    pty_process::start(
+        app,
+        &registry.0,
+        key,
+        cwd,
+        command,
+        EVENT_PREFIX,
+        MAX_PROVISION_OUTPUT_BUFFER,
+    );
 }
 
 /// Kill a still-running setup command (if any) and drop its registry

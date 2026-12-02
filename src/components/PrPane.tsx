@@ -397,9 +397,14 @@ export function PrPane({
   // the component, so with a local flag a pane unmounted while its fetch was
   // in flight, or one opened after the background poll already filled
   // `checksByWtId`, rendered "Loading checks…" over a list it already had.
-  const checksFetched = useStore((s) =>
-    checksWereFetched(id, s.fetchedChecksIds),
-  );
+  //
+  // Subscribe to the set itself and ask it below, rather than selecting
+  // `checksWereFetched(...)` directly: a selector returning a boolean compares
+  // unequal on every store write, so this pane would re-render on every
+  // unrelated update (each streamed chunk of session/run/setup output). The
+  // set's identity only changes when a fetch records a result.
+  const fetchedChecksIds = useStore((s) => s.fetchedChecksIds);
+  const checksFetched = checksWereFetched(id, fetchedChecksIds);
   const [refreshError, setRefreshError] = useState(false);
   const commentsRef = useRef<HTMLElement>(null);
 
@@ -450,35 +455,34 @@ export function PrPane({
   // Checks column indefinitely — nothing re-fetches until the tab is
   // toggled or the 5-minute poll catches up. So the poll is a *fallback* for
   // worktrees whose live checks were never fetched this app-run, and nothing
-  // more; `liveChecks` below is `total > 0`, but note an empty live list that
-  // did settle (`checksFetched`) is authoritative too.
-  const usePolled = total === 0 && !checksFetched;
+  // more.
+  //
+  // Two sources, and which one speaks is a single decision: the live list
+  // whenever it exists, the coarse poll otherwise. `polled` is hoisted once so
+  // the branches below can't each invent their own empty default.
+  const polled = polledChecks ?? ZERO_CHECKS;
+  const usePolled = total === 0;
   // A live list whose runs are *all* pending says "not done" but nothing about
-  // the outcome (no passed/failed entry). One rule, shared by the two
-  // derived values below, so they can't disagree.
-  const livePendingOnly = !usePolled && total > 0 && total === pending;
-  // Whether anything is actually known about this PR's checks at all. This is
-  // checked *first*: without it, an empty list is indistinguishable from
-  // "fetched, no CI configured", and a "0 failed" summary would read as green.
-  // `checksFetched` covers "the live fetch succeeded and returned nothing";
-  // the poll's summary covers a pane opened on a worktree whose live fetch
-  // hasn't run (or is still running) this app-run. All-settled, not merely
-  // non-empty: `livePendingOnly` falls back to the poll, the only evidence of
-  // an outcome.
+  // the outcome — and the poll is the only evidence of failures, and of the
+  // passes an in-flight re-run replaced (a green check that re-runs turns
+  // pending; it doesn't disappear from the total). So that one case extends
+  // the poll's totals instead of replacing them.
+  const livePendingOnly = !usePolled && total === pending;
+  // Whether anything is known about this PR's checks at all. Checked *first*:
+  // without it, an empty list is indistinguishable from "fetched, no CI
+  // configured", and a "0 failed" summary would read as green. `checksFetched`
+  // covers "the live fetch succeeded and returned nothing"; the poll covers a
+  // pane opened on a worktree whose live fetch hasn't run yet. `livePendingOnly`
+  // implies a live list, which is settled-or-running either way.
   const checksKnown =
-    (!usePolled && !livePendingOnly) || checksFetched || !!polledChecks;
+    !usePolled || livePendingOnly || checksFetched || !!polledChecks;
   const checksSummary: ChecksSummary = usePolled
-    ? (polledChecks ?? ZERO_CHECKS)
+    ? polled
     : livePendingOnly
-      ? // The live list is the truth for what is still running, but says
-        // nothing about the outcome: the poll is the only evidence of failures
-        // *and* of the passes an in-flight re-run replaced (a green check that
-        // re-runs turns pending; it doesn't disappear from the total), so its
-        // totals extend the live ones rather than being replaced by them.
-        {
-          total: Math.max(total, (polledChecks ?? ZERO_CHECKS).total),
-          pending: Math.max(pending, (polledChecks ?? ZERO_CHECKS).pending),
-          failed: (polledChecks ?? ZERO_CHECKS).failed,
+      ? {
+          total: Math.max(total, polled.total),
+          pending: Math.max(pending, polled.pending),
+          failed: polled.failed,
         }
       : { total, pending, failed };
   // Passed is everything the total doesn't account for as running or failed

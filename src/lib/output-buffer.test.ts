@@ -12,26 +12,22 @@ describe("appendBoundedOutput", () => {
     expect(appendBoundedOutput(undefined, [1, 2], 10)).toEqual({
       output: [1, 2],
       dropped: 0,
-      unsynced: 2,
     });
     expect(
       appendBoundedOutput({ output: [1, 2], dropped: 0 }, [3], 10),
-    ).toEqual({ output: [1, 2, 3], dropped: 0, unsynced: 1 });
+    ).toEqual({ output: [1, 2, 3], dropped: 0 });
   });
 
   it("trims the oldest bytes and records how many were dropped", () => {
     const first = appendBoundedOutput(undefined, [1, 2, 3, 4], 4);
     const second = appendBoundedOutput(first, [5, 6], 4);
-    expect(second).toEqual({ output: [3, 4, 5, 6], dropped: 2, unsynced: 2 });
+    expect(second).toEqual({ output: [3, 4, 5, 6], dropped: 2 });
   });
 
-  it("counts the whole chunk as unsynced even when trimming ate into it", () => {
-    // The event pushed all four bytes; an older snapshot is missing the last
-    // two of them no matter how much the trim kept.
+  it("keeps only the tail of a chunk larger than the cap", () => {
     expect(appendBoundedOutput(undefined, [1, 2, 3, 4], 2)).toEqual({
       output: [3, 4],
       dropped: 2,
-      unsynced: 4,
     });
   });
 });
@@ -209,7 +205,6 @@ describe("reconcileReattach", () => {
       dropped: 0,
       running: false,
       exit_code: null,
-      unsynced: 2,
     };
     expect(
       same(entry, {
@@ -223,39 +218,15 @@ describe("reconcileReattach", () => {
       dropped: 0,
       running: false,
       exit_code: 7,
-      unsynced: 2,
     });
   });
 
-  it("appends past a trimmed store's absolute end, not its length", () => {
-    // The store trimmed its first 2 bytes, so it holds [3, 4] while its
-    // stream ends at absolute offset 4. A snapshot carrying [1, 2, 3, 4, 5]
-    // has exactly one byte the store lacks — "5" — and nothing before it may
-    // be re-appended.
-    const entry = {
-      output: [3, 4],
-      dropped: 2,
-      running: true,
-      exit_code: null,
-    };
-    expect(
-      same(entry, {
-        output: [1, 2, 3, 4, 5],
-        dropped: 0,
-        running: true,
-        exit_code: null,
-      }),
-    ).toEqual({
-      output: [3, 4, 5],
-      dropped: 2,
-      running: true,
-      exit_code: null,
-    });
-  });
-
-  it("appends the snapshot bytes the store is missing", () => {
-    // A store that hasn't seen the newest chunk (the listener was attached
-    // after the fetch was issued) still ends up with it.
+  it("never adds bytes to an entry the store already has", () => {
+    // An existing entry and a live running snapshot are both windows into the
+    // same stream, but they're trimmed independently and nothing records
+    // where each one starts — so merging them would sometimes append bytes
+    // the terminal already wrote. The snapshot's bytes reach the store through
+    // live `-output` events instead.
     const entry = {
       output: [1, 2],
       dropped: 0,
@@ -263,18 +234,32 @@ describe("reconcileReattach", () => {
       exit_code: null,
     };
     expect(
-      same(entry, {
-        output: [1, 2, 3],
-        dropped: 0,
-        running: true,
-        exit_code: null,
-      }),
-    ).toEqual({
-      output: [1, 2, 3],
-      dropped: 0,
+      reconcileReattach(
+        entry,
+        entry,
+        { output: [1, 2, 3, 4], dropped: 0, running: true, exit_code: null },
+        CAP,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("never merges even when the store is ahead of a trimmed snapshot", () => {
+    // The case that made merging unsafe: the store trimmed 2 bytes and holds
+    // [3, 4], the snapshot holds the same content from a different offset.
+    const entry = {
+      output: [3, 4],
+      dropped: 2,
       running: true,
       exit_code: null,
-    });
+    };
+    expect(
+      reconcileReattach(
+        entry,
+        entry,
+        { output: [1, 2, 3, 4, 5], dropped: 0, running: true, exit_code: null },
+        CAP,
+      ),
+    ).toBeUndefined();
   });
 
   it("leaves the store alone when the snapshot adds nothing", () => {
@@ -411,7 +396,7 @@ describe("reconcileReattach", () => {
   });
 
   it("caps a first install over no entry at all", () => {
-    // A silent run's first reconcile installs the whole 32 MB backend buffer
+    // A silent run's first reconcile installs the whole backend buffer
     // unless it is capped like a merge is; appends never trim back under
     // `max` once it has been exceeded.
     expect(
@@ -429,55 +414,29 @@ describe("reconcileReattach", () => {
     });
   });
 
-  it("doesn't replay the last live chunk from a later snapshot", () => {
-    // Two reconciles against the same backend stream: a mount-time fetch and
-    // then the Start probe, or two panel mounts. The live event already
-    // carried bytes 3-4, and the snapshot was read *before* those reached the
-    // backend's buffer, so it stops at the start of that chunk. Re-appending
-    // them would print the tail of the log twice.
-    const live = {
-      output: [1, 2, 3, 4],
-      dropped: 0,
-      running: true,
-      exit_code: null,
-      unsynced: 2,
-    };
-    const stale = {
-      output: [1, 2],
+  it("replaces a stale entry with the snapshot when it was replaced mid-flight", () => {
+    // Something other than `before` is in the store now (a run started from
+    // another window), so the answer has nothing to say about it.
+    const before: OutputEntry = {
+      output: [1],
       dropped: 0,
       running: true,
       exit_code: null,
     };
-    // The store already holds those bytes, so a snapshot that only reaches
-    // their start must not append them a second time.
-    expect(reconcileReattach(live, live, stale, CAP)).toBeUndefined();
-  });
-
-  it("caps the merged entry at the caller's limit", () => {
-    // The snapshot is the backend's 32 MB buffer, the store's cap is far
-    // smaller. Installing it whole would hand the panel an entry bigger than
-    // any live append could keep — and appends never trim back under the cap
-    // once it's exceeded. The trim advances the absolute cursor like an
-    // append would, so the terminal doesn't lose its place.
-    const entry = {
-      output: [1, 2],
+    const current: OutputEntry = {
+      output: [9],
       dropped: 0,
       running: true,
       exit_code: null,
     };
     expect(
       reconcileReattach(
-        entry,
-        entry,
-        { output: [1, 2, 3, 4, 5], dropped: 0, running: true, exit_code: null },
-        3,
+        before,
+        current,
+        { output: [1, 2], dropped: 0, running: true, exit_code: null },
+        CAP,
       ),
-    ).toEqual({
-      output: [3, 4, 5],
-      dropped: 2,
-      running: true,
-      exit_code: null,
-    });
+    ).toBeUndefined();
   });
 });
 

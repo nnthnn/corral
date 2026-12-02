@@ -320,15 +320,21 @@ describe("RunPanel", () => {
     });
     fireEvent.click(runButton);
 
-    // The probe's snapshot is merged over the finished entry — its one new
-    // byte appended, not its whole buffer copied in — and `start_run` is
-    // never sent.
-    await waitFor(() => {
-      const entry = useStore.getState().run.get("corral/weeding");
-      expect(entry?.running).toBe(true);
-      expect(entry?.output).toEqual([104, 105]);
-    });
+    // The probe's snapshot says a run is live, so Start is withheld: sending
+    // `start_run` would just hit the backend's "already running". The running
+    // snapshot's *bytes* are not merged into the store — that path was
+    // removed (see `reconcileReattach`), and those bytes arrive as live
+    // `run-output` events anyway.
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("get_run_output", {
+        key: "corral/weeding",
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
+    expect(useStore.getState().run.get("corral/weeding")?.output).toEqual([
+      104,
+    ]);
   });
 
   it("never lets a reattach answer settle a run started while it was in flight", async () => {
@@ -374,14 +380,12 @@ describe("RunPanel", () => {
     expect(entry?.output).toEqual([]);
   });
 
-  it("replays the bytes its probe merged instead of skipping them", async () => {
-    // The store holds a finished run whose log the terminal has replayed, so
-    // its cursor is at the end of the retained stream. `drainOutput` is
-    // cursor-based, so the probe's two extra bytes are written on the next
-    // render regardless — this pins that the merged entry is the one rendered
-    // (not the pre-probe snapshot left behind by the identity check), and
-    // that the merge keeps the old bytes rather than reinstalling the
-    // snapshot's buffer.
+  it("leaves the log alone when the probe finds a live run", async () => {
+    // The store finished a run and the terminal has replayed it. A probe that
+    // finds a *live* backend run must not rewrite the store's entry: the
+    // snapshot's bytes are a differently-trimmed window of the same stream,
+    // and merging them was removed for printing stretches twice. What the
+    // terminal already shows stays as it is.
     useStore.setState({
       run: new Map([
         [
@@ -393,7 +397,6 @@ describe("RunPanel", () => {
     vi.mocked(invoke).mockImplementation((cmd) => {
       if (cmd === "resolve_run_command") return Promise.resolve("pnpm dev");
       if (cmd === "get_run_output" && probeOnly) {
-        // "hi!" — one byte the store has, two it doesn't.
         return Promise.resolve({
           output: "aGkh",
           running: true,
@@ -401,24 +404,18 @@ describe("RunPanel", () => {
           has_output: true,
         });
       }
-      if (cmd === "get_run_output") return Promise.resolve(null);
       return Promise.resolve(null);
     });
     probeOnly = true;
     render(<RunPanel wt={wt} />);
-    // Let the terminal replay the finished run's one byte first, so its
-    // cursor is at the end of that stream — the state the probe's merged bytes
-    // have to be written past. The mount fetch answered with `null` and
-    // changed nothing, so the entry under test at click time is unchanged.
     await waitFor(() => expect(writtenText()).toBe("h"));
     fireEvent.click(screen.getByTitle("Run"));
 
-    await waitFor(() =>
-      expect(useStore.getState().run.get("corral/weeding")?.output).toEqual([
-        104, 105, 33,
-      ]),
-    );
-    await waitFor(() => expect(writtenText()).toBe("hi!"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(useStore.getState().run.get("corral/weeding")?.output).toEqual([
+      104,
+    ]);
+    expect(writtenText()).toBe("h");
     expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
   });
 
@@ -501,14 +498,12 @@ describe("RunPanel", () => {
     await waitFor(() => expect(probeIssued).toBe(true));
     await act(async () => {
       const run = new Map(useStore.getState().run);
-      // A real `-output` event sets `unsynced` (see `RunLiveness`); it's what
-      // makes the entry carry a byte the older snapshot can't have.
+      // A real `-output` event for a run started in another window.
       const entry: OutputEntry = {
         output: [120],
         dropped: 0,
         running: true,
         exit_code: null,
-        unsynced: 1,
       };
       run.set("corral/weeding", entry);
       useStore.setState({ run });
@@ -565,7 +560,6 @@ describe("RunPanel", () => {
         dropped: 0,
         running: true,
         exit_code: null,
-        unsynced: 1,
       };
       run.set("corral/weeding", entry);
       useStore.setState({ run });

@@ -261,41 +261,16 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   // the child is gone, so the backend may already have no run at all (app
   // restart) or a newer one (started from another window, or by `corral
   // open`) while the store still says `running: true`. The reattach fetch
-  // above fixes only the first case — `get_run_output` resolves `undefined`
-  // and there is nothing to reconcile — so ask again before letting Start
-  // through. The probe is unconditional: the store's `running: false` is
-  // exactly what a missed `run-exit` leaves behind, so the store alone can't
-  // decide whether a backend run is live.
+  // above fixes only the first case — `get_run_output` resolves `null` and
+  // there is nothing to reconcile — so ask again before letting Start through.
+  // The probe is unconditional: the store's `running: false` is exactly what a
+  // missed `run-exit` leaves behind, so the store alone can't decide whether a
+  // backend run is live.
   //
-  // The answer goes through `reconcileReattach` rather than being installed
-  // wholesale, because output can arrive while the probe is in flight and the
-  // snapshot's `dropped` is an older absolute offset than the store's —
-  // installing it would rewind the terminal's replay cursor.
-  //
-  // The decision then comes from the store's liveness *after* the reconcile,
-  // cross-checked against the snapshot, because the two can disagree while the
-  // probe is out: a `-output` event or a run started from another window moves
-  // the store on. A `running` entry at that point is proof of a live run, and a
-  // superseded *finished* snapshot must not veto it however confident it looks.
-  // Conversely, the store saying "not running" needs the snapshot to confirm
-  // it — that's the first mount, where there's no entry at all. So neither side
-  // gets to fake a live run on its own; `false` requires evidence from one, and
-  // reading `fetched.running` alone would refuse to start over a run the store
-  // just proved live — a dead ▶ button with no explanation.
-  //
-  // Returns whether the terminal should replay from the start of the retained
-  // buffer rather than from its current cursor. Extra bytes appended past that
-  // cursor are written on the next render anyway (`drainOutput` is
-  // cursor-based), but resetting is what's right whenever the store changed
-  // while the probe was in flight: the entry may have been replaced wholesale
-  // by a writer whose install landed ahead of its React render, and a reset
-  // makes the replay independent of where the old cursor pointed. The caller
-  // does it before React re-renders, hence returning the flag rather than
-  // doing it here.
-  async function reconcileStaleRun(): Promise<{
-    shouldStart: boolean;
-    replayFromStart: boolean;
-  }> {
+  // The reconcile is still worth running first: it heals an entry whose exit
+  // code was lost, so the log above the button stops saying "unknown" as soon
+  // as the panel knows better.
+  async function reconcileStaleRun(): Promise<{ shouldStart: boolean }> {
     const before = useStore.getState().run.get(id);
     const wire = await invoke("get_run_output", { key: id });
     const fetched = decodeSnapshot(wire);
@@ -311,20 +286,13 @@ export function RunPanel({ wt }: { wt: Worktree }) {
       run.set(id, next);
       useStore.setState({ run });
     }
-    // Which entry survives decides both answers. `next` when the reconcile
-    // accepted the snapshot, otherwise whatever writer replaced `before`
-    // mid-flight — an installed `-output` lands in the store ahead of its
-    // React render, so it may have pushed the cursor past what the terminal
-    // has written.
+    // Liveness comes from the *store* as it stands now, cross-checked against
+    // the snapshot. `next` only ever carries an exit code (see
+    // `reconcileReattach`), so it can't resurrect a run the store has already
+    // finished seeing; and a store entry that is still `running` is proof of a
+    // live run that a superseded *finished* snapshot must not veto.
     const live = next ?? current;
-    // The store's cursor now, against the one the terminal has written to. The
-    // same test covers a merged snapshot and a superseded one alike.
-    const liveEnd = (live?.dropped ?? 0) + (live?.output.length ?? 0);
-    const writtenEnd = (before?.dropped ?? 0) + (before?.output.length ?? 0);
-    return {
-      shouldStart: !live?.running && !fetched?.running,
-      replayFromStart: liveEnd !== writtenEnd,
-    };
+    return { shouldStart: !live?.running && !fetched?.running };
   }
 
   async function startRun(cmd: string) {
@@ -339,9 +307,8 @@ export function RunPanel({ wt }: { wt: Worktree }) {
       return;
     }
     if (!probe.shouldStart) {
-      // Something moved the store while the probe was in flight — replay the
-      // retained buffer so the log reflects it from the start.
-      if (probe.replayFromStart) resetLog();
+      // A run is already live. Its output reaches this panel through the
+      // `run-output` listener, so there is nothing to replay here.
       return;
     }
     resetLog();
