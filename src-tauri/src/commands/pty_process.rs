@@ -39,6 +39,11 @@ struct Inner {
     output: CappedBuffer,
     running: bool,
     exit_code: Option<i32>,
+    /// Whether *any* chunk has been appended since this run was registered.
+    /// Distinct from `!output.as_slice().is_empty()`, which also goes empty
+    /// when a chatty run has had everything trimmed away — see
+    /// `PtyProcessState::has_output`.
+    wrote_anything: bool,
 }
 
 struct Run {
@@ -72,6 +77,9 @@ fn failed_run(
             output,
             running: false,
             exit_code: None,
+            // A synthetic failed run's message is output like any other: the
+            // frontend must not read it as "the process never wrote anything".
+            wrote_anything: true,
         }),
     });
     registry.runs.lock().insert(key.clone(), run);
@@ -102,10 +110,11 @@ pub struct PtyProcessState {
     pub output: Vec<u8>,
     pub running: bool,
     pub exit_code: Option<i32>,
-    /// Whether the process had produced any output when this was taken —
-    /// `output` being empty can't tell "nothing yet" from "still starting
-    /// up". `reconcileReattach` uses it to avoid settling a run whose spawn
-    /// hasn't been registered yet.
+    /// Whether the process has written anything *ever*, not just whether
+    /// `output` is non-empty: a run chatty enough to have had its whole
+    /// retained buffer trimmed away is still a run that produced output.
+    /// `reconcileReattach` uses it to tell a never-started entry from one with
+    /// a run behind it.
     pub has_output: bool,
 }
 
@@ -214,6 +223,7 @@ pub fn start(
             output: CappedBuffer::new(super::MAX_PTY_OUTPUT_BUFFER),
             running: true,
             exit_code: None,
+            wrote_anything: false,
         }),
     });
     registry.runs.lock().insert(key.clone(), run.clone());
@@ -221,7 +231,11 @@ pub fn start(
     std::thread::spawn(move || {
         let output_event = format!("{event_prefix}-output");
         stream_output(reader, |chunk| {
-            run.inner.lock().output.push(chunk);
+            let mut inner = run.inner.lock();
+            inner.output.push(chunk);
+            if !chunk.is_empty() {
+                inner.wrote_anything = true;
+            }
             let _ = app.emit(
                 &output_event,
                 OutputEvent {
@@ -286,7 +300,7 @@ pub fn get_output(registry: &Registry, key: &str) -> Option<PtyProcessState> {
         let inner = run.inner.lock();
         let output = inner.output.to_vec();
         PtyProcessState {
-            has_output: !output.is_empty(),
+            has_output: inner.wrote_anything,
             output,
             running: inner.running,
             exit_code: inner.exit_code,
@@ -361,6 +375,7 @@ mod tests {
                 output: CappedBuffer::new(1024),
                 running: true,
                 exit_code: None,
+                wrote_anything: false,
             }),
         });
         registry.runs.lock().insert("proj/feat".to_string(), run);
@@ -387,6 +402,7 @@ mod tests {
                 output: CappedBuffer::new(1024),
                 running: true,
                 exit_code: None,
+                wrote_anything: false,
             }),
         });
         registry.runs.lock().insert("proj/feat".to_string(), run);
@@ -420,6 +436,7 @@ mod tests {
                 output,
                 running: false,
                 exit_code: Some(0),
+                wrote_anything: true,
             }),
         });
         registry.runs.lock().insert("proj/feat".to_string(), run);
@@ -459,6 +476,7 @@ mod tests {
                 output: CappedBuffer::new(1024),
                 running: true,
                 exit_code: None,
+                wrote_anything: false,
             }),
         });
         registry.runs.lock().insert("proj/feat".to_string(), run);
@@ -467,5 +485,40 @@ mod tests {
         assert!(state.output.is_empty());
         assert!(!state.has_output);
         assert!(state.running);
+    }
+
+    #[test]
+    fn has_output_survives_every_retained_byte_being_trimmed() {
+        // A run chatty enough that every retained byte has been trimmed away
+        // is still a run that produced output — reporting `has_output: false`
+        // from an empty buffer would let the frontend treat it as
+        // never-started. Simulates the reader thread: fill past the cap, then
+        // a chunk that evicts what is left.
+        let buffer = {
+            let mut buffer = CappedBuffer::new(8);
+            let mut wrote_anything = false;
+            for chunk in [&b"0123456789"[..], b"abcdefghij".as_slice()] {
+                buffer.push(chunk);
+                wrote_anything = true;
+            }
+            assert!(buffer.as_slice().len() <= 8);
+            (buffer, wrote_anything)
+        };
+
+        let registry = Registry::default();
+        let run = Arc::new(Run {
+            child: Mutex::new(None),
+            master: Mutex::new(None),
+            inner: Mutex::new(Inner {
+                output: buffer.0,
+                running: false,
+                exit_code: Some(0),
+                wrote_anything: buffer.1,
+            }),
+        });
+        registry.runs.lock().insert("proj/feat".to_string(), run);
+
+        let state = get_output(&registry, "proj/feat").unwrap();
+        assert!(state.has_output);
     }
 }

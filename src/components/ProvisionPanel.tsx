@@ -7,6 +7,7 @@ import {
   decodeSnapshot,
   drainOutput,
   MAX_PROVISION_OUTPUT_BYTES,
+  outcomeUnknown,
   reconcileReattach,
 } from "../lib/output-buffer";
 import { invoke } from "../lib/tauri";
@@ -61,9 +62,8 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     // directly. An entry that still looks running — or has finished without
     // an exit code — is refetched too: the backend owns liveness, and a
     // missed `provision-exit` would otherwise leave it stuck, or leave
-    // `setupTitle` saying "Setup went down (exit ?)" (see `RunPanel`'s
-    // identical guard, and `reconcileReattach` for what the answer does to
-    // each case).
+    // `setupTitle` guessing (see `RunPanel`'s identical guard, and
+    // `reconcileReattach` for what the answer does to each case).
     //
     // `before` is the entry as it was when the fetch was issued, so a Re-run
     // that lands while it is in flight isn't settled by the older answer —
@@ -278,5 +278,10 @@ function setupTitle(
   if (!state) return "Setup hasn't run";
   if (state.running) return "Running setup…";
   if (state.exit_code === 0) return "Setup finished";
-  return `Setup went down (exit ${state.exit_code ?? "?"})`;
+  // `running: false` with no code is settled by `reconcileReattach` as "the
+  // backend holds no run for this key" — the outcome is genuinely unknown
+  // (it may have failed, or finished cleanly and lost its `-exit`), so don't
+  // claim it "went down".
+  if (outcomeUnknown(state)) return "Setup finished — outcome unknown";
+  return `Setup went down (exit ${state.exit_code})`;
 }

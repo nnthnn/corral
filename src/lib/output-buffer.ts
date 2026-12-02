@@ -56,6 +56,17 @@ export interface RunLiveness {
 /** A Run/Setup store entry: the byte stream plus its liveness. */
 export type OutputEntry = BoundedOutput & RunLiveness;
 
+/** `running: false` with no exit code is *not* a failure: it's an entry
+ * `reconcileReattach` settled as "the backend has no run for this key", which
+ * says nothing about whether that run failed or finished cleanly. Run and
+ * Setup each word that themselves; this is the shared predicate so they can't
+ * disagree with `reconcileReattach` about what the state means. */
+export function outcomeUnknown(
+  entry: { running: boolean; exit_code: number | null } | undefined,
+): boolean {
+  return !!entry && !entry.running && entry.exit_code === null;
+}
+
 /** Reconcile a backend reattach snapshot (`get_run_output` /
  * `get_provision_output`) with the store entry, returning the entry to
  * install, or `undefined` when the snapshot should be discarded.
@@ -78,9 +89,8 @@ export type OutputEntry = BoundedOutput & RunLiveness;
  *   That's the missed-exit case this function exists for: without it the
  *   reattach fetch, whose whole purpose is recovering a lost `-exit` event,
  *   would discard the answer exactly when the entry already looks finished.
- *   `RunPanel` treats a missing exit code as "exited", and `setupTitle`
- *   renders it as "Setup went down (exit ?)", i.e. a failure that never
- *   happened.
+ *   Consumers render a missing exit code as "outcome unknown", never as a
+ *   failure — see `outcomeUnknown`.
  * - A `running: true` snapshot with no bytes the store lacks says nothing
  *   new; the store's liveness already stands.
  * - A *brand-new* entry (no bytes retained, nothing dropped, no
@@ -89,11 +99,18 @@ export type OutputEntry = BoundedOutput & RunLiveness;
  *   it (app restart), or its process is gone. Left `running`, nothing would
  *   ever clear it — an empty-output command produces no event to do so, and
  *   the panel would sit on a Stop button for a process that doesn't exist. So
- *   that entry is settled as exited. An entry with bytes, or whose snapshot
- *   says the process had written anything, is *not* settled: it may be
- *   mid-stream, or inside `pty_process::start`'s window between spawning the
- *   PTY and registering it in the registry, where a snapshot legitimately
- *   resolves `None` and the run's first chunk is still on its way.
+ *   that entry is settled as *unknown*: `running: false` with a `null` exit
+ *   code, which every consumer must render as "outcome unknown", never as a
+ *   failure. "Exited with code ?" is a claim this snapshot can't make — and on
+ *   the Setup tab the entry that reaches here is a genuine failure case
+ *   (`pty_process::start` replaces a run it couldn't spawn with a synthetic
+ *   one, so a reload after its `-exit` lost the message and left only "?").
+ *   `setupTitle` says so in words.
+ *   An entry with bytes, or whose snapshot says the process had written
+ *   anything, is *not* settled: it may be mid-stream, or inside
+ *   `pty_process::start`'s window between spawning the PTY and registering it
+ *   in the registry, where a snapshot legitimately resolves `None` and the
+ *   run's first chunk is still on its way.
  * - Otherwise the snapshot's bytes are merged in (see below), or installed
  *   whole when the store had no entry for this key at all.
  *

@@ -8,6 +8,7 @@ import {
   decodeSnapshot,
   drainOutput,
   MAX_RUN_OUTPUT_BYTES,
+  outcomeUnknown,
   reconcileReattach,
 } from "../lib/output-buffer";
 import { invoke } from "../lib/tauri";
@@ -262,27 +263,46 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   // open`) while the store still says `running: true`. The reattach fetch
   // above fixes only the first case — `get_run_output` resolves `undefined`
   // and there is nothing to reconcile — so ask again before letting Start
-  // through. Returns whether the caller should start a new run; `false` only
-  // when the *backend* still has this key's process alive. The store's own
-  // verdict is never trusted here — not even a finished one, since that is
-  // what a missed exit leaves behind.
+  // through. The probe is unconditional: the store's `running: false` is
+  // exactly what a missed `run-exit` leaves behind, so the store alone can't
+  // decide whether a backend run is live.
   //
   // The answer goes through `reconcileReattach` rather than being installed
-  // wholesale, for the same reason the reattach fetch does: output can arrive
-  // while the probe is in flight, and the snapshot's `dropped` is an older
-  // absolute offset than the store's, so installing it would rewind the
-  // terminal's replay cursor. The probe is unconditional — the store's
-  // `running: false` is exactly what a missed `run-exit` leaves behind, so its
-  // verdict can't decide whether a backend run is live — and the decision is
-  // taken from the backend's answer, not from whatever installing the
-  // snapshot leaves in the store.
-  async function reconcileStaleRun(): Promise<boolean> {
+  // wholesale, because output can arrive while the probe is in flight and the
+  // snapshot's `dropped` is an older absolute offset than the store's —
+  // installing it would rewind the terminal's replay cursor.
+  //
+  // The decision then comes from the store's liveness *after* the reconcile,
+  // cross-checked against the snapshot, because the two can disagree while the
+  // probe is out: a `-output` event or a run started from another window moves
+  // the store on. A `running` entry at that point is proof of a live run, and a
+  // superseded *finished* snapshot must not veto it however confident it looks.
+  // Conversely, the store saying "not running" needs the snapshot to confirm
+  // it — that's the first mount, where there's no entry at all. So neither side
+  // gets to fake a live run on its own; `false` requires evidence from one, and
+  // reading `fetched.running` alone would refuse to start over a run the store
+  // just proved live — a dead ▶ button with no explanation.
+  //
+  // Returns whether the terminal should replay from the start of the retained
+  // buffer rather than from its current cursor. Extra bytes appended past that
+  // cursor are written on the next render anyway (`drainOutput` is
+  // cursor-based), but resetting is what's right whenever the store changed
+  // while the probe was in flight: the entry may have been replaced wholesale
+  // by a writer whose install landed ahead of its React render, and a reset
+  // makes the replay independent of where the old cursor pointed. The caller
+  // does it before React re-renders, hence returning the flag rather than
+  // doing it here.
+  async function reconcileStaleRun(): Promise<{
+    shouldStart: boolean;
+    replayFromStart: boolean;
+  }> {
     const before = useStore.getState().run.get(id);
     const wire = await invoke("get_run_output", { key: id });
     const fetched = decodeSnapshot(wire);
+    const current = useStore.getState().run.get(id);
     const next = reconcileReattach(
       before,
-      useStore.getState().run.get(id),
+      current,
       fetched,
       MAX_RUN_OUTPUT_BYTES,
     );
@@ -291,17 +311,26 @@ export function RunPanel({ wt }: { wt: Worktree }) {
       run.set(id, next);
       useStore.setState({ run });
     }
-    // No snapshot means the backend holds no run for this key, so the store's
-    // `running` was the stale half — start. A snapshot that says `running` is
-    // the live one, whoever started it (another window, `corral open`).
-    if (!fetched) return true;
-    return !fetched.running;
+    // Which entry survives decides both answers. `next` when the reconcile
+    // accepted the snapshot, otherwise whatever writer replaced `before`
+    // mid-flight — an installed `-output` lands in the store ahead of its
+    // React render, so it may have pushed the cursor past what the terminal
+    // has written.
+    const live = next ?? current;
+    // The store's cursor now, against the one the terminal has written to. The
+    // same test covers a merged snapshot and a superseded one alike.
+    const liveEnd = (live?.dropped ?? 0) + (live?.output.length ?? 0);
+    const writtenEnd = (before?.dropped ?? 0) + (before?.output.length ?? 0);
+    return {
+      shouldStart: !live?.running && !fetched?.running,
+      replayFromStart: liveEnd !== writtenEnd,
+    };
   }
 
   async function startRun(cmd: string) {
-    let shouldStart = true;
+    let probe: Awaited<ReturnType<typeof reconcileStaleRun>>;
     try {
-      shouldStart = await reconcileStaleRun();
+      probe = await reconcileStaleRun();
     } catch (err) {
       // Fail closed: if the backend can't say whether a run is already alive,
       // starting anyway would hit `start_run`'s "already running" and report
@@ -309,7 +338,12 @@ export function RunPanel({ wt }: { wt: Worktree }) {
       showError(`Couldn't check the current run: ${err}`);
       return;
     }
-    if (!shouldStart) return;
+    if (!probe.shouldStart) {
+      // Something moved the store while the probe was in flight — replay the
+      // retained buffer so the log reflects it from the start.
+      if (probe.replayFromStart) resetLog();
+      return;
+    }
     resetLog();
     const run = new Map(useStore.getState().run);
     run.set(id, { output: [], running: true, exit_code: null });
@@ -416,6 +450,11 @@ export function RunPanel({ wt }: { wt: Worktree }) {
       {!running && state?.exit_code != null && (
         <p className="px-4 py-1 text-body text-muted">
           Exited (code {state.exit_code})
+        </p>
+      )}
+      {outcomeUnknown(state) && (
+        <p className="px-4 py-1 text-body text-muted">
+          Exited — exit code unknown
         </p>
       )}
       <div className="relative flex-1 min-h-0 mx-2 mb-2">

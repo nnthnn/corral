@@ -22,11 +22,11 @@ function appendOutput(prev: RunState | undefined, data: number[]): RunState {
     // signal — and a live process has no exit code *yet*. Leaving one here
     // (inherited from a previous run whose exit event was missed, or kept by
     // `reconcileReattach`) would label this run's output with another run's
-    // outcome. `RunPanel` treats a missing code as "exited" and
-    // `setupTitle` renders it as "(exit ?)", so a stale code is worse than
-    // none. The previous run's code also isn't lost by this: the reattach
-    // guard refetches whenever `running` is true, and `reconcileReattach`
-    // keeps the backend snapshot's `exit_code` for a finished entry.
+    // outcome. A missing code renders as "outcome unknown" (see
+    // `outcomeUnknown`), so a stale code is worse than none. The previous
+    // run's code also isn't lost by this: the reattach guard refetches
+    // whenever `running` is true, and `reconcileReattach` keeps the backend
+    // snapshot's `exit_code` for a finished entry.
     running: true,
     exit_code: null,
   };
