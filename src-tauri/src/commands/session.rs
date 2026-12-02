@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use corral_core::config;
 
-use super::StrErr;
+use super::{CappedBuffer, StrErr};
 
 /// How long an exited (not explicitly closed) session stays in the registry
 /// before `list_sessions` sweeps it up. Generous — this only guards against
@@ -25,10 +25,9 @@ use super::StrErr;
 /// so it shouldn't fire while someone's still looking at the exited output.
 const STALE_EXITED_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 
-#[derive(Default)]
 struct Inner {
-    /// Recent raw PTY output, capped at the session's `max_buffer`.
-    buffer: Vec<u8>,
+    /// Recent raw PTY output, capped at the session's scrollback size.
+    buffer: CappedBuffer,
     running: bool,
     exit_code: Option<i32>,
     /// True if we asked the process to stop (vs. it exiting on its own).
@@ -86,9 +85,6 @@ pub struct Session {
     /// once the session ends. `Some` only for `Harness::Opencode2` sessions.
     opencode2_token: Option<String>,
     inner: Mutex<Inner>,
-    /// Cap on retained scrollback (bytes), from `Settings.scrollback_kb` at
-    /// launch time.
-    max_buffer: usize,
     /// Whether this spawn used a resumed session id rather than starting a
     /// brand new conversation — drives the `resume_failed` check on exit.
     resumed: bool,
@@ -1195,7 +1191,7 @@ pub async fn start_session(
         opencode_server: opencode_server_guard.take().map(Mutex::new),
         opencode2_token,
         inner: Mutex::new(Inner {
-            buffer: Vec::new(),
+            buffer: CappedBuffer::new(scrollback_bytes(settings.scrollback_kb)),
             running: true,
             exit_code: None,
             killed: false,
@@ -1204,7 +1200,6 @@ pub async fn start_session(
             waiting_since: initial_waiting_since,
             last_summary: None,
         }),
-        max_buffer: scrollback_bytes(settings.scrollback_kb),
         resumed,
     });
 
@@ -1284,7 +1279,7 @@ fn spawn_reader(app: AppHandle, session: Arc<Session>, mut reader: Box<dyn Read 
                     let chunk = buf[..n].to_vec();
                     {
                         let mut inner = session.inner.lock();
-                        super::append_capped(&mut inner.buffer, &chunk, session.max_buffer);
+                        inner.buffer.push(&chunk);
                     }
                     let _ = app.emit(
                         "session-output",
@@ -1327,7 +1322,7 @@ fn spawn_reader(app: AppHandle, session: Arc<Session>, mut reader: Box<dyn Read 
             inner.exited_at = Some(Instant::now());
             let resume_failed = session.resumed
                 && !inner.killed
-                && find_subslice(&inner.buffer, RESUME_FAILURE_MARKER);
+                && find_subslice(inner.buffer.as_slice(), RESUME_FAILURE_MARKER);
             (inner.killed, resume_failed)
         };
         sync_caffeinate(&app);
@@ -1356,7 +1351,7 @@ pub fn attach_session(registry: State<SessionRegistry>, id: String) -> Result<At
     let sessions = registry.0.sessions.lock();
     let s = sessions.get(&id).ok_or("session not found")?;
     let info = s.info();
-    let buffer = s.inner.lock().buffer.clone();
+    let buffer = s.inner.lock().buffer.to_vec();
     Ok(Attach { info, buffer })
 }
 
@@ -1520,10 +1515,15 @@ mod tests {
             opencode_server,
             opencode2_token: None,
             inner: Mutex::new(Inner {
+                buffer: CappedBuffer::new(1024),
                 running: true,
-                ..Default::default()
+                exit_code: None,
+                killed: false,
+                exited_at: None,
+                waiting: false,
+                waiting_since: None,
+                last_summary: None,
             }),
-            max_buffer: 1024,
             resumed: true,
         }
     }

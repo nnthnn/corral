@@ -7,6 +7,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { OutputEntry } from "../lib/output-buffer";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { RunPanel } from "./RunPanel";
@@ -67,6 +68,14 @@ function writtenText(): string {
   );
 }
 
+/** Lets a test make the mount-time reattach fetch a no-op while the click's
+ * staleness probe answers differently, without counting invocations. */
+let probeOnly = false;
+
+/** Makes `get_run_output` hang until the test answers it, so a probe can be
+ * held in flight while other store writes land. */
+let paused = false;
+
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
   vi.mocked(invoke).mockReset();
@@ -74,6 +83,8 @@ beforeEach(() => {
   writes.length = 0;
   disposeMock.mockClear();
   resetMock.mockClear();
+  probeOnly = false;
+  paused = false;
 });
 
 describe("RunPanel", () => {
@@ -199,6 +210,19 @@ describe("RunPanel", () => {
     expect(screen.getByText("Exited (code 1)")).toBeInTheDocument();
   });
 
+  /** A store entry from a previous run that finished without a code — the
+   * state the reattach guard refetches (Run is offered while not running). */
+  function seedFinishedEntry(output: number[]) {
+    useStore.setState({
+      run: new Map([
+        [
+          "corral/weeding",
+          { output, dropped: 0, running: false, exit_code: null },
+        ],
+      ]),
+    });
+  }
+
   it("shows an error toast when starting fails", async () => {
     vi.mocked(invoke).mockImplementation((cmd) =>
       cmd === "resolve_run_command"
@@ -225,6 +249,388 @@ describe("RunPanel", () => {
     );
     expect(useStore.getState().run.get("corral/weeding")).toEqual({
       output: [],
+      running: false,
+      exit_code: null,
+    });
+  });
+
+  it("starts a new run when the store is stale and the backend has none", async () => {
+    seedFinishedEntry([104]);
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "resolve_run_command") return Promise.resolve("pnpm dev");
+      if (cmd === "get_run_output") return Promise.resolve(null);
+      if (cmd === "start_run") return Promise.resolve(undefined);
+      return Promise.resolve(null);
+    });
+    render(<RunPanel wt={wt} />);
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText("e.g. pnpm dev")).toHaveValue(
+        "pnpm dev",
+      ),
+    );
+
+    fireEvent.click(screen.getByTitle("Run"));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("start_run", {
+        project: "corral",
+        feature: "weeding",
+        command: "pnpm dev",
+      }),
+    );
+  });
+
+  it("doesn't start over a run the backend still has alive", async () => {
+    // Started from another window while this one's listener missed the exit:
+    // the store looks finished (and has seen one byte of it), the backend has
+    // the live run.
+    useStore.setState({
+      run: new Map([
+        [
+          "corral/weeding",
+          { output: [104], dropped: 0, running: false, exit_code: 3 },
+        ],
+      ]),
+    });
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "resolve_run_command") return Promise.resolve("pnpm dev");
+      if (cmd === "get_run_output" && probeOnly) {
+        // `"aGk="` is "hi": the backend's snapshot output is base64.
+        return Promise.resolve({
+          output: "aGk=",
+          running: true,
+          exit_code: null,
+          has_output: true,
+        });
+      }
+      if (cmd === "get_run_output") return Promise.resolve(null);
+      return Promise.resolve(null);
+    });
+    probeOnly = true;
+    render(<RunPanel wt={wt} />);
+    // The mount-time reattach fetch sees `null` (its snapshot is gone) and
+    // settles the entry it was asked about; the click's probe is the one that
+    // finds the live run. Let that first answer land before clicking, so the
+    // probe is the snapshot under test.
+    const runButton = await screen.findByTitle("Run");
+    await waitFor(() => {
+      const e = useStore.getState().run.get("corral/weeding");
+      expect(e?.running).toBe(false);
+      expect(e?.output).toEqual([104]);
+    });
+    fireEvent.click(runButton);
+
+    // The probe's snapshot says a run is live, so Start is withheld: sending
+    // `start_run` would just hit the backend's "already running". The running
+    // snapshot's *bytes* are not merged into the store — that path was
+    // removed (see `reconcileReattach`), and those bytes arrive as live
+    // `run-output` events anyway.
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("get_run_output", {
+        key: "corral/weeding",
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
+    expect(useStore.getState().run.get("corral/weeding")?.output).toEqual([
+      104,
+    ]);
+  });
+
+  it("never lets a reattach answer settle a run started while it was in flight", async () => {
+    // The mount-time fetch is issued for "no entry", then Start lands and
+    // seeds the new run before the backend answers `null` (it read its
+    // snapshot before `start_run` registered the process). Applying that
+    // answer would mark the live run exited.
+    let answerMountFetch: () => void = () => {};
+    let mountFetchIssued = false;
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "resolve_run_command") return Promise.resolve("pnpm dev");
+      if (cmd === "get_run_output" && !mountFetchIssued) {
+        mountFetchIssued = true;
+        return new Promise((resolve) => {
+          answerMountFetch = () => resolve(null);
+        });
+      }
+      if (cmd === "get_run_output") return Promise.resolve(null);
+      if (cmd === "start_run") return Promise.resolve(undefined);
+      return Promise.resolve(null);
+    });
+    render(<RunPanel wt={wt} />);
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText("e.g. pnpm dev")).toHaveValue(
+        "pnpm dev",
+      ),
+    );
+
+    fireEvent.click(screen.getByTitle("Run"));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("start_run", {
+        project: "corral",
+        feature: "weeding",
+        command: "pnpm dev",
+      }),
+    );
+
+    await act(async () => {
+      answerMountFetch();
+    });
+    const entry = useStore.getState().run.get("corral/weeding");
+    expect(entry?.running).toBe(true);
+    expect(entry?.output).toEqual([]);
+  });
+
+  it("leaves the log alone when the probe finds a live run", async () => {
+    // The store finished a run and the terminal has replayed it. A probe that
+    // finds a *live* backend run must not rewrite the store's entry: the
+    // snapshot's bytes are a differently-trimmed window of the same stream,
+    // and merging them was removed for printing stretches twice. What the
+    // terminal already shows stays as it is.
+    useStore.setState({
+      run: new Map([
+        [
+          "corral/weeding",
+          { output: [104], dropped: 0, running: false, exit_code: 0 },
+        ],
+      ]),
+    });
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "resolve_run_command") return Promise.resolve("pnpm dev");
+      if (cmd === "get_run_output" && probeOnly) {
+        return Promise.resolve({
+          output: "aGkh",
+          running: true,
+          exit_code: null,
+          has_output: true,
+        });
+      }
+      return Promise.resolve(null);
+    });
+    probeOnly = true;
+    render(<RunPanel wt={wt} />);
+    await waitFor(() => expect(writtenText()).toBe("h"));
+    fireEvent.click(screen.getByTitle("Run"));
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(useStore.getState().run.get("corral/weeding")?.output).toEqual([
+      104,
+    ]);
+    expect(writtenText()).toBe("h");
+    expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
+  });
+
+  it("starts when the store reports running but the backend has no process", async () => {
+    // A missed `run-exit` leaves a stale `running: true` with a backend that
+    // has nothing registered (app restart); the probe's `null` must not block
+    // Start forever.
+    useStore.setState({
+      run: new Map([
+        [
+          "corral/weeding",
+          { output: [], dropped: 0, running: true, exit_code: null },
+        ],
+      ]),
+    });
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "resolve_run_command") return Promise.resolve("pnpm dev");
+      if (cmd === "get_run_output") return Promise.resolve(null);
+      if (cmd === "start_run") return Promise.resolve(undefined);
+      return Promise.resolve(null);
+    });
+    render(<RunPanel wt={wt} />);
+    // The mount fetch settles the stale entry to exited-without-code.
+    const runButton = await screen.findByTitle("Run");
+    await waitFor(() =>
+      expect(
+        screen.getByText("Exited — exit code unknown"),
+      ).toBeInTheDocument(),
+    );
+    fireEvent.click(runButton);
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("start_run", {
+        project: "corral",
+        feature: "weeding",
+        command: "pnpm dev",
+      }),
+    );
+  });
+
+  it("trusts a run-output that proved a run live over a superseded snapshot", async () => {
+    // Ordering that the identity check exists for: the probe is issued while
+    // the store's only entry is old and finished, another window starts a run,
+    // its `-output` lands first (so the store now holds a live entry), and the
+    // probe's finished snapshot resolves last. The snapshot must not veto the
+    // run the store just saw streaming — that would leave Start looking dead.
+    let answerProbe: () => void = () => {};
+    let probeIssued = false;
+    // The mount fetch resolves `null` immediately; only the click's probe
+    // (which never settles until `answerProbe`) can be answered with the
+    // finished snapshot.
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "resolve_run_command") return Promise.resolve("pnpm dev");
+      if (cmd === "get_run_output" && paused) {
+        probeIssued = true;
+        return new Promise((resolve) => {
+          answerProbe = () =>
+            resolve({
+              output: "aGk=",
+              running: false,
+              exit_code: 0,
+              has_output: true,
+            });
+        });
+      }
+      if (cmd === "get_run_output") return Promise.resolve(null);
+      return Promise.resolve(null);
+    });
+    render(<RunPanel wt={wt} />);
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText("e.g. pnpm dev")).toHaveValue(
+        "pnpm dev",
+      ),
+    );
+
+    paused = true;
+    fireEvent.click(screen.getByTitle("Run"));
+    // The probe is in flight (its promise is the only unsettled `invoke`)
+    // while the other window's first chunk reaches the store.
+    await waitFor(() => expect(probeIssued).toBe(true));
+    await act(async () => {
+      const run = new Map(useStore.getState().run);
+      // A real `-output` event for a run started in another window.
+      const entry: OutputEntry = {
+        output: [120],
+        dropped: 0,
+        running: true,
+        exit_code: null,
+      };
+      run.set("corral/weeding", entry);
+      useStore.setState({ run });
+    });
+    await act(async () => {
+      answerProbe();
+    });
+
+    expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
+    expect(useStore.getState().run.get("corral/weeding")?.running).toBe(true);
+  });
+
+  it("keeps a -output that lands while the probe is in flight", async () => {
+    // A run started elsewhere begins streaming during the probe. Its bytes
+    // must survive the probe's older snapshot: installing that snapshot over
+    // them would drop them from the store, and the terminal — already caught
+    // up with what it had written — would never see them again.
+    useStore.setState({
+      run: new Map([
+        [
+          "corral/weeding",
+          { output: [104], dropped: 0, running: false, exit_code: 0 },
+        ],
+      ]),
+    });
+    let answerProbe: () => void = () => {};
+    let probeIssued = false;
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "resolve_run_command") return Promise.resolve("pnpm dev");
+      if (cmd === "get_run_output" && paused) {
+        probeIssued = true;
+        return new Promise((resolve) => {
+          answerProbe = () =>
+            resolve({
+              output: "aA==",
+              running: true,
+              exit_code: null,
+              has_output: true,
+            });
+        });
+      }
+      return Promise.resolve(null);
+    });
+    render(<RunPanel wt={wt} />);
+    await waitFor(() => expect(writtenText()).toBe("h"));
+
+    paused = true;
+    fireEvent.click(screen.getByTitle("Run"));
+    await waitFor(() => expect(probeIssued).toBe(true));
+    await act(async () => {
+      const run = new Map(useStore.getState().run);
+      const entry: OutputEntry = {
+        output: [104, 105],
+        dropped: 0,
+        running: true,
+        exit_code: null,
+      };
+      run.set("corral/weeding", entry);
+      useStore.setState({ run });
+    });
+    await act(async () => {
+      answerProbe();
+    });
+
+    await waitFor(() => expect(writtenText()).toBe("hi"));
+    expect(useStore.getState().run.get("corral/weeding")?.output).toEqual([
+      104, 105,
+    ]);
+    expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
+  });
+
+  it("reports a failed liveness probe instead of starting anyway", async () => {
+    // Starts clean, so the mount-time reattach fetch is a no-op; only the
+    // click's probe can fail here.
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "resolve_run_command") return Promise.resolve("pnpm dev");
+      if (cmd === "get_run_output" && probeOnly) {
+        return Promise.reject(new Error("boom"));
+      }
+      if (cmd === "get_run_output") return Promise.resolve(null);
+      return Promise.resolve(null);
+    });
+    probeOnly = true;
+    render(<RunPanel wt={wt} />);
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText("e.g. pnpm dev")).toHaveValue(
+        "pnpm dev",
+      ),
+    );
+
+    fireEvent.click(screen.getByTitle("Run"));
+
+    await waitFor(() =>
+      expect(useStore.getState().toasts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            message: "Couldn't check the current run: Error: boom",
+          }),
+        ]),
+      ),
+    );
+    expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
+  });
+
+  it("settles a running entry the backend has no process for, with no output", async () => {
+    // Started, then the panel remounted before the first chunk; the backend's
+    // snapshot is gone. Nothing else would clear `running`, leaving a Stop
+    // button for a process that doesn't exist.
+    useStore.setState({
+      run: new Map([
+        [
+          "corral/weeding",
+          { output: [], dropped: 0, running: true, exit_code: null },
+        ],
+      ]),
+    });
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "get_run_output" ? Promise.resolve(null) : Promise.resolve(null),
+    );
+    render(<RunPanel wt={wt} />);
+
+    await waitFor(() =>
+      expect(screen.queryByTitle("Stop run")).not.toBeInTheDocument(),
+    );
+    expect(useStore.getState().run.get("corral/weeding")).toEqual({
+      output: [],
+      dropped: 0,
       running: false,
       exit_code: null,
     });

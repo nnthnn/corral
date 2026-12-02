@@ -3,7 +3,13 @@ import type { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { RotateCw, Square } from "lucide-react";
 import { useEffect, useRef } from "react";
-import { drainOutput } from "../lib/output-buffer";
+import {
+  decodeSnapshot,
+  drainOutput,
+  MAX_PROVISION_OUTPUT_BYTES,
+  outcomeUnknown,
+  reconcileReattach,
+} from "../lib/output-buffer";
 import { invoke } from "../lib/tauri";
 import {
   applyTerminalFont,
@@ -53,19 +59,35 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     // app restart, for output still retained in the backend's in-memory
     // registry) has no in-memory entry yet — the event listeners only ever
     // append to an existing one — so fetch the backend's retained state
-    // directly.
-    if (useStore.getState().provisioning.has(id)) return;
-    invoke("get_provision_output", { key: id })
-      .then((fetched) => {
-        if (!fetched) return;
-        // Live events can create the entry while this fetch is in flight;
-        // installing the older snapshot would clobber the bytes they added.
-        if (useStore.getState().provisioning.has(id)) return;
-        const provisioning = new Map(useStore.getState().provisioning);
-        provisioning.set(id, fetched);
-        useStore.setState({ provisioning });
-      })
-      .catch((err) => showError(`Setup output wouldn't load: ${err}`));
+    // directly. An entry that still looks running — or has finished without
+    // an exit code — is refetched too: the backend owns liveness, and a
+    // missed `provision-exit` would otherwise leave it stuck, or leave
+    // `setupTitle` guessing (see `RunPanel`'s identical guard, and
+    // `reconcileReattach` for what the answer does to each case).
+    //
+    // `before` is the entry as it was when the fetch was issued, so a Re-run
+    // that lands while it is in flight isn't settled by the older answer —
+    // `reconcileReattach` drops the snapshot in that case. The snapshot's
+    // output is base64 (see `decodeSnapshot`): the backend retains up to
+    // 32 MB, which as JSON numbers would be a several-hundred-MB parse here.
+    const before = useStore.getState().provisioning.get(id);
+    const needsFetch = !before || before.running || before.exit_code === null;
+    if (needsFetch) {
+      invoke("get_provision_output", { key: id })
+        .then((wire) => {
+          const next = reconcileReattach(
+            before,
+            useStore.getState().provisioning.get(id),
+            decodeSnapshot(wire),
+            MAX_PROVISION_OUTPUT_BYTES,
+          );
+          if (!next) return;
+          const provisioning = new Map(useStore.getState().provisioning);
+          provisioning.set(id, next);
+          useStore.setState({ provisioning });
+        })
+        .catch((err) => showError(`Setup output wouldn't load: ${err}`));
+    }
   }, [id]);
 
   // Create the terminal (once per worktree id) and write any newly-arrived
@@ -256,5 +278,10 @@ function setupTitle(
   if (!state) return "Setup hasn't run";
   if (state.running) return "Running setup…";
   if (state.exit_code === 0) return "Setup finished";
-  return `Setup went down (exit ${state.exit_code ?? "?"})`;
+  // `running: false` with no code is settled by `reconcileReattach` as "the
+  // backend holds no run for this key" — the outcome is genuinely unknown
+  // (it may have failed, or finished cleanly and lost its `-exit`), so don't
+  // claim it "went down".
+  if (outcomeUnknown(state)) return "Setup finished — outcome unknown";
+  return `Setup went down (exit ${state.exit_code})`;
 }

@@ -24,7 +24,7 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use super::StrErr;
+use super::{CappedBuffer, StrErr};
 
 /// Generous fixed size for a command's PTY — resized to the actual viewer
 /// once the frontend mounts its terminal (see [`resize`]).
@@ -35,11 +35,15 @@ const INITIAL_PTY_SIZE: PtySize = PtySize {
     pixel_height: 0,
 };
 
-#[derive(Default)]
 struct Inner {
-    output: Vec<u8>,
+    output: CappedBuffer,
     running: bool,
     exit_code: Option<i32>,
+    /// Whether *any* chunk has been appended since this run was registered.
+    /// Distinct from `!output.as_slice().is_empty()`, which also goes empty
+    /// when a chatty run has had everything trimmed away — see
+    /// `PtyProcessState::has_output`.
+    wrote_anything: bool,
 }
 
 struct Run {
@@ -61,16 +65,22 @@ fn failed_run(
     registry: &Registry,
     key: String,
     event_prefix: &str,
+    max_buffer: usize,
     message: String,
 ) {
     tracing::warn!("{event_prefix}: {message}");
+    let mut output = CappedBuffer::new(max_buffer);
+    output.push(message.as_bytes());
     let run = Arc::new(Run {
         child: Mutex::new(None),
         master: Mutex::new(None),
         inner: Mutex::new(Inner {
-            output: message.into_bytes(),
+            output,
             running: false,
             exit_code: None,
+            // A synthetic failed run's message is output like any other: the
+            // frontend must not read it as "the process never wrote anything".
+            wrote_anything: true,
         }),
     });
     registry.runs.lock().insert(key.clone(), run);
@@ -90,11 +100,23 @@ pub struct Registry {
     runs: Arc<Mutex<HashMap<String, Arc<Run>>>>,
 }
 
+/// Reattach snapshot for a Run/Setup process. Serialized on every panel mount
+/// (see `RunPanel`/`ProvisionPanel`), so `output` uses the same base64 adapter
+/// as the `-output` events: the retained buffer is capped by the caller, and as a
+/// JSON array of numbers that would arrive as a ~300 MB string to parse in the
+/// webview. The frontend's `decodeSnapshot` turns it back into bytes.
 #[derive(Clone, Serialize)]
 pub struct PtyProcessState {
+    #[serde(with = "super::base64_bytes")]
     pub output: Vec<u8>,
     pub running: bool,
     pub exit_code: Option<i32>,
+    /// Whether the process has written anything *ever*, not just whether
+    /// `output` is non-empty: a run chatty enough to have had its whole
+    /// retained buffer trimmed away is still a run that produced output.
+    /// `reconcileReattach` uses it to tell a never-started entry from one with
+    /// a run behind it.
+    pub has_output: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -135,6 +157,11 @@ fn stream_output(mut reader: impl Read, mut on_chunk: impl FnMut(&[u8])) {
 /// failure is logged and surfaced as a synthetic failed run rather than
 /// propagated, since a bad command should never fail the caller's own
 /// workflow (worktree creation for Setup, clicking Run for the Run tab).
+///
+/// `max_buffer` caps the retained bytes. It belongs to the caller because the
+/// two consumers keep very different amounts frontend-side (the Run tab's log
+/// is 1 MB, Setup's 256 KB), and every reattach snapshot copies, encodes, and
+/// ships the whole retained buffer to the webview.
 pub fn start(
     app: AppHandle,
     registry: &Registry,
@@ -142,6 +169,7 @@ pub fn start(
     cwd: &Path,
     command: String,
     event_prefix: &'static str,
+    max_buffer: usize,
 ) {
     let pair = match native_pty_system().openpty(INITIAL_PTY_SIZE) {
         Ok(pair) => pair,
@@ -151,6 +179,7 @@ pub fn start(
                 registry,
                 key,
                 event_prefix,
+                max_buffer,
                 format!("failed to open pty: {e}"),
             );
             return;
@@ -171,6 +200,7 @@ pub fn start(
                 registry,
                 key,
                 event_prefix,
+                max_buffer,
                 format!("failed to start command: {e}"),
             );
             return;
@@ -189,6 +219,7 @@ pub fn start(
                 registry,
                 key,
                 event_prefix,
+                max_buffer,
                 format!("failed to read command output: {e}"),
             );
             return;
@@ -199,9 +230,10 @@ pub fn start(
         child: Mutex::new(Some(child)),
         master: Mutex::new(Some(pair.master)),
         inner: Mutex::new(Inner {
-            output: Vec::new(),
+            output: CappedBuffer::new(max_buffer),
             running: true,
             exit_code: None,
+            wrote_anything: false,
         }),
     });
     registry.runs.lock().insert(key.clone(), run.clone());
@@ -209,11 +241,11 @@ pub fn start(
     std::thread::spawn(move || {
         let output_event = format!("{event_prefix}-output");
         stream_output(reader, |chunk| {
-            super::append_capped(
-                &mut run.inner.lock().output,
-                chunk,
-                super::MAX_PTY_OUTPUT_BUFFER,
-            );
+            let mut inner = run.inner.lock();
+            inner.output.push(chunk);
+            if !chunk.is_empty() {
+                inner.wrote_anything = true;
+            }
             let _ = app.emit(
                 &output_event,
                 OutputEvent {
@@ -276,8 +308,10 @@ pub fn stop(registry: &Registry, key: &str) -> Result<(), String> {
 pub fn get_output(registry: &Registry, key: &str) -> Option<PtyProcessState> {
     registry.runs.lock().get(key).map(|run| {
         let inner = run.inner.lock();
+        let output = inner.output.to_vec();
         PtyProcessState {
-            output: inner.output.clone(),
+            has_output: inner.wrote_anything,
+            output,
             running: inner.running,
             exit_code: inner.exit_code,
         }
@@ -348,9 +382,10 @@ mod tests {
             child: Mutex::new(Some(child)),
             master: Mutex::new(Some(master)),
             inner: Mutex::new(Inner {
-                output: Vec::new(),
+                output: CappedBuffer::new(1024),
                 running: true,
                 exit_code: None,
+                wrote_anything: false,
             }),
         });
         registry.runs.lock().insert("proj/feat".to_string(), run);
@@ -374,9 +409,10 @@ mod tests {
             child: Mutex::new(Some(child)),
             master: Mutex::new(Some(master)),
             inner: Mutex::new(Inner {
-                output: Vec::new(),
+                output: CappedBuffer::new(1024),
                 running: true,
                 exit_code: None,
+                wrote_anything: false,
             }),
         });
         registry.runs.lock().insert("proj/feat".to_string(), run);
@@ -401,20 +437,98 @@ mod tests {
     #[test]
     fn get_output_returns_a_snapshot_of_retained_state() {
         let registry = Registry::default();
+        let mut output = CappedBuffer::new(1024);
+        output.push(b"hi");
         let run = Arc::new(Run {
             child: Mutex::new(None),
             master: Mutex::new(None),
             inner: Mutex::new(Inner {
-                output: b"hi".to_vec(),
+                output,
                 running: false,
                 exit_code: Some(0),
+                wrote_anything: true,
             }),
         });
         registry.runs.lock().insert("proj/feat".to_string(), run);
 
         let state = get_output(&registry, "proj/feat").unwrap();
         assert_eq!(state.output, b"hi");
+        assert!(state.has_output);
         assert!(!state.running);
         assert_eq!(state.exit_code, Some(0));
+    }
+
+    #[test]
+    fn get_output_serializes_the_buffer_as_base64() {
+        // The snapshot is fetched on every Run/Setup panel mount, so its
+        // output travels like the `-output` events (see `PtyProcessState`).
+        let mut output = CappedBuffer::new(1024);
+        output.push(b"hi");
+        let state = PtyProcessState {
+            output: output.to_vec(),
+            has_output: true,
+            running: false,
+            exit_code: Some(0),
+        };
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["output"], "aGk=");
+        assert_eq!(json["running"], false);
+        assert_eq!(json["exit_code"], 0);
+    }
+
+    #[test]
+    fn get_output_distinguishes_an_empty_buffer_from_having_output() {
+        let registry = Registry::default();
+        let run = Arc::new(Run {
+            child: Mutex::new(None),
+            master: Mutex::new(None),
+            inner: Mutex::new(Inner {
+                output: CappedBuffer::new(1024),
+                running: true,
+                exit_code: None,
+                wrote_anything: false,
+            }),
+        });
+        registry.runs.lock().insert("proj/feat".to_string(), run);
+
+        let state = get_output(&registry, "proj/feat").unwrap();
+        assert!(state.output.is_empty());
+        assert!(!state.has_output);
+        assert!(state.running);
+    }
+
+    #[test]
+    fn has_output_survives_every_retained_byte_being_trimmed() {
+        // A run chatty enough that every retained byte has been trimmed away
+        // is still a run that produced output — reporting `has_output: false`
+        // from an empty buffer would let the frontend treat it as
+        // never-started. Simulates the reader thread: fill past the cap, then
+        // a chunk that evicts what is left.
+        let buffer = {
+            let mut buffer = CappedBuffer::new(8);
+            let mut wrote_anything = false;
+            for chunk in [&b"0123456789"[..], b"abcdefghij".as_slice()] {
+                buffer.push(chunk);
+                wrote_anything = true;
+            }
+            assert!(buffer.as_slice().len() <= 8);
+            (buffer, wrote_anything)
+        };
+
+        let registry = Registry::default();
+        let run = Arc::new(Run {
+            child: Mutex::new(None),
+            master: Mutex::new(None),
+            inner: Mutex::new(Inner {
+                output: buffer.0,
+                running: false,
+                exit_code: Some(0),
+                wrote_anything: buffer.1,
+            }),
+        });
+        registry.runs.lock().insert("proj/feat".to_string(), run);
+
+        let state = get_output(&registry, "proj/feat").unwrap();
+        assert!(state.has_output);
     }
 }

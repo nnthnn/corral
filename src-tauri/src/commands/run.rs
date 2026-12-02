@@ -15,6 +15,12 @@ use super::run_targets::{self, RunTargets};
 
 const EVENT_PREFIX: &str = "run";
 
+/// Retained output for this registry's runs. Matches the Run tab's own
+/// `MAX_RUN_OUTPUT_BYTES` (`src/lib/output-buffer.ts`): the panel trims to that
+/// cap anyway, so retaining the shared 32 MB maximum only made every reattach
+/// snapshot copy, encode, and ship megabytes the store discards.
+const MAX_RUN_OUTPUT_BUFFER: usize = 1024 * 1024;
+
 /// Registry of Run-tab processes, keyed like `agent_session::key`
 /// (`<project>/<feature>`). Held as Tauri managed state, distinct from
 /// `provision::Registry` even though both wrap `pty_process::Registry` —
@@ -60,7 +66,15 @@ pub fn start_run(
     }
     let cwd = corral_core::config::worktree_path(&project, &feature).str_err()?;
     let key = corral_core::agent_session::key(&project, &feature);
-    pty_process::start(app, &registry.0, key, &cwd, command, EVENT_PREFIX);
+    pty_process::start(
+        app,
+        &registry.0,
+        key,
+        &cwd,
+        command,
+        EVENT_PREFIX,
+        MAX_RUN_OUTPUT_BUFFER,
+    );
     Ok(())
 }
 
@@ -69,9 +83,21 @@ pub fn stop_run(registry: State<Registry>, key: String) -> Result<(), String> {
     pty_process::stop(&registry.0, &key)
 }
 
+/// `async` + `spawn_blocking` (see `worktrees.rs`'s `merge_worktree` reasoning):
+/// this copies the whole retained buffer (up to `MAX_RUN_OUTPUT_BUFFER`) onto
+/// a `Vec` before serializing it, and a non-`async` command runs inline on the
+/// GTK main-loop thread — a multi-megabyte dev-server log would freeze the UI
+/// every time the Run tab mounts. The registry's `Arc` clone keeps this safe
+/// to move into the blocking closure.
 #[tauri::command]
-pub fn get_run_output(registry: State<Registry>, key: String) -> Option<RunState> {
-    pty_process::get_output(&registry.0, &key)
+pub async fn get_run_output(
+    registry: State<'_, Registry>,
+    key: String,
+) -> Result<Option<RunState>, String> {
+    let registry = registry.handle();
+    tauri::async_runtime::spawn_blocking(move || pty_process::get_output(&registry.0, &key))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Resize a running Run command's PTY to match the frontend's terminal

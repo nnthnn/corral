@@ -137,6 +137,18 @@ export function resolvePrInfo(
     : (wt.pr_state ?? null);
 }
 
+/** Whether this worktree's live `pr_checks` fetch has succeeded at least once
+ * this app-run — i.e. whether `checksByWtId` holding `[]` means "no CI
+ * configured" rather than "not fetched". A bare `.has` on the set: returning
+ * a new value (a copy, a count) from a store selector would re-render on every
+ * unrelated store write. */
+export function checksWereFetched(
+  id: string,
+  fetchedChecksIds: Set<string>,
+): boolean {
+  return fetchedChecksIds.has(id);
+}
+
 /** "Merged" as the merge/rebase action buttons, the read-only Changes pane,
  * and the sidebar row mean it — the single merged predicate every surface
  * shares, so the dot, the header buttons, and the hover card can't disagree.

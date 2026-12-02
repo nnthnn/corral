@@ -96,7 +96,12 @@ describe("ProvisionPanel", () => {
   it("reattaches retained backend output on mount", async () => {
     vi.mocked(invoke).mockImplementation((cmd) =>
       cmd === "get_provision_output"
-        ? Promise.resolve({ output: [104, 105], running: false, exit_code: 0 })
+        ? Promise.resolve({
+            output: "aGk=",
+            running: false,
+            exit_code: 0,
+            has_output: true,
+          })
         : Promise.resolve(undefined),
     );
     render(<ProvisionPanel wt={wt} />);
@@ -150,6 +155,36 @@ describe("ProvisionPanel", () => {
     render(<ProvisionPanel wt={wt} />);
     expect(screen.getByText("Setup went down (exit 1)")).toBeInTheDocument();
     expect(screen.getByTestId("provision-terminal")).toBeInTheDocument();
+  });
+
+  it("doesn't claim a failure for a run the backend no longer has", async () => {
+    // A spawn that failed is replaced by a synthetic failed run, and its
+    // message is lost with it if the exit event never lands (a reload after
+    // it fired). The empty entry that's left must settle as "outcome
+    // unknown" — never as "went down (exit ?)", a failure that may not have
+    // happened.
+    useStore.setState({
+      provisioning: new Map([
+        [
+          "corral/weeding",
+          { output: [], dropped: 0, running: true, exit_code: null },
+        ],
+      ]),
+    });
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "get_provision_output"
+        ? Promise.resolve(null)
+        : Promise.resolve(undefined),
+    );
+    render(<ProvisionPanel wt={wt} />);
+
+    await waitFor(() =>
+      expect(
+        screen.getByText("Setup finished — outcome unknown"),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/went down/)).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Stop setup")).not.toBeInTheDocument();
   });
 
   it("replays the full backlog into a fresh terminal on mount", () => {

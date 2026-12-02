@@ -4,7 +4,13 @@ import "@xterm/xterm/css/xterm.css";
 import { clsx } from "clsx";
 import { Play, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { drainOutput } from "../lib/output-buffer";
+import {
+  decodeSnapshot,
+  drainOutput,
+  MAX_RUN_OUTPUT_BYTES,
+  outcomeUnknown,
+  reconcileReattach,
+} from "../lib/output-buffer";
 import { invoke } from "../lib/tauri";
 import {
   applyTerminalFont,
@@ -78,15 +84,39 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     // Reattach: a panel mounted after navigating away and back has no
     // in-memory entry yet (the event listeners only ever append to an
     // existing one), so fetch the backend's retained state directly.
-    if (!useStore.getState().run.has(id)) {
+    //
+    // Also refetch an entry that still *looks* running: the backend is the
+    // authority on liveness, and a missed `run-exit` (a torn-down listener on
+    // a dev reload, say) would otherwise leave the store stuck `running: true`
+    // with nothing to clear it, since the entry already exists. A finished
+    // entry with no exit code is fetched too — `reconcileReattach` heals the
+    // code from the snapshot, and that is where "exited with code ?" comes
+    // from. A finished entry that already knows its code is left alone.
+    //
+    // `reconcileReattach` takes the entry as it was when the fetch was issued,
+    // so a run started while it was in flight is never clobbered by the older
+    // answer (see its docs), and merges whatever else reached the store in
+    // between. The command is `async` + `spawn_blocking` backend-side because
+    // it copies up to 32MB of retained output; a blocking command would do
+    // that on the GTK main thread. The snapshot's output is base64 (see
+    // `decodeSnapshot`), so parsing megabytes of log numbers doesn't stall
+    // the webview on every mount.
+    const existing = useStore.getState().run.get(id);
+    const needsFetch =
+      !existing || existing.running || existing.exit_code === null;
+    if (needsFetch) {
+      const before = existing;
       invoke("get_run_output", { key: id })
-        .then((fetched) => {
-          if (!fetched) return;
-          // Live events can create the entry while this fetch is in flight;
-          // installing the older snapshot would clobber the bytes they added.
-          if (useStore.getState().run.has(id)) return;
+        .then((wire) => {
+          const next = reconcileReattach(
+            before,
+            useStore.getState().run.get(id),
+            decodeSnapshot(wire),
+            MAX_RUN_OUTPUT_BYTES,
+          );
+          if (!next) return;
           const run = new Map(useStore.getState().run);
-          run.set(id, fetched);
+          run.set(id, next);
           useStore.setState({ run });
         })
         .catch((err) => showError(`Run output wouldn't load: ${err}`));
@@ -227,7 +257,60 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     entry.written = 0;
   }
 
+  // A finished entry for this key can be stale: `run-exit` lands async after
+  // the child is gone, so the backend may already have no run at all (app
+  // restart) or a newer one (started from another window, or by `corral
+  // open`) while the store still says `running: true`. The reattach fetch
+  // above fixes only the first case — `get_run_output` resolves `null` and
+  // there is nothing to reconcile — so ask again before letting Start through.
+  // The probe is unconditional: the store's `running: false` is exactly what a
+  // missed `run-exit` leaves behind, so the store alone can't decide whether a
+  // backend run is live.
+  //
+  // The reconcile is still worth running first: it heals an entry whose exit
+  // code was lost, so the log above the button stops saying "unknown" as soon
+  // as the panel knows better.
+  async function reconcileStaleRun(): Promise<{ shouldStart: boolean }> {
+    const before = useStore.getState().run.get(id);
+    const wire = await invoke("get_run_output", { key: id });
+    const fetched = decodeSnapshot(wire);
+    const current = useStore.getState().run.get(id);
+    const next = reconcileReattach(
+      before,
+      current,
+      fetched,
+      MAX_RUN_OUTPUT_BYTES,
+    );
+    if (next) {
+      const run = new Map(useStore.getState().run);
+      run.set(id, next);
+      useStore.setState({ run });
+    }
+    // Liveness comes from the *store* as it stands now, cross-checked against
+    // the snapshot. `next` only ever carries an exit code (see
+    // `reconcileReattach`), so it can't resurrect a run the store has already
+    // finished seeing; and a store entry that is still `running` is proof of a
+    // live run that a superseded *finished* snapshot must not veto.
+    const live = next ?? current;
+    return { shouldStart: !live?.running && !fetched?.running };
+  }
+
   async function startRun(cmd: string) {
+    let probe: Awaited<ReturnType<typeof reconcileStaleRun>>;
+    try {
+      probe = await reconcileStaleRun();
+    } catch (err) {
+      // Fail closed: if the backend can't say whether a run is already alive,
+      // starting anyway would hit `start_run`'s "already running" and report
+      // that instead of the real problem.
+      showError(`Couldn't check the current run: ${err}`);
+      return;
+    }
+    if (!probe.shouldStart) {
+      // A run is already live. Its output reaches this panel through the
+      // `run-output` listener, so there is nothing to replay here.
+      return;
+    }
     resetLog();
     const run = new Map(useStore.getState().run);
     run.set(id, { output: [], running: true, exit_code: null });
@@ -334,6 +417,11 @@ export function RunPanel({ wt }: { wt: Worktree }) {
       {!running && state?.exit_code != null && (
         <p className="px-4 py-1 text-body text-muted">
           Exited (code {state.exit_code})
+        </p>
+      )}
+      {outcomeUnknown(state) && (
+        <p className="px-4 py-1 text-body text-muted">
+          Exited — exit code unknown
         </p>
       )}
       <div className="relative flex-1 min-h-0 mx-2 mb-2">

@@ -184,6 +184,12 @@ export interface AppState {
    * workspace — see that hook's doc comment). Absent means "not fetched
    * yet"; an empty array means "no checks configured". */
   checksByWtId: Map<string, CheckRun[]>;
+  /** Worktree ids whose `pr_checks` fetch has succeeded at least once this
+   * app-run. Absent-but-cached (from the background poll's `summarizeChecks`)
+   * and absent-because-never-fetched are indistinguishable in `checksByWtId`,
+   * so this is what lets `PrPane` tell "no CI configured" from "still
+   * loading". */
+  fetchedChecksIds: Set<string>;
   /** PR title/body/comments for the Checks tab, keyed like `wtId`. Only
    * fetched when the PR tab is actually opened (see `PrPane`). */
   prDetailsByWtId: Map<string, PrDetails | null>;
@@ -281,6 +287,7 @@ export const useStore = create<AppState>(() => ({
   prInfoByWtId: new Map(),
   preparingPr: new Map(),
   checksByWtId: new Map(),
+  fetchedChecksIds: new Set(),
   prDetailsByWtId: new Map(),
   mergingPrIds: new Set(),
   markingPrReadyIds: new Set(),

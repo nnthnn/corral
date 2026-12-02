@@ -1,18 +1,37 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as checks from "../lib/checks";
+import { invoke } from "../lib/tauri";
 import { useStore } from "../store";
 import type { CheckRun, PrDetails, Worktree } from "../types";
 import { PrPane } from "./PrPane";
+
+// The checks mock's `fetchPrChecks` runs this; an unmocked Tauri `invoke`
+// throws outside a Tauri host.
+vi.mock("../lib/tauri", () => ({ invoke: vi.fn().mockResolvedValue([]) }));
+
+/** What the real `fetchPrChecks` does with a resolved list: cache it and,
+ * since the fetch succeeded, mark it as settled for this worktree (the
+ * verdict reads `fetchedChecksIds`). Mirrors `checks.ts` rather than calling
+ * it, because this module sits inside its import cycle (`store.ts` imports
+ * `output-buffer.ts`) and the real function would see `useStore` undefined. */
+async function realFetchPrChecks(wt: Worktree): Promise<boolean> {
+  const id = `${wt.project}/${wt.feature}`;
+  const state = useStore.getState();
+  const byWtId = new Map(state.checksByWtId);
+  byWtId.set(id, (await invoke("pr_checks", wt)) as CheckRun[]);
+  const fetchedChecksIds = new Set(state.fetchedChecksIds);
+  fetchedChecksIds.add(id);
+  useStore.setState({ checksByWtId: byWtId, fetchedChecksIds });
+  return true;
+}
 
 vi.mock("../lib/checks", async () => {
   const actual =
     await vi.importActual<typeof import("../lib/checks")>("../lib/checks");
   return {
     ...actual,
-    // Default to a successful fetch (`true`) so tests unrelated to error
-    // handling don't unexpectedly trip the refresh-failed banner.
-    fetchPrChecks: vi.fn().mockResolvedValue(true),
+    fetchPrChecks: vi.fn(),
     fetchPrDetails: vi.fn().mockResolvedValue(true),
     addCheckToChat: vi.fn(),
     addCommentsToChat: vi.fn(),
@@ -70,11 +89,13 @@ const pendingCheck: CheckRun = {
 
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
-  // Default to a successful fetch (`true`) so tests unrelated to error
-  // handling don't unexpectedly trip the refresh-failed banner — `mockReset`
-  // wipes the factory-level default above, so it's re-applied here every
-  // test; individual tests override with `mockResolvedValueOnce(false)`.
-  vi.mocked(checks.fetchPrChecks).mockReset().mockResolvedValue(true);
+  // Default to a successful fetch so tests unrelated to error handling don't
+  // unexpectedly trip the refresh-failed banner; `invoke` answers "no check
+  // runs". Individual tests override with `mockResolvedValueOnce(false)`.
+  vi.mocked(checks.fetchPrChecks)
+    .mockReset()
+    .mockImplementation((wt) => realFetchPrChecks(wt));
+  vi.mocked(invoke).mockReset().mockResolvedValue([]);
   vi.mocked(checks.fetchPrDetails).mockReset().mockResolvedValue(true);
   vi.mocked(checks.addCheckToChat).mockReset();
   vi.mocked(checks.addCommentsToChat).mockReset();
@@ -382,14 +403,16 @@ describe("PrPane", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("shows Ready to merge when there are no checks or required reviews", () => {
+  it("shows Ready to merge when there are no checks or required reviews", async () => {
     useStore.setState({
       prDetailsByWtId: new Map([
         ["corral/hulling", { ...details, review_decision: "", reviews: [] }],
       ]),
     });
     render(<PrPane wt={wt} />);
-    expect(screen.getByText("Ready to merge")).toBeInTheDocument();
+    // Deferred until `pr_checks` has answered: an empty list before the fetch
+    // resolves means "not fetched yet", not "no CI configured".
+    await screen.findByText("Ready to merge");
     expect(
       screen.getByText("No required checks or reviews."),
     ).toBeInTheDocument();
@@ -404,7 +427,7 @@ describe("PrPane", () => {
     });
     render(<PrPane wt={wt} />);
     expect(screen.getByText("Checks failed")).toBeInTheDocument();
-    expect(screen.getByText("1 check did not pass.")).toBeInTheDocument();
+    expect(screen.getByText(/check did not pass/)).toBeInTheDocument();
   });
 
   it("Add all comments to chat sends every comment", () => {
@@ -480,6 +503,151 @@ describe("PrPane", () => {
     expect(screen.getByText("#42")).toBeInTheDocument();
   });
 
+  it("doesn't claim Ready to merge before the checks fetch settles", () => {
+    useStore.setState({
+      // Details already known, review policy satisfied — the only thing
+      // missing is this render's own `pr_checks` result.
+      prDetailsByWtId: new Map([
+        ["corral/hulling", { ...details, review_decision: "", reviews: [] }],
+      ]),
+      prInfoByWtId: new Map([
+        [
+          "corral/hulling",
+          { number: 1, url: "https://x/pr/1", state: "open", is_draft: false },
+        ],
+      ]),
+    });
+    render(<PrPane wt={wt} />);
+    // Details are in, but this render's `pr_checks` hasn't resolved.
+    expect(screen.queryByText("Ready to merge")).not.toBeInTheDocument();
+    expect(screen.getByText("Loading checks…")).toBeInTheDocument();
+  });
+
+  it("takes a failing verdict from the poll's pr_checks while the live fetch is pending", () => {
+    render(
+      <PrPane
+        wt={{
+          ...wt,
+          pr_state: {
+            number: 9,
+            url: "https://x/pr/9",
+            state: "open",
+            is_draft: false,
+          },
+          pr_checks: { total: 3, pending: 0, failed: 2 },
+        }}
+      />,
+    );
+    expect(screen.getByText("Checks failed")).toBeInTheDocument();
+    // `summarize_checks` counts every check in `total`, so `total - pending -
+    // failed` really did pass — one of three, not "the rest".
+    expect(screen.getByText("1/3 passed")).toBeInTheDocument();
+  });
+
+  it("doesn't call a live list of pending-only runs a settled, green PR", async () => {
+    // A live `pr_checks` list that only ever has in-flight runs says nothing
+    // about the outcome. Without the coarse poll, the verdict must not treat
+    // "0 passed, 0 failed" as green — say the checks are still running
+    // instead of "All checks have passed" / "Ready to merge".
+    vi.mocked(invoke).mockResolvedValue([
+      { name: "build", workflow: "ci", bucket: "pending", url: "u1" },
+    ]);
+    useStore.setState({
+      prDetailsByWtId: new Map([
+        ["corral/hulling", { ...details, review_decision: "", reviews: [] }],
+      ]),
+    });
+    render(<PrPane wt={wt} />);
+    await screen.findByText("Checks in progress");
+    expect(
+      screen.queryByText("All checks have passed"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Ready to merge")).not.toBeInTheDocument();
+    expect(screen.queryByText("No checks")).not.toBeInTheDocument();
+  });
+
+  it("doesn't keep a stale polled verdict once the live checks have settled", () => {
+    // Live list all-pass, so `usePrChecksPolling` stopped polling — but the
+    // coarse poll's cached summary still says 2 pending. The header must not
+    // contradict the Checks column with a "still running" chip forever.
+    useStore.setState({
+      checksByWtId: new Map([
+        [
+          "corral/hulling",
+          [
+            { name: "build", workflow: "ci", bucket: "pass", url: "u1" },
+            { name: "test", workflow: "ci", bucket: "pass", url: "u2" },
+            { name: "lint", workflow: "ci", bucket: "pass", url: "u3" },
+          ] as CheckRun[],
+        ],
+      ]),
+    });
+    render(
+      <PrPane
+        wt={{
+          ...wt,
+          pr_state: {
+            number: 9,
+            url: "https://x/pr/9",
+            state: "open",
+            is_draft: false,
+          },
+          pr_checks: { total: 3, pending: 2, failed: 0 },
+        }}
+      />,
+    );
+    expect(screen.getByText("All checks have passed")).toBeInTheDocument();
+    expect(screen.getByText("3/3 passed")).toBeInTheDocument();
+    expect(screen.queryByText("Checks running")).not.toBeInTheDocument();
+  });
+
+  it("doesn't say Checks failed beside a merged PR", () => {
+    useStore.setState({
+      checksByWtId: new Map([
+        [
+          "corral/hulling",
+          [
+            { name: "build", workflow: "ci", bucket: "fail", url: "u1" },
+          ] as CheckRun[],
+        ],
+      ]),
+    });
+    render(
+      <PrPane
+        wt={{
+          ...wt,
+          pr_state: {
+            number: 3,
+            url: "https://x/pr/3",
+            state: "merged",
+            is_draft: false,
+          },
+        }}
+      />,
+    );
+    expect(screen.getAllByText("Merged")).toHaveLength(2);
+    expect(screen.queryByText("Checks failed")).not.toBeInTheDocument();
+  });
+
+  it("says Merged, not Open pull request, once a merged PR is known", () => {
+    render(
+      <PrPane
+        wt={{
+          ...wt,
+          pr_state: {
+            number: 3,
+            url: "https://x/pr/3",
+            state: "merged",
+            is_draft: false,
+          },
+        }}
+      />,
+    );
+    // Once in the status chip, once as the verdict headline.
+    expect(screen.getAllByText("Merged")).toHaveLength(2);
+    expect(screen.queryByText("Open pull request")).not.toBeInTheDocument();
+  });
+
   it("shows a Ready for review button for a draft PR, and calls markPrReady", () => {
     useStore.setState({
       prDetailsByWtId: new Map([["corral/hulling", details]]),
@@ -525,7 +693,9 @@ describe("PrPane", () => {
       ]),
     });
     render(<PrPane wt={wt} />);
-    expect(screen.getByText("Merged")).toBeInTheDocument();
+    // The status chip plus the verdict headline — `details` is present, so
+    // this also covers the merged arm winning over the empty-checks fallback.
+    expect(screen.getAllByText("Merged")).toHaveLength(2);
   });
 
   it("manual refresh re-fetches checks and details", async () => {
@@ -606,6 +776,82 @@ describe("PrPane", () => {
     await vi.waitFor(() =>
       expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument(),
     );
+  });
+
+  it("doesn't call a live list of in-flight runs green when the poll saw the previous push pass", () => {
+    // The coarse poll last ran on the previous commit and saw everything pass;
+    // the push since then has one new run in flight (a green check "re-runs"
+    // as pending, so a live list can also be pending-*only* with the old
+    // passes dropped from it). The banner must not contradict the Checks
+    // column, which this list is the source for: "All checks have passed"
+    // over an in-flight run.
+    useStore.setState({
+      checksByWtId: new Map([
+        [
+          "corral/hulling",
+          [{ name: "build", workflow: "ci", bucket: "pending", url: "u1" }],
+        ],
+      ]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+      prDetailsByWtId: new Map([
+        ["corral/hulling", { ...details, review_decision: "", reviews: [] }],
+      ]),
+    });
+    render(
+      <PrPane
+        wt={{
+          ...wt,
+          pr_state: {
+            number: 9,
+            url: "https://x/pr/9",
+            state: "open",
+            is_draft: false,
+          },
+          pr_checks: { total: 2, pending: 0, failed: 0 },
+        }}
+      />,
+    );
+    expect(screen.getByText("Checks in progress")).toBeInTheDocument();
+    expect(
+      screen.queryByText("All checks have passed"),
+    ).not.toBeInTheDocument();
+    // The column counts the poll's settled pass alongside the live run —
+    // the pass didn't disappear because its check re-ran.
+    expect(screen.getByText("1/2 passed")).toBeInTheDocument();
+  });
+
+  it("still takes a failure the poll knows about while the live list is all pending", () => {
+    // Same shape, but the coarse poll saw a failed run from this push: the
+    // failure must not disappear behind the in-flight live list.
+    useStore.setState({
+      prDetailsByWtId: new Map([
+        ["corral/hulling", { ...details, review_decision: "", reviews: [] }],
+      ]),
+      checksByWtId: new Map([
+        [
+          "corral/hulling",
+          [{ name: "build", workflow: "ci", bucket: "pending", url: "u1" }],
+        ],
+      ]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+    });
+    render(
+      <PrPane
+        wt={{
+          ...wt,
+          pr_state: {
+            number: 9,
+            url: "https://x/pr/9",
+            state: "open",
+            is_draft: false,
+          },
+          pr_checks: { total: 2, pending: 0, failed: 1 },
+        }}
+      />,
+    );
+    // The banner names it; the header chip keeps reporting the live run that
+    // is still going, since the column now counts the full polled set.
+    expect(screen.getByText(/check did not pass/)).toBeInTheDocument();
   });
 
   it("never shows the error banner before any PR has been pushed, even if the fetch fails", async () => {
