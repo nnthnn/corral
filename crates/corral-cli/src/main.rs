@@ -42,11 +42,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Create a worktree (branch feat/<feature>) and launch claude inside it.
-    /// Omit `feature` to get an auto-picked placeholder name.
+    /// Create a worktree (branch feat/<slug>) and launch claude inside it.
+    /// Always uses an auto-picked placeholder name — name it afterward with
+    /// `corral rename "<title>"`, which is what sets the title the UI shows
+    /// (and what the agent does on its own once it knows the task).
     New {
         project: String,
-        feature: Option<String>,
         /// Create the worktree but don't launch claude.
         #[arg(long)]
         no_agent: bool,
@@ -204,11 +205,7 @@ fn main() -> Result<()> {
 
     let cli = Cli::parse();
     match cli.command {
-        Commands::New {
-            project,
-            feature,
-            no_agent,
-        } => cmd_new(&project, feature.as_deref(), no_agent),
+        Commands::New { project, no_agent } => cmd_new(&project, no_agent),
         Commands::List => cmd_list(),
         Commands::Open { feature, project } => cmd_open(&feature, project.as_deref()),
         Commands::Done {
@@ -232,17 +229,22 @@ fn main() -> Result<()> {
     }
 }
 
-fn cmd_new(project: &str, feature: Option<&str>, no_agent: bool) -> Result<()> {
-    let generated;
-    let feature = match feature {
-        Some(f) => f,
-        None => {
-            generated = corral_core::names::generate(project).context("picking a feature name")?;
-            println!("picked feature name: {generated}");
-            &generated
-        }
-    };
-    let wt = worktree::create(project, feature)
+/// Create a worktree on a placeholder (a farm chore) branch and, unless
+/// `no_agent`, launch claude in it.
+///
+/// Deliberately takes no name: the folder/branch slug is never user input, so
+/// a freshly created worktree always has an empty title and the session's
+/// onboarding briefing tells the agent to `corral rename "<title>"` once it
+/// knows the task. A name passed here used to be saved as the title, which
+/// locked the agent out of that rename and left the sidebar showing a
+/// fabricated title (a title-cased slug like "New Slug"). Titles only ever
+/// come from `corral rename` (or the GUI's rename dialog, which uses the same
+/// code path), so this can't reintroduce that.
+fn cmd_new(project: &str, no_agent: bool) -> Result<()> {
+    let feature = corral_core::names::generate(project).context("picking a feature name")?;
+    println!("picked feature name: {feature}");
+
+    let wt = worktree::create(project, &feature)
         .with_context(|| format!("creating worktree {project}/{feature}"))?;
     println!("→ {}", wt.path.display());
 
@@ -272,9 +274,10 @@ fn cmd_new(project: &str, feature: Option<&str>, no_agent: bool) -> Result<()> {
         .arg("--append-system-prompt")
         .arg(corral_core::onboarding::system_prompt(
             project,
-            feature,
+            &feature,
             // `corral new` just created this worktree, so it's still on its
-            // placeholder name — `wt.title` is empty here.
+            // placeholder name — `wt.title` is empty here. That's what makes
+            // the agent rename itself once it knows the task.
             &wt.title,
             &settings.extra_instructions,
             settings.co_author_trailer,
