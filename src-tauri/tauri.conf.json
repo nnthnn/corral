@@ -6,8 +6,8 @@
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build",
-    "beforeBundleCommand": "bash scripts/stage-cli-sidecar.sh",
+    "beforeBuildCommand": "pnpm build && bash scripts/stage-cli-sidecar.sh",
+    "beforeBundleCommand": "bash scripts/check-bundle-cli.sh",
     "frontendDist": "../dist"
   },
   "app": {
@@ -19,7 +19,6 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "externalBin": ["binaries/corral"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

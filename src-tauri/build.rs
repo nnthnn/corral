@@ -14,24 +14,31 @@ fn git_sha() -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// `bundle.externalBin` makes `tauri-build` copy the CLI sidecar next to the
-/// compiled binary and **fail when it is missing** — even for a plain
-/// `cargo check`, which is part of `just ci`. The real sidecar is only staged
-/// by `scripts/stage-cli-sidecar.sh` (via `build.beforeBundleCommand`), so a
-/// fresh checkout has none.
+/// `bundle.externalBin` makes `tauri-build` resolve the CLI sidecar **while
+/// compiling** and fail when the file is missing — even for a plain `cargo
+/// check`, if a config lists one. That is why the base `tauri.conf.json` lists
+/// none: only `src-tauri/bundle.conf.json` does, and only the bundling commands
+/// merge it in (`just bundle`, `just universal`, `just bundle-check`, the
+/// release workflow), each of which runs `scripts/stage-cli-sidecar.sh` from
+/// `build.beforeBuildCommand` — before this script runs, which is what lets a
+/// clean checkout build at all.
 ///
-/// Rather than writing a stub into `src-tauri/binaries/` — which then gets
-/// copied next to a dev `corral-app`, where `bin::corral_cli_path` prefers it
-/// as a sibling over a real CLI on `$PATH` — print the file that's expected and
-/// let the build fail. Both supported paths avoid this entirely:
-/// `just check` / `just build` set `TAURI_CONFIG` to an empty `externalBin`,
-/// and `just bundle` stages the real CLI first.
+/// So a normal compile (`cargo check`, `cargo test`, `just run`, `pnpm tauri
+/// dev`) never reaches this error. It fires when a compile is pointed at a
+/// config that *does* list a sidecar and the hook didn't stage one, and its job
+/// is then to name the file that is missing.
+///
+/// Never work around it by writing a stub into `src-tauri/binaries/`: the
+/// bundler packages whatever is staged there, so the placeholder ships in the
+/// `.app` / `.deb` / `.rpm` / `.AppImage` and only fails for users — at every
+/// Claude Code status hook, or at every `corral` call from an AppImage.
 fn with_sidecar_hint(err: tauri_build::Result<()>) -> tauri_build::Result<()> {
     let triple = std::env::var("TARGET").unwrap_or_else(|_| "<target-triple>".into());
     err.map_err(|err| {
         err.context(format!(
             "the `corral` CLI sidecar is missing: expected src-tauri/binaries/corral-{triple}. \
-             `just bundle` stages it; `just check` / `just build` skip the copy."
+             Bundle with `just bundle` (its beforeBuildCommand stages it), or compile without \
+             `--config src-tauri/bundle.conf.json`."
         ))
     })
 }
