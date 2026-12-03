@@ -1,18 +1,9 @@
-/// Short git sha for diagnostics (`copy_diagnostics`, mirroring `corral
-/// --version`). Falls back to `"unknown"` outside a git checkout or when
-/// `git` isn't on `PATH`, so a source-tarball build still succeeds.
-fn git_sha() -> String {
-    use std::process::Command;
-    Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".to_string())
-}
+// Embeds the short git sha for `copy_diagnostics` (mirroring `corral --version`).
+// Shared verbatim with the CLI's build script via `#[path]`, so the app and the
+// CLI always report the same commit — see the module header for the worktree and
+// commit-vs-checkout watch rules.
+#[path = "../crates/corral-core/build-support/commit_sha.rs"]
+mod commit_sha;
 
 /// `bundle.externalBin` makes `tauri-build` copy the CLI sidecar next to the
 /// compiled binary and **fail when it is missing** — even for a plain
@@ -37,9 +28,7 @@ fn with_sidecar_hint(err: tauri_build::Result<()>) -> tauri_build::Result<()> {
 }
 
 fn main() {
-    println!("cargo:rustc-env=CORRAL_GIT_SHA={}", git_sha());
-    println!("cargo:rerun-if-changed=../.git/HEAD");
-    println!("cargo:rerun-if-changed=../.git/index");
+    commit_sha::emit();
 
     with_sidecar_hint(tauri_build::try_build(
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&[

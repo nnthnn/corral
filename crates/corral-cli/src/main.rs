@@ -11,9 +11,9 @@ use corral_core::worktree::{self, Worktree};
 use serde_json::Value;
 
 /// `<crate version> (<short git sha>)`, e.g. `0.1.0 (a1b2c3d)`. The sha comes
-/// from `build.rs`, which shells out to `git rev-parse --short HEAD` at
-/// compile time and falls back to `"unknown"` outside a git checkout.
-const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("CORRAL_GIT_SHA"), ")");
+/// from `build.rs`, which emits `VERGEN_GIT_SHA` on compile (via the helper
+/// shared with the app's build script); outside a git checkout it is `unknown`.
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("VERGEN_GIT_SHA"), ")");
 
 /// Bold section headers + green usage/literals, applied to both the
 /// top-level `--help` and every subcommand's `--help`/`-h`.

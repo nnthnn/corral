@@ -256,7 +256,7 @@ pub async fn copy_diagnostics(app: tauri::AppHandle) -> Result<String, String> {
     let version = format!(
         "{} ({})",
         app.package_info().version,
-        env!("CORRAL_GIT_SHA")
+        env!("VERGEN_GIT_SHA")
     );
     tauri::async_runtime::spawn_blocking(move || {
         let report = corral_core::diagnostics::collect(&version, "corral-app");
