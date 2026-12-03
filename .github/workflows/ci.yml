@@ -59,3 +59,21 @@ jobs:
         run: just frontend
       - name: Test
         run: just test
+
+      # `just bundle-check` builds and packages the app the way `just bundle` /
+      # the release workflow do, but in the debug profile and with one bundle
+      # format (`.deb` on Linux, `.app` on macOS). It is the only CI step that
+      # runs the sidecar path at all: it merges `src-tauri/bundle.conf.json`
+      # (so `tauri-build` validates `externalBin`), runs `beforeBuildCommand`
+      # (which stages the CLI), and runs `beforeBundleCommand` (which refuses to
+      # package when the sidecar config is missing) — then opens the finished
+      # package and runs the `corral` inside it. A hook that drifted back to
+      # `beforeBundleCommand`, a bundle config that stopped being merged, or a
+      # `--config` dropped from the recipe fails here as a build/packaging
+      # error, rather than as an assertion about config text that can rot
+      # independently of the build.
+      #
+      # Last on purpose: it is the slowest step (a full debug codegen + link and
+      # a package), so a failing lint or test run shouldn't pay for it.
+      - name: Bundle packaging path (stage, compile, package, verify)
+        run: just bundle-check

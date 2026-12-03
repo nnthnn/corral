@@ -134,6 +134,7 @@ just run         # build the frontend once, then run the desktop app
 just check       # cargo check --workspace
 just build       # fast standalone binary, real cfg(not(dev)) path — see note below
 just bundle      # full pnpm tauri build (release + .deb/.rpm/.AppImage), slow
+just bundle-check # the same sidecar stage/compile/package/verify path, debug profile
 just cli list    # exercise the CLI
 ```
 
@@ -421,25 +422,62 @@ exposing another process's environment, which does work for corral's own
   `CORRAL_CONFIG_DIR` and friends. Only wired up on macOS; Linux `.desktop`
   launches have the same gap and could enable the same call.
 - **The `corral` CLI ships as a Tauri sidecar, and hooks reference it by
-  absolute path.** `bundle.externalBin` plus
-  `scripts/stage-cli-sidecar.sh` (run by `build.beforeBundleCommand`) stage
-  `src-tauri/binaries/corral-<target-triple>`; the bundler copies it to
-  `Contents/MacOS/corral` in the `.app` (and signs it with the app) and to
-  `/usr/bin/corral` in the Linux packages. `tauri-build` requires the sidecar
-  to exist at **compile** time and errors out when it is missing, so plain
-  `cargo check` in a fresh checkout fails before the bundler runs — the
-  `justfile` therefore sets `TAURI_CONFIG` with `bundle.externalBin` emptied on
-  `just check` / `just lint` / `just test` / `just build` (which also build the
-  CLI into the same profile dir, so `corral_cli_path` finds it as a sibling). It
-  is set **per recipe, never with `export`**: `export` reaches every recipe,
-  `just bundle` / `just universal` included, and an emptied `externalBin` there
-  silently builds a `.app` / `.deb` / `.rpm` / `.AppImage` with no `corral`
-  inside at all (the release workflow calls `pnpm tauri build` directly, so CI
-  never caught it). Never work around
-  this by writing a stub into `src-tauri/binaries/`: `tauri-build` would copy it
-  next to a dev `corral-app`, where the sibling rule prefers it over a real CLI
-  and every `corral` call exits 127. Do **not** switch
-  this to `bundle.macos.files`: Tauri copies those under `Contents/` but does not add
+  absolute path.** `tauri-build` resolves `bundle.externalBin` **while
+  compiling** and errors out when the file is missing, so staging has to happen
+  before the compile: `build.beforeBuildCommand` runs
+  `scripts/stage-cli-sidecar.sh`, which builds
+  `src-tauri/binaries/corral-<target-triple>` (lipo'd to
+  `corral-universal-apple-darwin` for a universal build), and the bundler copies
+  it to `Contents/MacOS/corral` in the `.app` (and signs it with the app) and to
+  `/usr/bin/corral` in the Linux packages.
+  - **`externalBin` lives in `src-tauri/bundle.conf.json`, not the base
+    `tauri.conf.json`**, and only the bundling commands merge it in with
+    `--config` (`just bundle`, `just universal`, `just bundle-check`, and
+    `pnpm tauri build --config …` in the release workflow). The default config
+    asks for no sidecar, so `cargo check` / `cargo test` / `just run` /
+    `pnpm tauri dev` work in a fresh checkout with nothing staged — the old
+    arrangement (sidecar in the base config, emptied again through
+    `TAURI_CONFIG` per recipe) made the *normal* case the special case, and an
+    override leaking into a bundling recipe silently shipped packages with no
+    CLI.
+  - The price of that split is that a bundling command which forgets `--config`
+    would succeed with no CLI inside, so `build.beforeBundleCommand` runs
+    `scripts/check-bundle-cli.sh`: it reads the effective config Tauri exports
+    as `TAURI_CONFIG`, and fails the build if `bundle.externalBin` is unset or
+    the file `tauri-build` validated isn't on disk and runnable. Parsing uses
+    `node` (already required by `pnpm build`), not `jq`.
+    - The staged name is `<target triple>`, from `TAURI_ENV_TARGET_TRIPLE`, not
+      the host, and every `cargo build` here passes `--target`, so the binary
+      lives under `target/<triple>/<profile>/` (release *and* debug). Getting
+      that path wrong is invisible in a release host build and only fails in
+      `just bundle-check`; if a sidecar "goes missing", check that path before
+      blaming `CARGO_TARGET_DIR`.
+    - The guard decides "can this run here?" by *trying* it and, on `bash`'s
+      126 ("cannot execute binary file"), checking the file's arch with
+      `lipo -archs` / `file`. It must not skip on `target != host`: that
+      comparison would also skip in a cross build (where the wrong-arch case is
+      actually reachable). `stage-cli-sidecar.sh` parses `TAURI_CONFIG` as JSON
+      to tell `tauri dev` from `tauri build --debug`, not a `grep` for
+      `externalBin` (an unrelated string or an empty list would fool it).
+  - Afterwards, `scripts/verify-bundled-cli.sh <bundle-dir>` extracts each
+    package (`.app`, `.deb`, `.rpm`, `.AppImage`) and runs the packaged
+    `corral`. `just bundle` / `just universal` / `just bundle-check` run it, and
+    so does the release workflow (`--require-all`). `just check` / `just lint` /
+    `just test` / `just build` need no `TAURI_CONFIG` override at all;
+    `build` / `build-release` still compile the CLI into the same profile dir so
+    `bin::corral_cli_path` finds it as a sibling of a dev `corral-app`, and
+    `stage-cli-sidecar.sh` exits immediately under `pnpm tauri dev`
+    (`TAURI_ENV_DEBUG=true` with no sidecar in `TAURI_CONFIG`) so a dev run
+    can't overwrite that debug `corral` with a release one. `just bundle-check`
+    is the CI step that exercises the whole chain (debug profile, `.deb` or
+    `.app` only, then verifies the packaged copy); `tauri build --debug` is
+    itself a real bundle, which is how it gets past the dev bail-out.
+  - Never work around a missing sidecar by writing a stub into
+    `src-tauri/binaries/`: `tauri-build` would copy it next to a dev
+    `corral-app`, where the sibling rule prefers it over a real CLI
+    and every `corral` call exits 127 — and the bundler packages whatever is
+    staged there. Do **not** switch
+    this to `bundle.macos.files`: Tauri copies those under `Contents/` but does not add
   them to its signing list, so a nested Mach-O stays unsigned and breaks
   notarization/`codesign --verify`. `bin::corral_cli_path()` resolves the
   executable as a sibling of `current_exe` (dev `target/debug/corral`, bundled
@@ -464,11 +502,12 @@ exposing another process's environment, which does work for corral's own
   build hook runs. Nothing in CI catches this — there's no macOS job — so it
   only shows up in the manual `.dmg` build. Don't use `resource_dir()`/
   `Contents/Resources` for this — sidecars live in `Contents/MacOS`.
-- **`just bundle` builds the CLI itself now.** The freedesktop packages used to
+- **`just bundle` builds the CLI itself.** The freedesktop packages used to
   need a separate `cargo build -p corral-cli` before `pnpm tauri build`
   (`bundle.linux.*.files` pointed at `target/release/corral`). The
-  before-bundle hook stages the sidecar for the actual target triple, so a
-  universal build gets `corral-universal-apple-darwin` automatically. Keep
+  before-build hook stages the sidecar for the actual target triple (every
+  slice triple too, for a universal build), so a universal build gets
+  `corral-universal-apple-darwin` automatically. Keep
   `just build`'s CLI build: a dev `just run` needs `target/debug/corral`.
 - **Bundled builds need webkit2gtk workarounds on this system (CachyOS
   rolling release, `webkit2gtk-4.1 2.52.x`).** Two separate upstream bugs,
@@ -643,6 +682,13 @@ exposing another process's environment, which does work for corral's own
     && grim -g "$(hyprctl clients -j | jq -r '...')" out.png` (re-query
     geometry *after* focusing, in the same command) — never split
     focus-then-screenshot across turns.
+
+- **A locally built AppImage from `just bundle` is unstripped (~115 MB, not
+  ~35 MB).** `just bundle` sets `NO_STRIP=1` on Linux because tauri's bundled
+  linuxdeploy ships binutils 2.35 and faults on modern glibc's `.relr.dyn`
+  sections, which drops the AppImage entirely. Release AppImages come from
+  `ubuntu-latest` (older libraries, stripping works) and are not affected. If a
+  local AppImage is ever attached to a release by hand, know it's the large one.
 
 ## Working agreements
 

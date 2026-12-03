@@ -101,12 +101,20 @@ jobs:
           fi
           echo "Building corral v$cargo_version"
 
-      # `pnpm tauri build` runs the beforeBuildCommand (tsc + vite build) and
-      # beforeBundleCommand (scripts/stage-cli-sidecar.sh, which builds and
-      # stages the CLI sidecar), then compiles the Rust app and produces the
-      # bundles in target/release/bundle/{deb,rpm,appimage}.
+      # `pnpm tauri build` runs the beforeBuildCommand (tsc + vite build, then
+      # scripts/stage-cli-sidecar.sh, which builds and stages the CLI sidecar —
+      # it has to run before the app compiles, since `tauri-build` validates
+      # `bundle.externalBin` while compiling), then compiles the Rust app and
+      # produces the bundles in target/release/bundle/{deb,rpm,appimage}.
+      #
+      # `--config` is what adds `externalBin` to the config (it lives in
+      # `src-tauri/bundle.conf.json`, not the base `tauri.conf.json`), so this
+      # command is the only place a release gets a sidecar at all. Keep it in
+      # sync with `just bundle` / `just bundle-check`. Dropping it fails in
+      # `beforeBundleCommand` (scripts/check-bundle-cli.sh) instead of shipping
+      # a package with no CLI.
       - name: Build release bundles
-        run: pnpm tauri build
+        run: pnpm tauri build --config src-tauri/bundle.conf.json
 
       # The sidecar is now the *only* way the CLI reaches the packages (the
       # `bundle.linux.*.files` entries are gone), so assert on the packaged
@@ -114,42 +122,14 @@ jobs:
       # bundles build successfully and only fails later — at every Claude Code
       # status hook, or for the AppImage at every `corral` invocation, with
       # exit 127.
+      #
+      # This runs the same script `just bundle` runs, so the two checks can't
+      # drift. `--require-all` is what the release adds: a missing .deb, .rpm or
+      # .AppImage fails here rather than being skipped, since this job publishes
+      # all three. The script unpacks each package into a temp dir, so nothing
+      # in the checkout changes.
       - name: Verify the bundled CLI is the real executable
-        run: |
-          check_cli() {
-            local label="$1" path="$2"
-            if [[ ! -f "$path" ]]; then
-              echo "error: $label does not ship usr/bin/corral" >&2
-              exit 1
-            fi
-            # chmod: extracted files can lose the bit, and an AppImage always
-            # carries it, so don't fail on packaging metadata alone.
-            chmod +x "$path"
-            "$path" --version >/dev/null || {
-              echo "error: $label's corral does not run: $(file -b "$path")" >&2
-              exit 1
-            }
-            echo "$label: $("$path" --version)"
-          }
-
-          work="$RUNNER_TEMP/verify"
-          mkdir -p "$work"
-
-          deb="$(ls target/release/bundle/deb/*.deb | head -n1)"
-          dpkg-deb -x "$deb" "$work/deb"
-          check_cli deb "$work/deb/usr/bin/corral"
-
-          rpm="$(ls target/release/bundle/rpm/*.rpm | head -n1)"
-          (cd "$work" && rpm2cpio "$rpm" | cpio -idm --quiet)
-          check_cli rpm "$work/usr/bin/corral"
-
-          # An AppImage is a squashfs image appended to a shell stub, mounted at
-          # a fresh /tmp/.mount_* path on every launch — which is exactly why
-          # `bin::hook_cli_path` keeps the bare `corral` name for it. Extract
-          # the payload rather than mounting, so no FUSE is needed in CI.
-          appimage="$(readlink -f "$(ls target/release/bundle/appimage/*.AppImage | head -n1)")"
-          (cd "$work" && "$appimage" --appimage-extract >/dev/null)
-          check_cli appimage "$work/squashfs-root/usr/bin/corral"
+        run: bash scripts/verify-bundled-cli.sh "${CARGO_TARGET_DIR:-target}/release/bundle" --require-all
 
       - name: Upload Linux bundles
         uses: actions/upload-artifact@v7

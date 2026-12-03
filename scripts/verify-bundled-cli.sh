@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Verify that a finished bundle actually contains a working `corral` CLI.
+#
+# The CLI reaches the packages only through `bundle.externalBin`. A build that
+# exits 0 says nothing about what landed in the artifact, so this extracts the
+# packaged copy and runs it. Used by `just bundle` / `just bundle-check` /
+# `just verify-bundle` and by the release workflow, so local and CI verification
+# are one implementation rather than two that can drift.
+#
+# Usage: verify-bundled-cli.sh <bundle-dir> [--require-all]
+#   e.g. verify-bundled-cli.sh target/release/bundle
+#        verify-bundled-cli.sh target/universal-apple-darwin/release/bundle
+#
+# Every package format found is inspected. `--require-all` (used by the release
+# workflow, which publishes all three Linux formats) additionally fails when a
+# format is missing or when its tooling isn't installed, instead of skipping it.
+
+set -euo pipefail
+
+require_all=0
+if [[ $# -eq 2 && "$2" == "--require-all" ]]; then
+  require_all=1
+elif [[ $# -ne 1 ]]; then
+  echo "usage: $(basename "$0") <bundle-dir> [--require-all]" >&2
+  exit 2
+fi
+if [[ ! -d "$1" ]]; then
+  echo "error: no bundle directory at $1 (did the bundler run?)" >&2
+  exit 1
+fi
+bundle_dir="$(cd "$1" && pwd)"
+
+fail() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+# `fix_mode` is 1 for a file extracted from a package — packaging metadata can
+# drop the executable bit — and 0 for the copy inside the `.app`, where a chmod
+# would invalidate the bundle's code signature. Either way the file has to run:
+# a CLI with the wrong arch or a placeholder packaging artefact fails here
+# instead of at a user's first hook.
+check() {
+  local label="$1" path="$2" fix_mode="$3"
+  [[ -f "$path" ]] || fail "$label does not ship the corral CLI (expected $path)"
+  if [[ "$fix_mode" == 1 ]]; then
+    chmod +x "$path"
+  fi
+  [[ -x "$path" ]] || fail "$label's corral is not executable: $path"
+  if ! "$path" --version >/dev/null 2>&1; then
+    fail "$label's corral does not run: $(file -b "$path" 2>/dev/null || echo 'unknown file type')"
+  fi
+  echo "$label: $("$path" --version)"
+}
+
+# First regular file matching `<dir>/*<suffix>`, or nothing. Plain globs (no
+# arrays, no nullglob) keep this bash-3.2-safe, like stage-cli-sidecar.sh.
+first_file() {
+  local f
+  for f in "$1"/*"$2"; do
+    if [[ -f "$f" ]]; then
+      printf '%s' "$f"
+      return 0
+    fi
+  done
+}
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  # The dmg is built from this app, so checking the app checks both. `tauri
+  # bundle --bundles app` writes it to `bundle/macos/Corral.app`; a full build
+  # always has that directory there too (the dmg is generated from it).
+  check app "$bundle_dir/macos/Corral.app/Contents/MacOS/corral" 0
+  exit 0
+fi
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/corral-verify.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+checked=0
+
+deb="$(first_file "$bundle_dir/deb" ".deb")"
+if [[ -n "$deb" ]]; then
+  if command -v dpkg-deb >/dev/null 2>&1; then
+    dpkg-deb -x "$deb" "$work/deb"
+    check deb "$work/deb/usr/bin/corral" 1
+    checked=$((checked + 1))
+  elif [[ $require_all -eq 1 ]]; then
+    fail "cannot inspect the .deb: dpkg-deb is not installed"
+  else
+    echo "warning: skipping the .deb check (dpkg-deb is not installed)" >&2
+  fi
+elif [[ $require_all -eq 1 ]]; then
+  fail "no .deb under $bundle_dir/deb"
+fi
+
+rpm="$(first_file "$bundle_dir/rpm" ".rpm")"
+if [[ -n "$rpm" ]]; then
+  if command -v rpm2cpio >/dev/null 2>&1 && command -v cpio >/dev/null 2>&1; then
+    (cd "$work" && rpm2cpio "$rpm" | cpio -idm --quiet)
+    check rpm "$work/usr/bin/corral" 1
+    checked=$((checked + 1))
+  elif [[ $require_all -eq 1 ]]; then
+    fail "cannot inspect the .rpm: rpm2cpio and cpio are both required"
+  else
+    echo "warning: skipping the .rpm check (rpm2cpio/cpio not installed)" >&2
+  fi
+elif [[ $require_all -eq 1 ]]; then
+  fail "no .rpm under $bundle_dir/rpm"
+fi
+
+# The AppImage needs no tooling at all: extracting its payload works without
+# FUSE (`--appimage-extract` doesn't mount anything), so it is the format this
+# script can always inspect.
+appimage="$(first_file "$bundle_dir/appimage" ".AppImage")"
+if [[ -n "$appimage" ]]; then
+  chmod +x "$appimage"
+  (cd "$work" && "$appimage" --appimage-extract >/dev/null)
+  check appimage "$work/squashfs-root/usr/bin/corral" 1
+  checked=$((checked + 1))
+elif [[ $require_all -eq 1 ]]; then
+  fail "no .AppImage under $bundle_dir/appimage"
+fi
+
+if [[ $checked -eq 0 ]]; then
+  fail "nothing under $bundle_dir could be inspected for a bundled corral CLI — \
+install dpkg-deb or rpm2cpio+cpio, or check the bundler output above"
+fi

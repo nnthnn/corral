@@ -5,24 +5,38 @@
 #[path = "../crates/corral-core/build-support/commit_sha.rs"]
 mod commit_sha;
 
-/// `bundle.externalBin` makes `tauri-build` copy the CLI sidecar next to the
-/// compiled binary and **fail when it is missing** — even for a plain
-/// `cargo check`, which is part of `just ci`. The real sidecar is only staged
-/// by `scripts/stage-cli-sidecar.sh` (via `build.beforeBundleCommand`), so a
-/// fresh checkout has none.
+/// `bundle.externalBin` makes `tauri-build` resolve the CLI sidecar **while
+/// compiling** and fail when the file is missing — even for a plain `cargo
+/// check`, if a config lists one. That is why the base `tauri.conf.json` lists
+/// none: only `src-tauri/bundle.conf.json` does, and only the bundling commands
+/// merge it in (`just bundle`, `just universal`, `just bundle-check`, the
+/// release workflow), each of which runs `scripts/stage-cli-sidecar.sh` from
+/// `build.beforeBuildCommand` — before this script runs, which is what lets a
+/// clean checkout build at all.
 ///
-/// Rather than writing a stub into `src-tauri/binaries/` — which then gets
-/// copied next to a dev `corral-app`, where `bin::corral_cli_path` prefers it
-/// as a sibling over a real CLI on `$PATH` — print the file that's expected and
-/// let the build fail. Both supported paths avoid this entirely:
-/// `just check` / `just build` set `TAURI_CONFIG` to an empty `externalBin`,
-/// and `just bundle` stages the real CLI first.
+/// So a normal compile (`cargo check`, `cargo test`, `just run`, `pnpm tauri
+/// dev`) never reaches this error. It fires when a compile is pointed at a
+/// config that *does* list a sidecar and the hook didn't stage one, and its job
+/// is then to name the file that is missing.
+///
+/// Never work around it by writing a stub into `src-tauri/binaries/`: the
+/// bundler packages whatever is staged there, so the placeholder ships in the
+/// `.app` / `.deb` / `.rpm` / `.AppImage` and only fails for users — at every
+/// Claude Code status hook, or at every `corral` call from an AppImage.
 fn with_sidecar_hint(err: tauri_build::Result<()>) -> tauri_build::Result<()> {
-    let triple = std::env::var("TARGET").unwrap_or_else(|_| "<target-triple>".into());
+    // `TARGET` is rustc's name for the target *this build script compiled
+    // against*, and `stage-cli-sidecar.sh` names the staged file after the
+    // triple it was asked to build for (`TAURI_ENV_TARGET_TRIPLE`, falling
+    // back to the host). For a plain host compile the two agree; a custom
+    // runner or a stripped-target build is where they can differ, so don't
+    // pretend to know the exact filename — name the script that writes it.
+    let target = std::env::var("TARGET").unwrap_or_else(|_| "the target".into());
     err.map_err(|err| {
         err.context(format!(
-            "the `corral` CLI sidecar is missing: expected src-tauri/binaries/corral-{triple}. \
-             `just bundle` stages it; `just check` / `just build` skip the copy."
+            "the `corral` CLI sidecar for {target} is missing from src-tauri/binaries/. \
+             scripts/stage-cli-sidecar.sh (run by `build.beforeBuildCommand`) stages it for \
+             the target being built; bundle with `just bundle` / `just universal` / \
+             `just bundle-check`, or compile without `--config src-tauri/bundle.conf.json`."
         ))
     })
 }
