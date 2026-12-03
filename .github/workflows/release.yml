@@ -149,9 +149,15 @@ jobs:
     needs: [prepare, linux]
     runs-on: ubuntu-latest
     steps:
-      # Every build job uploads its own artifacts; merge them into one flat
-      # directory (the filenames don't collide across platforms) so a single
-      # release-publishing step owns creating the release.
+      # `download-artifact` extracts each artifact's *contents* into `path`, and
+      # keeps the archive's own directory structure — `merge-multiple` only
+      # controls whether paths collide between artifacts, it does not flatten
+      # them. The Linux upload is rooted at `target/release/bundle`, so its
+      # three files land as `artifacts/{deb,rpm,appimage}/Corral-…`, one level
+      # below `artifacts/`. A `files: artifacts/*` glob matched only those
+      # directories, uploaded nothing, and — since `fail_on_unmatched_files`
+      # defaults to false — still published an empty release (v0.8.0 shipped
+      # with no Linux packages that way). Match the files one level down.
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
@@ -161,4 +167,11 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
-          files: artifacts/*
+          # `*/*` covers the per-format subdirectories a bundle upload produces;
+          # files uploaded flat still match `*`.
+          files: |
+            artifacts/*
+            artifacts/*/*
+          # Without this the step "succeeds" while uploading nothing, which is
+          # exactly how a release ended up with no Linux packages.
+          fail_on_unmatched_files: true
