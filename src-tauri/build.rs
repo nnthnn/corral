@@ -33,12 +33,19 @@ fn git_sha() -> String {
 /// `.app` / `.deb` / `.rpm` / `.AppImage` and only fails for users — at every
 /// Claude Code status hook, or at every `corral` call from an AppImage.
 fn with_sidecar_hint(err: tauri_build::Result<()>) -> tauri_build::Result<()> {
-    let triple = std::env::var("TARGET").unwrap_or_else(|_| "<target-triple>".into());
+    // `TARGET` is rustc's name for the target *this build script compiled
+    // against*, and `stage-cli-sidecar.sh` names the staged file after the
+    // triple it was asked to build for (`TAURI_ENV_TARGET_TRIPLE`, falling
+    // back to the host). For a plain host compile the two agree; a custom
+    // runner or a stripped-target build is where they can differ, so don't
+    // pretend to know the exact filename — name the script that writes it.
+    let target = std::env::var("TARGET").unwrap_or_else(|_| "the target".into());
     err.map_err(|err| {
         err.context(format!(
-            "the `corral` CLI sidecar is missing: expected src-tauri/binaries/corral-{triple}. \
-             Bundle with `just bundle` (its beforeBuildCommand stages it), or compile without \
-             `--config src-tauri/bundle.conf.json`."
+            "the `corral` CLI sidecar for {target} is missing from src-tauri/binaries/. \
+             scripts/stage-cli-sidecar.sh (run by `build.beforeBuildCommand`) stages it for \
+             the target being built; bundle with `just bundle` / `just universal` / \
+             `just bundle-check`, or compile without `--config src-tauri/bundle.conf.json`."
         ))
     })
 }

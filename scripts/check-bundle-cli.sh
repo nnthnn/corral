@@ -87,9 +87,12 @@ result="$(
       fail(`bundle.externalBin in ${source} is not a non-empty list — nothing would be packaged.`);
     }
 
-    // Same resolution `tauri-build` used while compiling: the target triple
-    // comes from `TAURI_ENV_TARGET_TRIPLE` (Tauri sets it for the hook; a
-    // hand-run falls back to the host).
+    // The staged file names come from the *target* triple, not the host. The
+    // release workflow and `just bundle` build for the host on the host, but a
+    // cross build (or the per-arch slices of `just universal`) differs, and
+    // mixing the two is how the old beforeBundleCommand hook staged the host
+    // file for a target that needed another arch. `TAURI_ENV_TARGET_TRIPLE` is
+    // authoritative; falling back to the host only keeps a hand-run working.
     const { execFileSync } = await import("node:child_process");
     const triple =
       process.env.TAURI_ENV_TARGET_TRIPLE ||
@@ -122,22 +125,79 @@ result="$(
   ' "$src_dir" "${TAURI_CONFIG:-}"
 )" || exit 1
 
+host="$(rustc -vV | sed -n 's/^host: //p')"
+
+# True when `$1` is a Mach-O/ELF binary that this host cannot execute: a real
+# binary format, but none of its arches match the host's. Used to tell "cross
+# build" apart from "broken staged file" after a run returns 126. `lipo -archs`
+# is the macOS truth (it lists every slice, so a universal binary that includes
+# the host is runnable); on Linux `readelf`/`file` name the one machine type.
+cross_arch() {
+  local f="$1" arches arch
+  case "$host" in
+    *-apple-*)
+      command -v lipo >/dev/null 2>&1 || return 1
+      arches="$(lipo -archs "$f" 2>/dev/null)" || return 1
+      [[ -n "$arches" ]] || return 1
+      # `lipo -archs` lists one word per slice (`arm64e`/`arm64e.x1`/`x86_64`),
+      # so compare each word against the host's leading triple component.
+      # `host` is the full triple (`aarch64-apple-darwin`), so take its first
+      # field; matching the whole triple would never equal `aarch64`.
+      for arch in $arches; do
+        case "${host%%-*}:$arch" in
+          aarch64:arm64* | aarch64:aarch64* | x86_64:x86_64*) return 1 ;;
+        esac
+      done
+      return 0
+      ;;
+    *-linux-*)
+      arch="$(file -b "$f" 2>/dev/null)"
+      [[ "$arch" == ELF* || "$arch" == *"Mach-O"* ]] || return 1
+      case "$host" in
+        x86_64-*) [[ "$arch" == *"x86-64"* ]] && return 1 ;;
+        aarch64-*) [[ "$arch" == *"ARM aarch64"* ]] && return 1 ;;
+      esac
+      return 0
+      ;;
+  esac
+  return 1
+}
+
 # Running the binary here (rather than only checking the bit) catches the case
 # this guard exists for: a staged file that is the wrong arch or not a real CLI,
 # which no compile ever validated if `externalBin` was missing back then.
+#
+# Whether it *can* run is decided by trying it, not by comparing `$triple` to
+# the host: a cross build (`CARGO_BUILD_TARGET`, `--target …`) stages a file for
+# another arch that can't be exec'd here, while the host name still differs
+# from the target name. Skipping on a name mismatch silently disabled this check
+# in exactly the build where the wrong-arch case is reachable; the bundler still
+# needs the file, so only a genuine "can't execute that format" is a skip.
 for triple in $result; do
   staged="$src_dir/binaries/corral-$triple"
-  actual="$(rustc -vV | sed -n 's/^host: //p')"
-  # A cross-compiled sidecar can't be run on this host; the release workflow
-  # verifies those from the packaged artifacts instead.
-  if [[ "$triple" != "$actual" ]]; then
-    echo "bundle guard: $staged is a sidecar for $triple (not this host, skipping the run check)"
+  # Capture the exit status in the same statement as the run: a bare `$?` after
+  # an `if`/`[[ … ]]` reports that test, not the command, which would turn a
+  # successful run into a "does not run" failure.
+  run_status=0
+  out="$("$staged" --version 2>&1)" || run_status=$?
+  if [[ $run_status -eq 0 ]]; then
+    echo "bundle guard: $out"
     continue
   fi
-  if ! "$staged" --version >/dev/null 2>&1; then
-    echo "error: $staged does not run:" >&2
-    file "$staged" >&2 || true
-    exit 1
+  # A cross-compiled sidecar can't be exec'd here. `bash` reports that as 126
+  # ("cannot execute binary file") on macOS and Linux alike, but so does a
+  # truncated/wrong-format *Mach-O* — so 126 alone isn't proof. Decide by arch:
+  # if the file carries a real binary format and the host cannot run any of
+  # its architectures, it's a cross build; the packaged artifact check (in
+  # verify-bundled-cli.sh) then does the run check on the target's own terms.
+  # Anything else (a script exiting non-zero, a text file staged by mistake) is
+  # a real failure.
+  if [[ $run_status -eq 126 ]] && cross_arch "$staged"; then
+    echo "bundle guard: $staged is a $triple sidecar (not runnable on $host; the packaged artifact check covers it)"
+    continue
   fi
-  echo "bundle guard: $("$staged" --version)"
+  echo "error: $staged does not run on $host (exit $run_status):" >&2
+  file -b "$staged" >&2 || true
+  printf '%s\n' "$out" | head -3 >&2
+  exit 1
 done

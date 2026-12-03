@@ -58,7 +58,14 @@ test:
 #
 # The bundling recipes below are release builds and stay that way; this is
 # deliberately not `just bundle --debug`.
+#
+# Staging runs once on its own first, in the debug profile, so a broken
+# `stage-cli-sidecar.sh` (wrong path, missing target, bad triple) fails here and
+# says so — rather than surfacing as an opaque `tauri-build` error mid-compile
+# or, worse, as a verify error at the very end. `tauri build` then stages again
+# via `beforeBuildCommand`; the script's `cmp` guard makes that a no-op.
 bundle-check:
+    TAURI_ENV_DEBUG=true TAURI_ENV_TARGET_TRIPLE=$(rustc -vV | sed -n 's/^host: //p') TAURI_CONFIG=$(cat {{bundle_config}}) bash scripts/stage-cli-sidecar.sh
     pnpm tauri build --debug --ci --config {{bundle_config}} --bundles {{ if os() == "macos" { "app" } else { "deb" } }}
     @bash scripts/verify-bundled-cli.sh target/debug/bundle
 

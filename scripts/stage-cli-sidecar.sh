@@ -42,13 +42,37 @@ cd "$root"
 # debug one `just build` leaves beside `corral-app`.
 #
 # The variable is not enough on its own in the other direction: a debug `tauri
-# build` is a real bundle and does need the sidecar. It tells the two apart by
-# `TAURI_CONFIG`, which `tauri build --config …` exports as the merged config
-# (dev doesn't bundle anything, and no config of ours asks for a sidecar unless
-# that flag was passed). `just bundle-check` relies on this to exercise staging
-# through the debug profile.
+# build` is a real bundle and does need the sidecar, while `tauri dev` must skip
+# it. The discriminator is `TAURI_CONFIG`: the CLI serializes the merged
+# `--config` patch into it, and only a bundling command passes one (no config
+# of ours asks for a sidecar otherwise). `just bundle-check` relies on this to
+# exercise staging through the debug profile.
+#
+# Parsed as JSON, not grepped: the value is a JSON document, and a `grep` for
+# `externalBin` would also fire on an unrelated string (a path, a description)
+# or on an empty `"externalBin": []` that asks for nothing. `check-bundle-cli.sh`
+# parses the same document the same way; keep the two answering the same
+# question (does this build ship a sidecar?) rather than one accepting a string
+# the other rejects.
+wants_external_bin() {
+  node --input-type=module -e '
+    // stdin is TAURI_CONFIG, or empty when no --config was passed.
+    let raw = "";
+    for await (const chunk of process.stdin) raw += chunk;
+    if (raw.trim()) {
+      try {
+        const bin = JSON.parse(raw)?.bundle?.externalBin;
+        process.exit(Array.isArray(bin) && bin.length > 0 ? 0 : 1);
+      } catch {
+        process.exit(1);
+      }
+    }
+    process.exit(1);
+  ' <<<"${TAURI_CONFIG:-}"
+}
+
 if [[ "${TAURI_ENV_DEBUG:-}" == "true" ]]; then
-  if ! grep -q 'externalBin' <<<"${TAURI_CONFIG:-}"; then
+  if ! wants_external_bin; then
     echo "dev build: skipping the CLI sidecar staging (use 'just build' for a debuggable corral)"
     exit 0
   fi
@@ -88,6 +112,13 @@ fi
 # it quoted as one argument fails with `Usage: cargo build`. `just bundle` /
 # `just universal` pass no `--debug` (release profile); `just bundle-check` — the
 # CI step — is a debug `tauri build`, which is what keeps this branch exercised.
+#
+# Every build below passes `--target "$triple"` (needed for the universal
+# slices), so the binary always lands under `<target>/<triple>/<profile>/` —
+# *not* `<target>/<profile>/`. Getting this wrong is invisible for a release
+# host build, where the triple dir exists anyway, and fails only for
+# `tauri build --debug` (i.e. `just bundle-check`). Verified: `just bundle-check`
+# builds + packages + verifies a debug `.app` with the sidecar inside.
 profile_dir="release"
 build_profile="--release"
 if [[ "${TAURI_ENV_DEBUG:-}" == "true" ]]; then
@@ -118,15 +149,25 @@ destination="src-tauri/binaries/corral-$triple"
 stage() {
   local built="$1" dest="$2"
   if [[ ! -x "$built" ]]; then
-    echo "error: cargo succeeded but $built is missing; check that" >&2
-    echo "       CARGO_TARGET_DIR (${CARGO_TARGET_DIR:-unset}) points at the workspace target dir" >&2
+    echo "error: cargo succeeded but $built is missing (expected under target dir $target_dir)" >&2
     exit 1
   fi
   if cmp -s "$built" "$dest"; then
     return 0
   fi
-  cp "$built" "$dest"
-  chmod +x "$dest"
+  # Copy beside the destination, chmod, then move in: an interrupted `cp`
+  # straight into `src-tauri/binaries/` would leave a truncated file that
+  # `tauri-build` watches and that the next guard tries to run.
+  cp "$built" "$dest.tmp"
+  chmod +x "$dest.tmp"
+  mv -f "$dest.tmp" "$dest"
+}
+
+# Where cargo puts `<triple>`'s CLI. Always includes the triple because every
+# build passes `--target` (see `profile_dir` above); this is the path that
+# `tauri-build` and the bundler resolve for a given arch.
+built_for() {
+  printf '%s/%s/%s/corral' "$target_dir" "$1" "$profile_dir"
 }
 
 if [[ "$triple" == universal-apple-darwin ]]; then
@@ -141,7 +182,7 @@ if [[ "$triple" == universal-apple-darwin ]]; then
   slices=()
   for arch in aarch64-apple-darwin x86_64-apple-darwin; do
     run_cargo --target "$arch"
-    slice="$target_dir/$arch/$profile_dir/corral"
+    slice="$(built_for "$arch")"
     slices+=("$slice")
     # Every slice also needs its own name: `tauri-build` validates
     # `binaries/corral-<cargo TARGET>` while compiling that half of the app, and
@@ -161,7 +202,7 @@ if [[ "$triple" == universal-apple-darwin ]]; then
   fi
 else
   run_cargo --target "$triple"
-  stage "$target_dir/$triple/$profile_dir/corral" "$destination"
+  stage "$(built_for "$triple")" "$destination"
 fi
 
 # The executable bit is what makes the bundled copy runnable at all, so set it

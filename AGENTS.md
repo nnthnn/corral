@@ -446,6 +446,19 @@ exposing another process's environment, which does work for corral's own
     as `TAURI_CONFIG`, and fails the build if `bundle.externalBin` is unset or
     the file `tauri-build` validated isn't on disk and runnable. Parsing uses
     `node` (already required by `pnpm build`), not `jq`.
+    - The staged name is `<target triple>`, from `TAURI_ENV_TARGET_TRIPLE`, not
+      the host, and every `cargo build` here passes `--target`, so the binary
+      lives under `target/<triple>/<profile>/` (release *and* debug). Getting
+      that path wrong is invisible in a release host build and only fails in
+      `just bundle-check`; if a sidecar "goes missing", check that path before
+      blaming `CARGO_TARGET_DIR`.
+    - The guard decides "can this run here?" by *trying* it and, on `bash`'s
+      126 ("cannot execute binary file"), checking the file's arch with
+      `lipo -archs` / `file`. It must not skip on `target != host`: that
+      comparison would also skip in a cross build (where the wrong-arch case is
+      actually reachable). `stage-cli-sidecar.sh` parses `TAURI_CONFIG` as JSON
+      to tell `tauri dev` from `tauri build --debug`, not a `grep` for
+      `externalBin` (an unrelated string or an empty list would fool it).
   - Afterwards, `scripts/verify-bundled-cli.sh <bundle-dir>` extracts each
     package (`.app`, `.deb`, `.rpm`, `.AppImage`) and runs the packaged
     `corral`. `just bundle` / `just universal` / `just bundle-check` run it, and
@@ -669,6 +682,13 @@ exposing another process's environment, which does work for corral's own
     && grim -g "$(hyprctl clients -j | jq -r '...')" out.png` (re-query
     geometry *after* focusing, in the same command) — never split
     focus-then-screenshot across turns.
+
+- **A locally built AppImage from `just bundle` is unstripped (~115 MB, not
+  ~35 MB).** `just bundle` sets `NO_STRIP=1` on Linux because tauri's bundled
+  linuxdeploy ships binutils 2.35 and faults on modern glibc's `.relr.dyn`
+  sections, which drops the AppImage entirely. Release AppImages come from
+  `ubuntu-latest` (older libraries, stripping works) and are not affected. If a
+  local AppImage is ever attached to a release by hand, know it's the large one.
 
 ## Working agreements
 
