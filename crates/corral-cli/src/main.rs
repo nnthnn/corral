@@ -269,6 +269,10 @@ fn cmd_new(project: &str, no_agent: bool) -> Result<()> {
             )
         );
     }
+    let cli_path = corral_core::bin::corral_cli_path();
+    let cli_arg = cli_path
+        .as_deref()
+        .map(|p| p.to_string_lossy().into_owned());
     let status = Command::new(claude_bin)
         .current_dir(&wt.path)
         .arg("--append-system-prompt")
@@ -282,7 +286,15 @@ fn cmd_new(project: &str, no_agent: bool) -> Result<()> {
             &settings.extra_instructions,
             settings.co_author_trailer,
             &project_settings.project_prompt,
+            cli_arg.as_deref(),
         ))
+        // The briefing tells the agent to run corral through `$CORRAL_CLI`;
+        // export it the same way the desktop app does.
+        .envs(
+            cli_arg
+                .iter()
+                .map(|p| (corral_core::onboarding::CLI_PATH_ENV, p)),
+        )
         .status()
         .with_context(|| format!("failed to launch `{claude_bin}`"))?;
     if !status.success() {

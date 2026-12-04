@@ -499,7 +499,15 @@ exposing another process's environment, which does work for corral's own
   shell on macOS never has the bundle dir on `PATH`) — but only while Claude is
   the harness; switching to OpenCode/Pi removes them again
   (`hooks::HookCli::Remove`) — and prepends its directory
-  to the agent PTY's `PATH` so `corral rename/list/done/awake` work.
+  to the agent PTY's `PATH` so `corral rename/list/done/awake` work, plus
+  exports the same absolute path as `CORRAL_CLI`, which the onboarding prompt
+  (`onboarding::system_prompt`, fed `corral_cli_path()` by `start_session` and
+  `corral new`) names for every harness, on new sessions and resumed ones
+  alike. The prompt spells the path out because a bare `corral` is only
+  guaranteed by the PATH prepend, and an agent's shell can rebuild `PATH`
+  while sourcing its rc files — especially on macOS, where the CLI lives
+  inside the bundle (`Corral.app/Contents/MacOS/corral`) rather than in a
+  system directory.
   `bin::hook_cli_path()` returns `None` inside an AppImage, whose mount path
   changes every launch, and `merge_hooks` replaces a stale managed entry rather
   than accumulating another.
