@@ -717,7 +717,14 @@ exposing another process's environment, which does work for corral's own
   before offering the finishing-a-development-branch options. Automated
   tests passing isn't a substitute for this.
 - GitHub remote: `github.com/nnthnn/corral`, with CI (`.github/workflows/ci.yml`)
-  running `just ci` on push to `main` and on PRs.
+  on push to `main` and on PRs. It runs the same commands as `just ci` /
+  `just bundle-check`, but as three parallel jobs (`frontend`, `rust`,
+  `bundle`) instead of one sequential job, and the rust job skips the
+  `cargo check` that clippy already covers — a second webkit2gtk apt install
+  is cheaper than serializing everything behind one. The checks are renamed
+  from `CI / ci`: required status checks in branch protection must list the
+  new job names (`ci / frontend`, `ci / rust`, `ci / bundle`, or delete the
+  old `ci / ci` rule to require every check).
 
 ## Status
 

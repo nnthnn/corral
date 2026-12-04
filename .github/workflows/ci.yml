@@ -9,14 +9,66 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Three independent jobs run in parallel, because the wall-clock cost of this
+# workflow is dominated by work that doesn't depend on the others:
+#
+#   rust     format, clippy, and the Rust test suite — one cargo profile
+#   frontend biome, tsc + vite build, and vitest
+#   bundle   the sidecar stage/compile/package/verify path (slowest; a full
+#            debug link of the app plus packaging)
+#
+# They used to be sequential steps in one job, so CI took the *sum* of the
+# sides while still paying to install the webkit2gtk/GTK stack (40-70s, the
+# slowest single step) up front for all of them.
+#
+# The checks are still the same commands `just ci` / `just bundle-check` run
+# locally (one `just` recipe each, or that recipe's own command verbatim), so
+# the two can't drift apart.
+
 jobs:
-  ci:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - uses: extractions/setup-just@v4
+
+      # `just fmt-check lint` are `cargo fmt --check` + `biome check .` and
+      # `cargo clippy` + `biome lint .` — the cargo halves are no-ops here
+      # (same as on a developer's machine) and the real cargo lint runs in the
+      # rust job, so this is the biome half of both, which also checks
+      # formatting/assist (e.g. import order).
+      - name: Lint
+        run: |
+          pnpm exec biome check .
+          pnpm exec biome lint .
+
+      # `tsc && vite build` — also the type check. The bundle job rebuilds the
+      # frontend as part of `beforeBuildCommand`; it's a few seconds there.
+      - name: Build + type-check
+        run: just frontend
+
+      - name: Test
+        run: pnpm test
+
+  rust:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
       # Same deps Tauri v2 needs to compile its Linux (webkit2gtk) runtime —
-      # required even for `cargo check`/`clippy`/`test`, not just bundling.
+      # required for `cargo check`/`clippy`/`test`, not just bundling. This is
+      # the slowest step in the workflow (40-70s); it's unavoidable here, but
+      # the frontend job doesn't wait for it.
       - name: Install system dependencies
         run: |
           sudo apt-get update
@@ -35,35 +87,64 @@ jobs:
       - name: Cache cargo registry/build
         uses: Swatinem/rust-cache@v2
 
+      - uses: extractions/setup-just@v4
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      # clippy compiles every target (lib, bins, tests, examples) in the `dev`
+      # profile with the same feature set `cargo test` uses, and
+      # `Swatinem/rust-cache` shares a target dir across steps — so the three
+      # steps below are clippy's build being *reused*, not three compiles.
+      # `just check` was dropped for that reason: after clippy it was a 4s
+      # no-op, and clippy already type-checks everything `cargo check` would.
+      - name: Lint (clippy)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+  bundle:
+    runs-on: ubuntu-latest
+    needs: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libsoup-3.0-dev
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # No `cache: pnpm` on setup-node, unlike the `frontend` job: that job
+      # saves this same cache key, and GitHub's cache API refuses a save that
+      # races another run's POST for it (409), failing this step. The pnpm
+      # store still downloads from the registry here, but it's a handful of
+      # seconds next to keeping the cache write from flaking on every PR.
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-          cache: pnpm
+
+      - name: Cache cargo registry/build
+        uses: Swatinem/rust-cache@v2
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      # v4 is a composite action; v2 was a Node 20 JS action (deprecated runtime).
       - uses: extractions/setup-just@v4
-
-      # Mirrors `just ci` (fmt-check lint check frontend test) so local and
-      # CI verification never drift apart.
-      - name: Format check
-        run: just fmt-check
-      - name: Lint
-        run: just lint
-      - name: Rust check
-        run: just check
-      - name: Frontend build
-        run: just frontend
-      - name: Test
-        run: just test
 
       # `just bundle-check` builds and packages the app the way `just bundle` /
       # the release workflow do, but in the debug profile and with one bundle
-      # format (`.deb` on Linux, `.app` on macOS). It is the only CI step that
-      # runs the sidecar path at all: it merges `src-tauri/bundle.conf.json`
+      # format (`.deb` on Linux, `.app` on macOS). It is the only place the
+      # sidecar path is exercised at all: it merges `src-tauri/bundle.conf.json`
       # (so `tauri-build` validates `externalBin`), runs `beforeBuildCommand`
       # (which stages the CLI), and runs `beforeBundleCommand` (which refuses to
       # package when the sidecar config is missing) — then opens the finished
@@ -73,7 +154,7 @@ jobs:
       # error, rather than as an assertion about config text that can rot
       # independently of the build.
       #
-      # Last on purpose: it is the slowest step (a full debug codegen + link and
-      # a package), so a failing lint or test run shouldn't pay for it.
+      # `needs: frontend` only keeps a known-bad build from paying for this
+      # job; it is not needed for correctness.
       - name: Bundle packaging path (stage, compile, package, verify)
         run: just bundle-check
