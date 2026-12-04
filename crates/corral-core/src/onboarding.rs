@@ -15,6 +15,17 @@
 //! Only wired into brand-new sessions (never `--resume`), since a resumed
 //! session already has this context from its own transcript.
 
+/// Environment variable holding the absolute path to the `corral` CLI that
+/// belongs to this app install (`corral-core::bin::corral_cli_path`), exported
+/// into every agent session's PTY by `commands::session::start_session`.
+///
+/// The prompt uses it instead of a hardcoded location because that path
+/// differs per install: `/Applications/Corral.app/Contents/MacOS/corral` for a
+/// macOS bundle (under whatever folder the user dragged it to),
+/// `/usr/bin/corral` for the Linux packages, a `target/debug/corral` for a
+/// dev build, and a fresh `/tmp/.mount_*` path for an AppImage.
+pub const CLI_PATH_ENV: &str = "CORRAL_CLI";
+
 /// Corral-specific guidance for OpenCode v2's `browser.*` tools, injected as a
 /// separate session instruction entry (`corral-browser`) so it applies to
 /// resumed sessions too. The built-in `browser` skill already documents the
@@ -80,6 +91,11 @@ your first browser tool call; it has the full tool reference and recipes.
 /// otherwise a worktree used for a stream of small fixes gets renamed on every
 /// one. The physical `feature`/folder name never changes across renames (only
 /// the branch + a slug alias do), so it's a stable id, not the task.
+///
+/// `cli_path` is the absolute path to this install's `corral` CLI (the same
+/// value exported as [`CLI_PATH_ENV`]); `None` when no bundled/sibling CLI
+/// could be resolved, in which case the briefing only mentions a bare
+/// `corral` on `$PATH`.
 pub fn system_prompt(
     project: &str,
     feature: &str,
@@ -87,6 +103,7 @@ pub fn system_prompt(
     extra_instructions: &str,
     co_author_trailer: bool,
     project_prompt: &str,
+    cli_path: Option<&str>,
 ) -> String {
     let title = existing_title.trim();
     let mut prompt = format!(
@@ -94,6 +111,33 @@ pub fn system_prompt(
          coding-agent sessions, each isolated in its own git worktree. This session \
          is worktree \"{project}/{feature}\".\n\n"
     );
+
+    // Name the CLI up front. Its directory is first on the agent's `PATH`, but
+    // a shell can rebuild `PATH` while sourcing its rc files (and a
+    // GUI-launched corral starts from launchd's minimal environment), so the
+    // examples below spell out the absolute path rather than relying on a
+    // bare `corral` resolving. macOS is called out specifically because that's
+    // where the CLI isn't on any system directory: it ships inside the bundle,
+    // `Corral.app/Contents/MacOS/corral`, next to `corral-app`.
+    prompt.push_str("The `corral` CLI that belongs to this Corral install is");
+    let cli_path = cli_path.map(str::trim).filter(|p| !p.is_empty());
+    match cli_path {
+        Some(path) => {
+            prompt.push_str(&format!(
+                " at `{path}` — on a macOS bundle, \
+                 `<Corral.app>/Contents/MacOS/corral`, next to the `corral-app` binary. \
+                 Its directory is first on your `PATH`, so a bare `corral` normally works; \
+                 if it doesn't (your shell's rc can rebuild `PATH`), run the absolute path \
+                 above.\n\n"
+            ));
+        }
+        None => {
+            prompt.push_str(
+                " on your `PATH`. If `corral` isn't found, tell the user rather than \
+                 guessing a path.\n\n",
+            );
+        }
+    }
 
     if title.is_empty() {
         prompt.push_str(&format!(
@@ -134,10 +178,11 @@ pub fn system_prompt(
 
     prompt.push_str(
         "If the user later asks you to rename the branch or worktree, always use \
-         `corral rename <title>` for that — never `git branch -m` or manually renaming the \
+         `corral rename <title>` for that — never \
+         `git branch -m` or manually renaming the \
          worktree directory, since `corral rename` is what keeps the branch, folder, and \
          cosmetic display name in sync.\n\n\
-         The `corral` CLI is also on your PATH for managing worktrees beyond renaming: \
+         The CLI also manages worktrees beyond renaming: \
          `corral list` shows every active worktree with its branch and dirty/ahead/behind \
          status, and `corral done <feature>` removes a worktree and deletes its branch once \
          its work has been merged (pass `--keep-branch` to keep the branch around). Use \
@@ -160,9 +205,13 @@ pub fn system_prompt(
          agent session, detach it with your shell's normal mechanism (`setsid` on Linux, \
          `nohup`/`disown` on macOS, `Start-Process` on Windows), e.g. `setsid corral awake \
          --why 'background scan' -- bash scripts/long-running-job.sh ... </dev/null \
-         >/dev/null 2>&1 &`. Don't wrap short commands; only use it for work that will \
-         outlive the turn.",
+         >/dev/null 2>&1 &`",
     );
+    if cli_path.is_some() {
+        prompt.push_str(" (use the absolute path above if `corral` isn't on your `PATH`)");
+    }
+    prompt
+        .push_str(". Don't wrap short commands; only use it for work that will outlive the turn.");
 
     if co_author_trailer {
         prompt.push_str(
@@ -204,21 +253,68 @@ mod browser_tests {
 mod tests {
     use super::*;
 
+    /// A stand-in for a bundled macOS CLI path.
+    const CLI: &str = "/Applications/Corral.app/Contents/MacOS/corral";
+
+    #[test]
+    fn names_the_cli_path_and_its_env_var() {
+        let prompt = system_prompt("corral", "hulling", "", "", false, "", Some(CLI));
+        assert!(prompt.contains(CLI));
+        assert!(prompt.contains(&format!("is at `{CLI}`")));
+        assert!(prompt.contains("Contents/MacOS/corral"));
+    }
+
+    #[test]
+    fn cli_path_section_comes_before_the_rename_instruction() {
+        let prompt = system_prompt("corral", "hulling", "", "", false, "", Some(CLI));
+        let cli_pos = prompt.find(CLI).unwrap();
+        let rename_pos = prompt.find("REQUIRED ACTION").unwrap();
+        assert!(cli_pos < rename_pos);
+    }
+
+    #[test]
+    fn omits_the_path_when_the_cli_could_not_be_resolved() {
+        let prompt = system_prompt("corral", "hulling", "", "", false, "", None);
+        assert!(prompt.contains("on your `PATH`"));
+        assert!(!prompt.contains(&format!("is at `{CLI}`")));
+        assert!(!prompt.contains("Contents/MacOS/corral"));
+        assert!(!prompt.contains("/Applications"));
+    }
+
+    #[test]
+    fn blank_or_whitespace_cli_path_is_treated_as_missing() {
+        for path in ["", "   "] {
+            let prompt = system_prompt("corral", "hulling", "", "", false, "", Some(path));
+            assert!(
+                !prompt.contains(&format!("is at `{path}`")),
+                "path = {path:?}"
+            );
+        }
+    }
+
     #[test]
     fn omits_co_author_trailer_by_default() {
-        let prompt = system_prompt("corral", "hulling", "", "", false, "");
+        let prompt = system_prompt("corral", "hulling", "", "", false, "", Some(CLI));
         assert!(!prompt.contains("Co-Authored-By"));
     }
 
     #[test]
     fn includes_co_author_trailer_when_enabled() {
-        let prompt = system_prompt("corral", "hulling", "", "", true, "");
+        let prompt = system_prompt("corral", "hulling", "", "", true, "", Some(CLI));
         assert!(prompt.contains("Co-Authored-By: Corral"));
     }
 
     #[test]
     fn co_author_trailer_appears_before_user_extra_instructions() {
-        let prompt = system_prompt("corral", "hulling", "", "always run tests", true, "");
+        let prompt = system_prompt(
+            "corral",
+            "hulling",
+            "",
+            "always run tests",
+            true,
+            "",
+            Some(CLI),
+        );
         let trailer_pos = prompt.find("Co-Authored-By").unwrap();
         let extra_pos = prompt.find("always run tests").unwrap();
         assert!(trailer_pos < extra_pos);
@@ -226,7 +322,15 @@ mod tests {
 
     #[test]
     fn includes_project_prompt_when_set() {
-        let prompt = system_prompt("corral", "hulling", "", "", false, "always use pnpm here");
+        let prompt = system_prompt(
+            "corral",
+            "hulling",
+            "",
+            "",
+            false,
+            "always use pnpm here",
+            Some(CLI),
+        );
         assert!(prompt.contains("always use pnpm here"));
     }
 
@@ -239,6 +343,7 @@ mod tests {
             "always run tests",
             false,
             "always use pnpm here",
+            Some(CLI),
         );
         let extra_pos = prompt.find("always run tests").unwrap();
         let project_pos = prompt.find("always use pnpm here").unwrap();
@@ -247,13 +352,13 @@ mod tests {
 
     #[test]
     fn omits_project_prompt_section_when_empty() {
-        let prompt = system_prompt("corral", "hulling", "", "", false, "");
+        let prompt = system_prompt("corral", "hulling", "", "", false, "", Some(CLI));
         assert!(!prompt.contains("project-specific instructions"));
     }
 
     #[test]
     fn forbids_self_removal_of_own_worktree() {
-        let prompt = system_prompt("corral", "hulling", "", "", false, "");
+        let prompt = system_prompt("corral", "hulling", "", "", false, "", Some(CLI));
         assert!(prompt.contains("Corral, not you, owns this worktree's lifecycle"));
         assert!(prompt.contains("git worktree remove"));
         assert!(prompt.contains("corral done"));
@@ -261,7 +366,7 @@ mod tests {
 
     #[test]
     fn tells_agents_to_inhibit_sleep_for_long_running_background_work() {
-        let prompt = system_prompt("corral", "hulling", "", "", false, "");
+        let prompt = system_prompt("corral", "hulling", "", "", false, "", Some(CLI));
         assert!(prompt.contains("corral awake -- <command>"));
         assert!(prompt.contains("systemd-inhibit"));
         assert!(prompt.contains("caffeinate"));
@@ -271,21 +376,21 @@ mod tests {
 
     #[test]
     fn rename_instruction_uses_a_human_readable_example() {
-        let prompt = system_prompt("corral", "hulling", "", "", false, "");
+        let prompt = system_prompt("corral", "hulling", "", "", false, "", Some(CLI));
         assert!(prompt.contains(r#"corral rename "Fix Login Timeout""#));
         assert!(!prompt.contains("short-kebab-slug"));
     }
 
     #[test]
     fn instructs_using_corral_rename_when_user_requests_a_rename() {
-        let prompt = system_prompt("corral", "hulling", "", "", false, "");
+        let prompt = system_prompt("corral", "hulling", "", "", false, "", Some(CLI));
         assert!(prompt.contains("user later asks you to rename the branch or worktree"));
         assert!(prompt.contains("never `git branch -m`"));
     }
 
     #[test]
     fn unnamed_worktree_is_told_to_rename_once() {
-        let prompt = system_prompt("corral", "hulling", "", "", false, "");
+        let prompt = system_prompt("corral", "hulling", "", "", false, "", Some(CLI));
         assert!(prompt.contains("REQUIRED ACTION"));
         assert!(prompt.contains(r#"corral rename "Fix Login Timeout""#));
         assert!(prompt.contains("Rename at most once"));
@@ -297,7 +402,15 @@ mod tests {
         // Regression: a worktree that already has a real name (this or a
         // previous session ran `corral rename`) must not be renamed again just
         // because the user asks for another small fix.
-        let prompt = system_prompt("corral", "hulling", "Fix Login Timeout", "", false, "");
+        let prompt = system_prompt(
+            "corral",
+            "hulling",
+            "Fix Login Timeout",
+            "",
+            false,
+            "",
+            Some(CLI),
+        );
         assert!(prompt.contains(r#"already been named "Fix Login Timeout""#));
         assert!(prompt.contains("Do NOT rename this worktree"));
         assert!(!prompt.contains("REQUIRED ACTION"));
@@ -308,7 +421,15 @@ mod tests {
     fn named_worktree_does_not_claim_the_folder_name_is_the_task() {
         // The physical folder name is a stable id after a rename, so the
         // briefing must not present `feat/{feature}` as the current branch.
-        let prompt = system_prompt("corral", "hulling", "Fix Login Timeout", "", false, "");
+        let prompt = system_prompt(
+            "corral",
+            "hulling",
+            "Fix Login Timeout",
+            "",
+            false,
+            "",
+            Some(CLI),
+        );
         assert!(!prompt.contains("`feat/hulling`"));
         assert!(!prompt.contains("`feat/{feature}`"));
     }

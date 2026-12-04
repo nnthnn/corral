@@ -677,6 +677,16 @@ pub async fn start_session(
         String::new()
     });
 
+    // The `corral` CLI from this app install (the sidecar next to the app
+    // binary: `Corral.app/Contents/MacOS/corral` on macOS). Resolved once and
+    // used for three things: the onboarding briefing (so agents know where it
+    // is), the `CORRAL_CLI` env var the briefing refers to, and the PTY's
+    // `PATH`.
+    let corral_cli_path = corral_core::bin::corral_cli_path();
+    let corral_cli_arg = corral_cli_path
+        .as_deref()
+        .map(|p| p.to_string_lossy().into_owned());
+
     let pty = native_pty_system();
     let pair = pty
         .openpty(PtySize {
@@ -782,6 +792,7 @@ pub async fn start_session(
                         &settings.extra_instructions,
                         settings.co_author_trailer,
                         &project_settings.project_prompt,
+                        corral_cli_arg.as_deref(),
                     );
                     cmd.args(["--append-system-prompt", &prompt]);
                 }
@@ -869,6 +880,7 @@ pub async fn start_session(
                         &settings.extra_instructions,
                         settings.co_author_trailer,
                         &project_settings.project_prompt,
+                        corral_cli_arg.as_deref(),
                     );
                     corral_core::opencode::send_context(&base_url, &new_id, &prompt).str_err()?;
                     new_id
@@ -970,6 +982,7 @@ pub async fn start_session(
                         &settings.extra_instructions,
                         settings.co_author_trailer,
                         &project_settings.project_prompt,
+                        corral_cli_arg.as_deref(),
                     );
                     corral_core::opencode::put_instruction_entry(
                         &base_url,
@@ -1077,6 +1090,7 @@ pub async fn start_session(
                         &settings.extra_instructions,
                         settings.co_author_trailer,
                         &project_settings.project_prompt,
+                        corral_cli_arg.as_deref(),
                     );
                     cmd.args(["--append-system-prompt", &prompt]);
                 }
@@ -1104,18 +1118,23 @@ pub async fn start_session(
         for (key, value) in &project_env {
             cmd.env(key, value);
         }
-        // Put the CLI bundled with this app install on the agent's PATH, so
-        // `corral rename/list/done/awake` (the onboarding prompt tells agents
-        // to run these) resolve from inside the session's shell. The hook
-        // itself uses an absolute path — see `bin::hook_cli_path` — but this
-        // also covers the AppImage case, where no stable absolute path exists.
+        // Export the CLI's absolute path as `CORRAL_CLI` — the variable the
+        // onboarding briefing tells agents to run commands through — and put
+        // its directory at the front of the agent's `PATH` as a convenience,
+        // so a bare `corral` also resolves. The hook itself uses an absolute
+        // path — see `bin::hook_cli_path` — and this also covers the AppImage
+        // case, where no stable absolute path exists.
         //
-        // Prepended *after* the project's env vars so a project-configured
-        // PATH (nvm, a toolchain shim, …) stays the base instead of being
-        // clobbered.
-        if let Some(cli) = corral_core::bin::corral_cli_path()
-            && let Some(dir) = cli.parent()
-        {
+        // Applied *after* the project's env vars so neither a project's `PATH`
+        // (nvm, a toolchain shim, …) gets clobbered — it stays the base — nor
+        // its `CORRAL_CLI` can point agents at a different binary. A bare
+        // `corral` isn't reliable on its own because agent shells rebuild
+        // `PATH` in their rc files, and a GUI-launched corral starts from
+        // launchd's minimal environment.
+        if let Some(cli) = &corral_cli_arg {
+            cmd.env(corral_core::onboarding::CLI_PATH_ENV, cli.as_str());
+        }
+        if let Some(dir) = corral_cli_path.as_deref().and_then(|cli| cli.parent()) {
             let project_path = project_env
                 .iter()
                 .filter(|(key, _)| *key == "PATH")
