@@ -49,6 +49,32 @@ export interface ResolvedPr {
   source: PrOrigin;
 }
 
+/** Whether the details a surface can actually *use* are still missing — i.e.
+ * `resolvePr` would render a PR whose details `resolvePr` itself withholds.
+ * This is the gate every "should I (re)fetch the details?" decision must use,
+ * not `.details` on the raw record: a retained stale record (details for a PR
+ * the branch has since closed/replaced) is truthy but unusable, so gating on
+ * it would stop the retry forever and leave the pane on "Loading…" — exactly
+ * the case the number check exists for.
+ *
+ * "Is there a PR at all" follows `resolvePr` exactly: a live record wins,
+ * including a confirmed `null`, and only a worktree with no record this
+ * app-run falls back to `wt.pr_state`. "Are the details usable" is then just
+ * `resolvePr`'s own answer, so this can't disagree with what a surface
+ * renders. A confirmed "no PR" never needs details; nor does a worktree whose
+ * only PR knowledge is the poll's (numberless) `pr_state` — the live status
+ * fetch that `selectWorktree` runs will produce a record to fetch against. */
+export function prDetailsMissing(
+  wt: Pick<Worktree, "project" | "feature" | "pr_state">,
+  prByWtId: Map<string, PrEntry>,
+): boolean {
+  // No `pr_poll` fallback here on purpose: `wt.pr_state` carries no number,
+  // so it can't prove the details match.
+  const entry = prByWtId.get(prKey(wt));
+  const info = entry ? entry.info : (wt.pr_state ?? null);
+  return !!info && !resolvePr(wt, prByWtId).details;
+}
+
 /** Resolves the one PR answer a surface should render — "is there a PR?", "is
  * it merged?", "what's its title?", "does the PR tab show?" — from a worktree
  * and the store's record map. Every PR-reading surface goes through this, so

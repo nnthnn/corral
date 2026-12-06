@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { checksArePending, fetchPrChecks, fetchPrDetails } from "../lib/checks";
+import { prDetailsMissing } from "../lib/pr";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { wtId } from "../utils";
@@ -49,7 +50,10 @@ export function usePrChecksPolling(wt: Worktree | null, prOpen: boolean) {
     if (!wt || !id || !prOpen) return;
     const startedAt = Date.now();
     fetchPrChecks(wt);
-    if (!useStore.getState().prByWtId.get(id)?.details) {
+    // `prDetailsMissing`, not `.details` on the raw record: a retained record
+    // for a PR the branch has since replaced is truthy but unusable, and
+    // gating on it would stop this retry forever (see `prDetailsMissing`).
+    if (prDetailsMissing(wt, useStore.getState().prByWtId)) {
       fetchPrDetails(wt);
     }
     const interval = setInterval(() => {
@@ -61,7 +65,7 @@ export function usePrChecksPolling(wt: Worktree | null, prOpen: boolean) {
         return;
       }
       fetchPrChecks(wt);
-      if (!useStore.getState().prByWtId.get(id)?.details) {
+      if (prDetailsMissing(wt, useStore.getState().prByWtId)) {
         fetchPrDetails(wt);
       }
     }, POLL_MS);

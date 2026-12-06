@@ -603,6 +603,30 @@ describe("PrPane", () => {
     expect(screen.getByText("Loading checks…")).toBeInTheDocument();
   });
 
+  it("re-offers to fetch details that belong to a previously open PR", () => {
+    // The branch closed PR #7 and opened #9. The record still carries #7's
+    // retained details (see `PrEntry`); the pane must not render them beside
+    // #9's status, and opening the tab must re-fetch rather than trust them.
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            info: PR_INFO,
+            details: { ...details, number: 6, title: "old title for PR 6" },
+          },
+        ],
+      ]),
+    });
+    render(<PrPane wt={wt} />);
+    expect(screen.queryByText("old title for PR 6")).not.toBeInTheDocument();
+    // The heading is the `h2`; the verdict card says "Loading checks…" too.
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toContain(
+      "Loading…",
+    );
+    expect(checks.fetchPrDetails).toHaveBeenCalledWith(wt);
+  });
+
   it("takes a failing verdict from the poll's pr_checks while the live fetch is pending", () => {
     render(
       <PrPane
