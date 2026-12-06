@@ -50,7 +50,7 @@ const prDetails = (number: number): PrDetails => ({
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
   vi.mocked(checks.fetchPrChecks).mockReset();
-  vi.mocked(checks.fetchPrDetails).mockReset();
+  vi.mocked(checks.fetchPrDetails).mockReset().mockResolvedValue(true);
   vi.useFakeTimers();
 });
 
@@ -159,6 +159,55 @@ describe("usePrChecksPolling", () => {
     renderHook(() => usePrChecksPolling(wt, true));
     expect(checks.fetchPrChecks).toHaveBeenCalledTimes(1);
     expect(checks.fetchPrDetails).not.toHaveBeenCalled();
+  });
+
+  it("backs off details fetches that keep failing instead of one per tick", async () => {
+    // `prDetailsMissing` keeps saying "missing" for a PR whose fetch errors, so
+    // without the backoff a `gh` auth failure would cost a `gh pr view` every
+    // poll tick — for the whole two-minute empty-grace window and beyond.
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { info: prInfo(7), details: null }],
+      ]),
+      checksByWtId: new Map([["corral/hulling", [pendingCheck]]]),
+    });
+    vi.mocked(checks.fetchPrDetails).mockResolvedValue(false);
+    renderHook(() => usePrChecksPolling(wt, true));
+    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(1);
+
+    // The mount fetch's failure only lands on the next microtask, so flush it
+    // before the park can take effect on the first interval tick.
+    await act(async () => {});
+    // Five ticks are parked; the sixth tries again (and fails again).
+    act(() => vi.advanceTimersByTime(12_000 * 5));
+    await act(async () => {});
+    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(12_000));
+    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears the details backoff once a fetch succeeds", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { info: prInfo(7), details: null }],
+      ]),
+      checksByWtId: new Map([["corral/hulling", [pendingCheck]]]),
+    });
+    vi.mocked(checks.fetchPrDetails)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true);
+    renderHook(() => usePrChecksPolling(wt, true));
+    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(1);
+    await act(async () => {});
+
+    // Five ticks parked, the sixth retries and succeeds (returns `true`).
+    act(() => vi.advanceTimersByTime(12_000 * 6));
+    await act(async () => {});
+    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(2);
+    // The success cleared the park, so the next tick is due normally again
+    // even though the store still has no details.
+    act(() => vi.advanceTimersByTime(12_000));
+    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(3);
   });
 
   it("stops polling once every check is resolved", () => {

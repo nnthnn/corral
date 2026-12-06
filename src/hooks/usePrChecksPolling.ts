@@ -15,6 +15,15 @@ const POLL_MS = 12_000;
  * checks show up before assuming there genuinely aren't any. */
 const EMPTY_GRACE_MS = 120_000;
 
+/** Once a details fetch *fails*, don't try again for this many poll intervals.
+ * `prDetailsMissing` deliberately says "missing" for a PR whose fetch keeps
+ * erroring (`gh` unauthenticated, rate-limited, …) and for one whose details
+ * belong to a superseded PR number, so retrying it every 12s would turn an
+ * error path into a `gh pr view` storm. A success resets the backoff — only
+ * the failed-fetch case needs damping, since a mismatched-but-valid result
+ * still costs one call per interval and can resolve on its own. */
+const FAILED_DETAILS_BACKOFF_TICKS = 5;
+
 /** Keeps `checksByWtId` fresh for `wt` while its PR has any check still
  * pending: fetches immediately on mount, then polls on an interval that
  * clears itself once every known check has resolved. An empty check list
@@ -29,7 +38,10 @@ const EMPTY_GRACE_MS = 120_000;
  * (`prByWtId`'s details) on the same cadence while they're still missing, for
  * the same eventual-consistency reason: `gh pr view` can briefly report "no
  * pull requests found" for a just-created PR, and this is the only thing
- * that retries it without a manual refresh.
+ * that retries it without a manual refresh. "Missing" is `prDetailsMissing`,
+ * and a *failed* details fetch is parked for a few ticks so a persistent
+ * error (`gh` unauthenticated, rate-limited) can't turn every poll into an
+ * extra `gh pr view`.
  *
  * Only meant to be mounted once, for the currently active/focused
  * workspace (`MainHeadActions` renders unconditionally whenever a workspace
@@ -49,13 +61,28 @@ export function usePrChecksPolling(wt: Worktree | null, prOpen: boolean) {
     const wt = wtRef.current;
     if (!wt || !id || !prOpen) return;
     const startedAt = Date.now();
-    fetchPrChecks(wt);
+    // Poll ticks left before a details retry may fire again. A failed fetch
+    // (resolves `false`) parks it for `FAILED_DETAILS_BACKOFF_TICKS` ticks
+    // instead of every tick; a success clears the park. A mismatched-but-valid
+    // result resolves `true`, so it keeps retrying at the normal cadence — it
+    // may fix itself as soon as the live status catches up.
+    let detailsBackoff = 0;
     // `prDetailsMissing`, not `.details` on the raw record: a retained record
     // for a PR the branch has since replaced is truthy but unusable, and
     // gating on it would stop this retry forever (see `prDetailsMissing`).
-    if (prDetailsMissing(wt, useStore.getState().prByWtId)) {
-      fetchPrDetails(wt);
-    }
+    // The mount fetch still ignores the backoff (it starts at zero).
+    const refreshDetailsIfMissing = () => {
+      if (detailsBackoff > 0) {
+        detailsBackoff--;
+        return;
+      }
+      if (!prDetailsMissing(wt, useStore.getState().prByWtId)) return;
+      fetchPrDetails(wt).then((ok) => {
+        detailsBackoff = ok ? 0 : FAILED_DETAILS_BACKOFF_TICKS;
+      });
+    };
+    fetchPrChecks(wt);
+    refreshDetailsIfMissing();
     const interval = setInterval(() => {
       const current = useStore.getState().checksByWtId.get(id);
       const empty = !current || current.length === 0;
@@ -65,9 +92,7 @@ export function usePrChecksPolling(wt: Worktree | null, prOpen: boolean) {
         return;
       }
       fetchPrChecks(wt);
-      if (prDetailsMissing(wt, useStore.getState().prByWtId)) {
-        fetchPrDetails(wt);
-      }
+      refreshDetailsIfMissing();
     }, POLL_MS);
     return () => clearInterval(interval);
   }, [id, prOpen]);

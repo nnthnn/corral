@@ -49,6 +49,18 @@ export interface ResolvedPr {
   source: PrOrigin;
 }
 
+/** Whether `details` actually describe `info` — the one rule `resolvePr` uses
+ * to decide what to expose and `prDetailsMissing` uses to decide whether a
+ * fetch is still owed, kept in one place so the two can never disagree. A
+ * `null` `info` (confirmed "no PR") matches nothing, so its details — if any
+ * survived a status refresh — are withheld and never re-fetched. */
+function detailsMatch(
+  info: PrInfo | null,
+  details: PrDetails | null,
+): details is PrDetails {
+  return !!details && details.number === info?.number;
+}
+
 /** Whether the details a surface can actually *use* are still missing — i.e.
  * `resolvePr` would render a PR whose details `resolvePr` itself withholds.
  * This is the gate every "should I (re)fetch the details?" decision must use,
@@ -59,20 +71,28 @@ export interface ResolvedPr {
  *
  * "Is there a PR at all" follows `resolvePr` exactly: a live record wins,
  * including a confirmed `null`, and only a worktree with no record this
- * app-run falls back to `wt.pr_state`. "Are the details usable" is then just
- * `resolvePr`'s own answer, so this can't disagree with what a surface
- * renders. A confirmed "no PR" never needs details; nor does a worktree whose
- * only PR knowledge is the poll's (numberless) `pr_state` — the live status
- * fetch that `selectWorktree` runs will produce a record to fetch against. */
+ * app-run falls back to `wt.pr_state`. Both are true here too:
+ * - a confirmed "no PR" needs no details, so this is `false`;
+ * - a worktree known *only* from the poll's `pr_state` (no live record yet)
+ *   still counts as having a PR, so this is `true` — the PR tab can open from
+ *   poll data alone, and its title/body/comments are worth fetching then
+ *   rather than waiting for `selectWorktree`'s live status fetch to land. The
+ *   numberless `pr_state` can't prove a match, so `resolvePr` still withholds
+ *   any details until a live `info` arrives; the retry just stops once the
+ *   fetched details' `number` equals that live status's number.
+ *
+ * This says "the details are missing", not "fetch again right now": callers
+ * with a timer (see `usePrChecksPolling`) must back off on repeated failure
+ * or a permanently mismatched PR would cost one `gh pr view` per tick. */
 export function prDetailsMissing(
   wt: Pick<Worktree, "project" | "feature" | "pr_state">,
   prByWtId: Map<string, PrEntry>,
 ): boolean {
-  // No `pr_poll` fallback here on purpose: `wt.pr_state` carries no number,
-  // so it can't prove the details match.
   const entry = prByWtId.get(prKey(wt));
-  const info = entry ? entry.info : (wt.pr_state ?? null);
-  return !!info && !resolvePr(wt, prByWtId).details;
+  if (entry) {
+    return !!entry.info && !detailsMatch(entry.info, entry.details);
+  }
+  return !!wt.pr_state;
 }
 
 /** Resolves the one PR answer a surface should render — "is there a PR?", "is
@@ -84,9 +104,10 @@ export function prDetailsMissing(
  * confirmed `null`, so a stale poll can't resurrect a PR that's gone; only a
  * worktree with no record this app-run falls back to `wt.pr_state`.
  *
- * Details are exposed only when `details.number === info?.number`, so a
- * title/review decision/comments can never describe a different PR than the
- * status beside it. Callers never compare numbers themselves.
+ * Details are exposed only when `detailsMatch(info, entry.details)` — i.e.
+ * `details.number === info.number` — so a title/review decision/comments can
+ * never describe a different PR than the status beside it. Callers never
+ * compare numbers themselves.
  *
  * IMPORTANT: this returns a **fresh object every call**. Never call it inside
  * a zustand selector — zustand compares selector results with `Object.is`, so
@@ -103,10 +124,7 @@ export function resolvePr(
     const info = entry.info ?? null;
     return {
       info,
-      details:
-        entry.details && entry.details.number === info?.number
-          ? entry.details
-          : null,
+      details: detailsMatch(info, entry.details) ? entry.details : null,
       known: true,
       source: "live",
     };

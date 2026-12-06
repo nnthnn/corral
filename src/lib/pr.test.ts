@@ -143,6 +143,10 @@ describe("prDetailsMissing", () => {
   });
 
   it("uses the poll's PR only when there is no live record", () => {
+    // A poll-only PR still counts as "there is a PR", so its details are worth
+    // fetching — the pane can render from `pr_state` alone. This matches the
+    // behaviour `usePrChecksPolling` relies on; the doc comment historically
+    // claimed otherwise.
     expect(prDetailsMissing(worktree({ pr_state: pr() }), new Map())).toBe(
       true,
     );
