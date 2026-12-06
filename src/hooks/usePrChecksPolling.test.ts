@@ -84,16 +84,20 @@ describe("usePrChecksPolling", () => {
     expect(checks.fetchPrDetails).toHaveBeenCalledTimes(2);
 
     useStore.setState({
-      prDetailsByWtId: new Map([
+      prByWtId: new Map([
         [
           "corral/hulling",
           {
-            title: "t",
-            body: "b",
-            author: "octocat",
-            review_decision: "REVIEW_REQUIRED",
-            comments: [],
-            reviews: [],
+            info: null,
+            details: {
+              number: 7,
+              title: "t",
+              body: "b",
+              author: "octocat",
+              review_decision: "REVIEW_REQUIRED",
+              comments: [],
+              reviews: [],
+            },
           },
         ],
       ]),

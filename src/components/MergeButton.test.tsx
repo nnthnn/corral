@@ -273,7 +273,9 @@ describe("MergeButton push+PR button (has_remote)", () => {
       status: { ...remoteAheadStatus, ahead: 1 },
     };
     useStore.setState({
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
     });
     render(<MergeButton wt={unpushedWt} />);
     expect(screen.getByText("Push updates")).toBeInTheDocument();
@@ -282,7 +284,9 @@ describe("MergeButton push+PR button (has_remote)", () => {
 
   it("uses agent-driven updates instead of Merge PR when an open PR has dirty files", () => {
     useStore.setState({
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
     });
     render(<MergeButton wt={remoteDirtyWt} />);
     expect(screen.getByText("Push updates")).toBeInTheDocument();
@@ -291,7 +295,9 @@ describe("MergeButton push+PR button (has_remote)", () => {
 
   it("shows Remove once the PR is merged", () => {
     useStore.setState({
-      prInfoByWtId: new Map([["corral/hulling", mergedPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: mergedPrInfo, details: null }],
+      ]),
     });
     render(<MergeButton wt={remoteAheadWt} />);
     expect(screen.getByText("Remove")).toBeInTheDocument();
@@ -320,7 +326,9 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
 
   it("hides the Merge PR button and shows a waiting note while a check is pending", () => {
     useStore.setState({
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
       checksByWtId: new Map([
         [
           "corral/hulling",
@@ -342,7 +350,9 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
 
   it("hides the Merge PR button and shows a failed-checks note while a check is failing", () => {
     useStore.setState({
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
       checksByWtId: new Map([
         [
           "corral/hulling",
@@ -364,7 +374,9 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
 
   it("reports a failure even when another required check is still pending", () => {
     useStore.setState({
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
       checksByWtId: new Map([
         [
           "corral/hulling",
@@ -392,7 +404,9 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
 
   it("labels a cancelled check distinctly from a failure", () => {
     useStore.setState({
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
       checksByWtId: new Map([
         [
           "corral/hulling",
@@ -413,7 +427,9 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
 
   it("enables Merge PR once all checks pass", () => {
     useStore.setState({
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
       checksByWtId: new Map([
         [
           "corral/hulling",
@@ -434,7 +450,9 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
 
   it("enables Merge PR when no checks are configured yet", () => {
     useStore.setState({
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
     });
     render(<MergeButton wt={openRemoteWt} />);
     expect(screen.getByText("Merge PR").closest("button")).not.toBeDisabled();
@@ -442,7 +460,9 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
 
   it("calls merge_pr on click", async () => {
     useStore.setState({
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
     });
     // Keyed by command name rather than call order: usePrChecksPolling's
     // background fetchPrChecks (fired on mount, since this PR is open) races

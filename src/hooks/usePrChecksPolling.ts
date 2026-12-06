@@ -25,7 +25,7 @@ const EMPTY_GRACE_MS = 120_000;
  * re-detect new commits/runs on its own.
  *
  * It also opportunistically refreshes the PR's title/body/comments
- * (`prDetailsByWtId`) on the same cadence while they're still missing, for
+ * (`prByWtId`'s details) on the same cadence while they're still missing, for
  * the same eventual-consistency reason: `gh pr view` can briefly report "no
  * pull requests found" for a just-created PR, and this is the only thing
  * that retries it without a manual refresh.
@@ -49,7 +49,7 @@ export function usePrChecksPolling(wt: Worktree | null, prOpen: boolean) {
     if (!wt || !id || !prOpen) return;
     const startedAt = Date.now();
     fetchPrChecks(wt);
-    if (!useStore.getState().prDetailsByWtId.get(id)) {
+    if (!useStore.getState().prByWtId.get(id)?.details) {
       fetchPrDetails(wt);
     }
     const interval = setInterval(() => {
@@ -61,7 +61,7 @@ export function usePrChecksPolling(wt: Worktree | null, prOpen: boolean) {
         return;
       }
       fetchPrChecks(wt);
-      if (!useStore.getState().prDetailsByWtId.get(id)) {
+      if (!useStore.getState().prByWtId.get(id)?.details) {
         fetchPrDetails(wt);
       }
     }, POLL_MS);

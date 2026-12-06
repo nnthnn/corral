@@ -122,6 +122,11 @@ pub struct PrReview {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrDetails {
+    /// The PR these details describe. Carried on the details themselves (not
+    /// threaded in by the caller) so a consumer can tell whether they still
+    /// match the PR that's open — a branch can close a PR and open a new one,
+    /// and a details fetch can land after that.
+    pub number: u64,
     pub title: String,
     pub body: String,
     /// GitHub login of the PR's author.
@@ -164,6 +169,7 @@ struct GhReview {
 
 #[derive(Deserialize)]
 struct GhPrView {
+    number: u64,
     title: String,
     body: String,
     author: GhAuthor,
@@ -175,7 +181,7 @@ struct GhPrView {
 }
 
 /// Maps `gh pr view --json
-/// title,body,author,reviewDecision,comments,reviews`'s stdout.
+/// number,title,body,author,reviewDecision,comments,reviews`'s stdout.
 ///
 /// Issue comments and review bodies are folded into one chronological list,
 /// mirroring github.com's timeline: a review such as "nice, much better"
@@ -226,6 +232,7 @@ pub fn pr_details_from_json(json: &str) -> Result<PrDetails> {
     // their latest review by taking the last entry.
     reviews.sort_by(|a, b| a.submitted_at.cmp(&b.submitted_at));
     Ok(PrDetails {
+        number: raw.number,
         title: raw.title,
         body: raw.body,
         author: raw.author.login,
@@ -310,9 +317,9 @@ pub fn pr_checks(dir: &Path) -> Result<Vec<CheckRun>> {
     checks_from_json(&String::from_utf8(output.stdout)?)
 }
 
-/// The open PR's title, body, author, review decision, and timeline comments
-/// (issue comments plus review bodies) — `gh pr view --json
-/// title,body,author,reviewDecision,comments,reviews`. `Ok(None)` means "no
+/// The open PR's number, title, body, author, review decision, and timeline
+/// comments (issue comments plus review bodies) — `gh pr view --json
+/// number,title,body,author,reviewDecision,comments,reviews`. `Ok(None)` means "no
 /// PR yet" (mirrors `pr_status`'s convention), so the frontend can
 /// distinguish it from a real `gh` failure.
 pub fn pr_details(dir: &Path) -> Result<Option<PrDetails>> {
@@ -321,7 +328,7 @@ pub fn pr_details(dir: &Path) -> Result<Option<PrDetails>> {
             "pr",
             "view",
             "--json",
-            "title,body,author,reviewDecision,comments,reviews",
+            "number,title,body,author,reviewDecision,comments,reviews",
         ])
         .current_dir(dir)
         .output()?;
@@ -482,8 +489,9 @@ mod tests {
 
     #[test]
     fn pr_details_from_json_maps_title_body_and_comments() {
-        let json = r###"{"title":"Add feature","body":"## Summary\n- did a thing","author":{"login":"octocat"},"reviewDecision":"REVIEW_REQUIRED","comments":[{"author":{"login":"github-actions"},"body":"CI note","createdAt":"2026-07-15T00:00:00Z","url":"https://x/c1"}]}"###;
+        let json = r###"{"number":42,"title":"Add feature","body":"## Summary\n- did a thing","author":{"login":"octocat"},"reviewDecision":"REVIEW_REQUIRED","comments":[{"author":{"login":"github-actions"},"body":"CI note","createdAt":"2026-07-15T00:00:00Z","url":"https://x/c1"}]}"###;
         let details = pr_details_from_json(json).unwrap();
+        assert_eq!(details.number, 42);
         assert_eq!(details.title, "Add feature");
         assert_eq!(details.body, "## Summary\n- did a thing");
         assert_eq!(details.author, "octocat");
@@ -503,6 +511,7 @@ mod tests {
         // lives under `reviews` instead. Regression: the PR tab said "No
         // comments yet" for a PR whose only comment was an approving review.
         let json = r#"{
+            "number":7,
             "title":"t",
             "body":"b",
             "author":{"login":"octocat"},
@@ -516,6 +525,7 @@ mod tests {
             ]
         }"#;
         let details = pr_details_from_json(json).unwrap();
+        assert_eq!(details.number, 7);
         // The bodyless review is dropped; the rest interleave by time.
         assert_eq!(details.comments.len(), 3);
         assert_eq!(details.comments[0].body, "earlier issue comment");
@@ -539,7 +549,8 @@ mod tests {
 
     #[test]
     fn pr_details_from_json_handles_no_comments() {
-        let json = r#"{"title":"t","body":"b","author":{"login":"a"},"comments":[]}"#;
+        let json =
+            r#"{"number":3,"title":"t","body":"b","author":{"login":"a"},"comments":[]}"#;
         let details = pr_details_from_json(json).unwrap();
         assert!(details.comments.is_empty());
         assert!(details.reviews.is_empty());

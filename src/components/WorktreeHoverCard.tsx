@@ -1,17 +1,12 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { AlertTriangle, ExternalLink } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { resolvePr } from "../lib/pr";
 import { setWorktreeNote } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import type { FeatureStatus } from "../utils";
-import {
-  isMergeComplete,
-  relativeTime,
-  resolvePrInfo,
-  summarizeText,
-  wtId,
-} from "../utils";
+import { isMergeComplete, relativeTime, summarizeText, wtId } from "../utils";
 import { FeatureStatusIcon } from "./FeatureStatusIcon";
 import { MergeButton } from "./MergeButton";
 import { RebaseButton } from "./RebaseButton";
@@ -43,7 +38,8 @@ export function WorktreeHoverCard({
     (s) => s.sessions.get(`${wt.project}/${wt.feature}`)?.last_summary ?? null,
   );
   const summary = rawSummary ? summarizeText(rawSummary) : null;
-  const prInfo = useStore((st) => resolvePrInfo(wt, st.prInfoByWtId));
+  const prByWtId = useStore((st) => st.prByWtId);
+  const prInfo = resolvePr(wt, prByWtId).info;
   const justMerged = useStore((st) => st.justMergedIds.has(wtId(wt)));
   const mergeComplete = isMergeComplete(wt.status, prInfo, justMerged);
   const selected = useStore((st) => st.selectedId === wtId(wt));

@@ -6,10 +6,11 @@ import { useEffect, useState } from "react";
 import { revertFile } from "../lib/changes";
 import { openDiff } from "../lib/diff";
 import { loadDir } from "../lib/files";
+import { resolvePr } from "../lib/pr";
 import { showError } from "../lib/toasts";
 import { currentWt, useStore } from "../store";
 import type { ChangedFile, PrInfo, Worktree } from "../types";
-import { isMergeComplete, resolvePrInfo, wtId } from "../utils";
+import { isMergeComplete, wtId } from "../utils";
 import { Button } from "./Button";
 import { ChangeStat, SyncIcon } from "./ChangeStatusBadges";
 import { FileTree } from "./FileTree";
@@ -93,9 +94,8 @@ export function ChangesPane() {
   /** Known PR for this worktree, if the backend poll has fetched one — the
    * same condition that makes the center pane's PR tab appear, so this header
    * shortcut and that tab can't disagree about whether a PR exists. */
-  const prInfo = useStore((s) =>
-    wt ? resolvePrInfo(wt, s.prInfoByWtId) : null,
-  );
+  const prByWtId = useStore((s) => s.prByWtId);
+  const prInfo = wt ? resolvePr(wt, prByWtId).info : null;
   const files = changes?.files ?? [];
   const base = changes?.base;
   /** Branch-wide line totals across every listed file — committed and

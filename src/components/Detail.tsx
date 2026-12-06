@@ -1,11 +1,12 @@
 import { FolderGit2, FolderPlus, Loader2, Plus } from "lucide-react";
 import buckBodyFront from "../assets/buck/buck-body-front.png";
 import { agentButtonLabel, startAgent } from "../lib/agent-actions";
+import { resolvePr } from "../lib/pr";
 import { addProject, openNewProjectDialog } from "../lib/projects";
 import { focusFirstProjectCreate, openDeleteDialog } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
-import { isFullyMerged, resolvePrInfo, shortenPath, wtId } from "../utils";
+import { isFullyMerged, shortenPath, wtId } from "../utils";
 import { Button } from "./Button";
 
 const WRAPPER_CLASS =
@@ -74,9 +75,8 @@ export function Detail({
   const justMerged = useStore((s) =>
     wt ? s.justMergedIds.has(wtId(wt)) : false,
   );
-  const prInfo = useStore((s) =>
-    wt ? resolvePrInfo(wt, s.prInfoByWtId) : null,
-  );
+  const prByWtId = useStore((s) => s.prByWtId);
+  const prInfo = wt ? resolvePr(wt, prByWtId).info : null;
   const projects = useStore((s) => s.projects);
   const starting =
     useStore((s) => (wt ? s.startingIds.has(wtId(wt)) : false)) ||

@@ -157,6 +157,10 @@ export interface PrReview {
 }
 
 export interface PrDetails {
+  /** The PR these details describe. Carried on the details themselves so a
+   * consumer can tell whether they still belong to the PR that's open — a
+   * branch can close a PR and open a new one under a new number. */
+  number: number;
   title: string;
   body: string;
   /** GitHub login of the PR's author. */

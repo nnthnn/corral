@@ -454,11 +454,14 @@ describe("fetchPrStatus", () => {
     });
     fetchPrStatus(wt);
     await vi.waitFor(() =>
-      expect(useStore.getState().prInfoByWtId.get("corral/hulling")).toEqual({
-        number: 7,
-        url: "https://github.com/x/y/pull/7",
-        state: "open",
-        is_draft: false,
+      expect(useStore.getState().prByWtId.get("corral/hulling")).toEqual({
+        info: {
+          number: 7,
+          url: "https://github.com/x/y/pull/7",
+          state: "open",
+          is_draft: false,
+        },
+        details: null,
       }),
     );
   });
@@ -467,12 +470,14 @@ describe("fetchPrStatus", () => {
     vi.mocked(invoke).mockResolvedValueOnce(null);
     fetchPrStatus(wt);
     await vi.waitFor(() =>
-      expect(useStore.getState().prInfoByWtId.get("corral/hulling")).toBeNull(),
+      expect(
+        useStore.getState().prByWtId.get("corral/hulling")?.info,
+      ).toBeNull(),
     );
   });
 
   it("drops a result for a worktree removed while the fetch was in flight", async () => {
-    // `removeWorktree` sweeps `prInfoByWtId` so a reused project/feature
+    // `removeWorktree` sweeps `prByWtId` so a reused project/feature
     // starts clean; a fetch that resolves afterwards must not put the entry
     // back (and the backend's `pr_status` can take seconds on a slow `gh`).
     let resolveFetch: (info: unknown) => void = () => {};
@@ -490,7 +495,7 @@ describe("fetchPrStatus", () => {
       is_draft: false,
     });
     await pending;
-    expect(useStore.getState().prInfoByWtId.has("corral/hulling")).toBe(false);
+    expect(useStore.getState().prByWtId.has("corral/hulling")).toBe(false);
   });
 
   it("does not show an error toast when the fetch fails — this runs automatically, not from a user action", async () => {

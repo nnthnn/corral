@@ -158,7 +158,9 @@ describe("TabBar PR tab", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
     });
     render(<TabBar />);
     expect(screen.getByText("PR #7")).toBeInTheDocument();
@@ -177,7 +179,7 @@ describe("TabBar PR tab", () => {
     useStore.setState({
       worktrees: [{ ...wt, pr_state: openPrInfo }],
       selectedId: "corral/hulling",
-      prInfoByWtId: new Map([["corral/hulling", null]]),
+      prByWtId: new Map([["corral/hulling", { info: null, details: null }]]),
     });
     render(<TabBar />);
     expect(screen.queryByText(/^PR #/)).not.toBeInTheDocument();
@@ -187,7 +189,9 @@ describe("TabBar PR tab", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
     });
     render(<TabBar />);
     fireEvent.click(screen.getByText("PR #7"));
@@ -198,7 +202,9 @@ describe("TabBar PR tab", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
       checksByWtId: new Map([
         [
           "corral/hulling",
@@ -222,7 +228,9 @@ describe("TabBar PR tab", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
       checksByWtId: new Map([
         [
           "corral/hulling",

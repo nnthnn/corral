@@ -232,10 +232,13 @@ describe("useGlobalShortcuts", () => {
       useStore.setState({
         worktrees: [wt("hulling")],
         selectedId: "corral/hulling",
-        prInfoByWtId: new Map([
+        prByWtId: new Map([
           [
             "corral/hulling",
-            { number: 7, url: "u", state: "open", is_draft: false },
+            {
+              info: { number: 7, url: "u", state: "open", is_draft: false },
+              details: null,
+            },
           ],
         ]),
         diffTab: { path: "x" },

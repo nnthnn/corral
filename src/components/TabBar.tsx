@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { closeTab } from "../lib/actions";
 import { checksArePending } from "../lib/checks";
+import { resolvePr } from "../lib/pr";
 import {
   currentWt,
   sessionStatus,
@@ -10,7 +11,7 @@ import {
   useStore,
   worktreeTabIds,
 } from "../store";
-import { resolvePrInfo, wtId } from "../utils";
+import { wtId } from "../utils";
 import { BullSpinner } from "./BullSpinner";
 import { LassoSpinner } from "./LassoSpinner";
 import { WagonWheelSpinner } from "./spinners";
@@ -33,9 +34,8 @@ export function TabBar() {
   const working = useStore(
     (s) => !!wt && sessionStatus(s, wtId(wt))?.cls === "working",
   );
-  const prInfo = useStore((s) =>
-    wt ? resolvePrInfo(wt, s.prInfoByWtId) : null,
-  );
+  const prByWtId = useStore((s) => s.prByWtId);
+  const prInfo = wt ? resolvePr(wt, prByWtId).info : null;
   const prChecksPending = useStore((s) =>
     wt ? checksArePending(s.checksByWtId.get(wtId(wt))) : false,
   );

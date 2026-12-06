@@ -3,12 +3,12 @@ import { X } from "lucide-react";
 import { useRef } from "react";
 import { useHoverIntent } from "../hooks/useHoverIntent";
 import { summarizeChecks } from "../lib/checks";
+import { resolvePr } from "../lib/pr";
 import { sessionStatus, useStore, wantsAttention } from "../store";
 import type { ChecksSummary, Worktree } from "../types";
 import {
   deriveLifecycleState,
   isMergeComplete,
-  resolvePrInfo,
   rightSlotIndicator,
   worktreeTitle,
   wtId,
@@ -39,12 +39,12 @@ export function WorktreeRow({
   shortcutNumber,
 }: WorktreeRowProps) {
   const id = wtId(wt);
-  const storedPrInfo = useStore((s) => s.prInfoByWtId);
-  const justMerged = useStore((s) => s.justMergedIds.has(id));
   // Prefer the live per-worktree fetch over the coarse 5-minute background
-  // poll's `wt.pr_state` — see `resolvePrInfo`, which every "is this merged?"
+  // poll's `wt.pr_state` — see `resolvePr`, which every "is this merged?"
   // surface shares so they can't disagree about which value wins.
-  const prInfo = resolvePrInfo(wt, storedPrInfo);
+  const prByWtId = useStore((s) => s.prByWtId);
+  const prInfo = resolvePr(wt, prByWtId).info;
+  const justMerged = useStore((s) => s.justMergedIds.has(id));
   const status = deriveLifecycleState(wt.status, prInfo, justMerged);
   const mergeComplete = isMergeComplete(wt.status, prInfo, justMerged);
   const working = useStore((s) => sessionStatus(s, id)?.cls === "working");

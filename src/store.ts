@@ -1,23 +1,17 @@
 import { create } from "zustand";
+import { type PrEntry, resolvePr } from "./lib/pr";
 import type { SessionInfo, SessionManager } from "./session";
 import type {
   BranchChanges,
   CheckRun,
   FileContent,
   FileEntry,
-  PrDetails,
-  PrInfo,
   ProvisionState,
   RunState,
   Settings,
   Worktree,
 } from "./types";
-import {
-  matchesWorktreeFilter,
-  orderedWorktreeIds,
-  resolvePrInfo,
-  wtId,
-} from "./utils";
+import { matchesWorktreeFilter, orderedWorktreeIds, wtId } from "./utils";
 
 export const DEFAULT_SETTINGS: Settings = {
   editor_command: "zeditor",
@@ -167,13 +161,14 @@ export interface AppState {
    * clears it back to `null` once the flash has played. `null` means no
    * nudge is pending. */
   worktreeNudgeTarget: string | null;
-  /** On-demand PR state for a worktree, keyed like `wtId`. Only populated
-   * for worktrees whose `status.has_remote` is true, and only when that
-   * worktree is selected (see `selectWorktree` in `lib/actions.ts`) — this
-   * is a network call, unlike the rest of `GitStatus`, so it isn't
-   * background-polled for every worktree in the sidebar. Absent from the
-   * map means "not fetched yet"; `null` means "fetched, no PR exists yet". */
-  prInfoByWtId: Map<string, PrInfo | null>;
+  /** The single per-worktree PR record — status plus its matching details —
+   * keyed like `wtId`. This app-run's live answers: `info` is only populated
+   * for worktrees whose `status.has_remote` is true and while that worktree is
+   * selected (see `selectWorktree` in `lib/actions.ts`), `details` only when
+   * its PR tab was opened. Absent from the map means "not fetched yet"; a
+   * record whose `info` is `null` means "fetched, no PR exists". Read it only
+   * through `resolvePr` (`lib/pr.ts`). */
+  prByWtId: Map<string, PrEntry>;
   /** Active agent-driven PR tasks, keyed by worktree id. The token protects
    * newer tasks from stale async cleanup; kind and progress fields determine
    * whether a wait means clarification or actual completion. */
@@ -190,9 +185,6 @@ export interface AppState {
    * so this is what lets `PrPane` tell "no CI configured" from "still
    * loading". */
   fetchedChecksIds: Set<string>;
-  /** PR title/body/comments for the Checks tab, keyed like `wtId`. Only
-   * fetched when the PR tab is actually opened (see `PrPane`). */
-  prDetailsByWtId: Map<string, PrDetails | null>;
   /** Worktree ids with a `merge_pr` call currently in flight — mirrors
    * `mergingIds`, guarding against double-clicks. */
   mergingPrIds: Set<string>;
@@ -284,11 +276,10 @@ export const useStore = create<AppState>(() => ({
   removingIds: new Set(),
   reselectFlash: false,
   worktreeNudgeTarget: null,
-  prInfoByWtId: new Map(),
+  prByWtId: new Map(),
   preparingPr: new Map(),
   checksByWtId: new Map(),
   fetchedChecksIds: new Set(),
-  prDetailsByWtId: new Map(),
   mergingPrIds: new Set(),
   markingPrReadyIds: new Set(),
   sessionMgr: null,
@@ -326,7 +317,7 @@ export function worktreeTabIds(s: AppState): TabId[] {
   const wt = currentWt(s);
   if (!wt) return [];
   const ids: TabId[] = ["agent", "run", "setup"];
-  if (resolvePrInfo(wt, s.prInfoByWtId)) ids.push("pr");
+  if (resolvePr(wt, s.prByWtId).info) ids.push("pr");
   if (s.diffTab) ids.push("diff");
   if (s.fileTab) ids.push("file");
   return ids;

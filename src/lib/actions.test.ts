@@ -73,7 +73,7 @@ describe("selectWorktree", () => {
     useStore.setState({
       worktrees: [wt],
       activeTab: "pr",
-      prInfoByWtId: new Map(),
+      prByWtId: new Map(),
     });
     selectWorktree("corral/hulling");
     expect(useStore.getState().activeTab).toBe("agent");
@@ -89,7 +89,7 @@ describe("selectWorktree", () => {
     useStore.setState({
       worktrees: [wt],
       activeTab: "pr",
-      prInfoByWtId: new Map([["corral/hulling", prInfo]]),
+      prByWtId: new Map([["corral/hulling", { info: prInfo, details: null }]]),
     });
     selectWorktree("corral/hulling");
     expect(useStore.getState().activeTab).toBe("agent");
@@ -294,20 +294,14 @@ describe("removeWorktree", () => {
     };
     useStore.setState({
       deleteTarget: wt,
-      prInfoByWtId: new Map([["corral/hulling", prInfo]]),
-      prDetailsByWtId: new Map([["corral/hulling", null]]),
+      prByWtId: new Map([["corral/hulling", { info: prInfo, details: null }]]),
     });
     vi.useFakeTimers();
     try {
       const promise = removeWorktree(wt, true);
       await vi.advanceTimersByTimeAsync(200);
       await promise;
-      expect(useStore.getState().prInfoByWtId.has("corral/hulling")).toBe(
-        false,
-      );
-      expect(useStore.getState().prDetailsByWtId.has("corral/hulling")).toBe(
-        false,
-      );
+      expect(useStore.getState().prByWtId.has("corral/hulling")).toBe(false);
     } finally {
       vi.useRealTimers();
     }

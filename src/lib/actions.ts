@@ -156,15 +156,17 @@ function finishRowExit(id: string): void {
   // Every map/set below is keyed by `<project>/<feature>`, an id a future
   // worktree can legitimately reuse. Anything left behind then belongs to the
   // *old* worktree — most visibly a PR tab (tab membership is derived from
-  // `prInfoByWtId`) plus dead checks and Run/Setup output — so sweep the whole
+  // `prByWtId`) plus dead checks and Run/Setup output — so sweep the whole
   // set rather than the handful this used to delete. `removingIds` is
   // deliberately kept: the sidebar row's exit animation still depends on it.
   //
-  // `prInfoByWtId` is only the *live* per-worktree cache. `resolvePrInfo` also
-  // falls back to `wt.pr_state`, so this sweep alone isn't what clears a
-  // reused id's stale PR: that comes from `pr_poll`'s removal eviction plus
-  // `list_worktrees` rebuilding `pr_state` from the (now empty) cache. Keep
-  // this entry anyway — it's the live half of the same invariant.
+  // `prByWtId` holds the whole PR record (status *and* details), so this one
+  // removal clears both — no second map to forget. It is only the *live*
+  // per-worktree cache, though: `resolvePr` also falls back to `wt.pr_state`,
+  // so this sweep alone isn't what clears a reused id's stale PR: that comes
+  // from `pr_poll`'s removal eviction plus `list_worktrees` rebuilding
+  // `pr_state` from the (now empty) cache. Keep this entry anyway — it's the
+  // live half of the same invariant.
   useStore.setState({
     sessions: withoutKey(s.sessions, id),
     unreadOutput: withoutMember(s.unreadOutput, id),
@@ -177,10 +179,9 @@ function finishRowExit(id: string): void {
     mergingPrIds: withoutMember(s.mergingPrIds, id),
     markingPrReadyIds: withoutMember(s.markingPrReadyIds, id),
     preparingPr: withoutKey(s.preparingPr, id),
-    prInfoByWtId: withoutKey(s.prInfoByWtId, id),
+    prByWtId: withoutKey(s.prByWtId, id),
     checksByWtId: withoutKey(s.checksByWtId, id),
     fetchedChecksIds: withoutMember(s.fetchedChecksIds, id),
-    prDetailsByWtId: withoutKey(s.prDetailsByWtId, id),
     provisioning: withoutKey(s.provisioning, id),
     run: withoutKey(s.run, id),
     fileTree: withoutKeyPrefix(s.fileTree, `${id}:`),

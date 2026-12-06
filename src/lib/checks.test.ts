@@ -150,6 +150,7 @@ describe("fetchPrChecks", () => {
 describe("fetchPrDetails", () => {
   it("fetches and caches PR details by wtId, returning an awaitable promise resolving true on success", async () => {
     const details = {
+      number: 7,
       title: "t",
       body: "b",
       author: "octocat",
@@ -160,7 +161,7 @@ describe("fetchPrDetails", () => {
     const result = fetchPrDetails(wt);
     expect(result).toBeInstanceOf(Promise);
     expect(await result).toBe(true);
-    expect(useStore.getState().prDetailsByWtId.get("corral/hulling")).toEqual(
+    expect(useStore.getState().prByWtId.get("corral/hulling")?.details).toEqual(
       details,
     );
   });
@@ -169,9 +170,9 @@ describe("fetchPrDetails", () => {
     vi.mocked(invoke).mockResolvedValueOnce(null);
     const result = fetchPrDetails(wt);
     expect(await result).toBe(true);
-    expect(useStore.getState().prDetailsByWtId.get("corral/hulling")).toBe(
-      undefined,
-    );
+    expect(
+      useStore.getState().prByWtId.get("corral/hulling")?.details,
+    ).toBeUndefined();
   });
 
   it("does not show an error toast when the fetch fails — this runs automatically, not from a user action", async () => {

@@ -24,6 +24,7 @@ import {
   fetchPrDetails,
   markPrReady,
 } from "../lib/checks";
+import { resolvePr } from "../lib/pr";
 import { useStore } from "../store";
 import type {
   CheckRun,
@@ -33,7 +34,7 @@ import type {
   PrReview,
   Worktree,
 } from "../types";
-import { checksWereFetched, relativeTime, resolvePrInfo, wtId } from "../utils";
+import { checksWereFetched, relativeTime, wtId } from "../utils";
 import { Button } from "./Button";
 import { LassoSpinner } from "./LassoSpinner";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -383,9 +384,14 @@ export function PrPane({
   active?: boolean;
 }) {
   const id = wtId(wt);
-  const details = useStore((s) => s.prDetailsByWtId.get(id));
+  // Both halves of the PR come from the one record, so the title/body below
+  // can never describe a different PR than the status badge — `resolvePr`
+  // withholds details that don't match the current PR's number. Subscribe to
+  // the record map (stable between writes) and resolve during render, since
+  // `resolvePr` returns a fresh object a selector would treat as a change.
+  const prByWtId = useStore((s) => s.prByWtId);
+  const { info: prInfo, details } = resolvePr(wt, prByWtId);
   const checkList = useStore((s) => s.checksByWtId.get(id)) ?? [];
-  const prInfo = useStore((s) => resolvePrInfo(wt, s.prInfoByWtId));
   const markingReady = useStore((s) => s.markingPrReadyIds.has(id));
   const [checksOpen, setChecksOpen] = useState(false);
   const [approvalsOpen, setApprovalsOpen] = useState(false);
@@ -438,7 +444,7 @@ export function PrPane({
   const pending = checkList.filter((c) => c.bucket === "pending").length;
   const total = checkList.length;
   // A PR is now shown as soon as the coarse background poll knows about it
-  // (`resolvePrInfo`), so this pane routinely opens before its own live
+  // (`resolvePr`), so this pane routinely opens before its own live
   // `pr_checks` fetch has run — and that fetch and the `pr_details` one settle
   // independently. An empty `checksByWtId` therefore often means "not fetched
   // yet", not "no checks configured": fall back to the poll's coarse summary
@@ -539,7 +545,7 @@ export function PrPane({
   // just tells you whether GitHub is still waiting on a human.
   //
   // This pane now opens as soon as the coarse background poll knows the PR
-  // (`resolvePrInfo`), so `details` and the live `checkList` are routinely
+  // (`resolvePr`), so `details` and the live `checkList` are routinely
   // empty on first render. A green verdict therefore needs positive evidence
   // (`checksKnown`: the live fetch *or* the poll's coarse `wt.pr_checks`).
   // Without it, "0 failed" only means "nothing fetched yet", so say so instead

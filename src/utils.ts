@@ -116,27 +116,6 @@ export function isFullyMerged(
   return deriveLifecycleState(status, prInfo, justMerged) === "merged";
 }
 
-/** The PR state a worktree row should show: the live per-worktree fetch
- * (`prInfoByWtId`, populated when the worktree is/was selected) when it has
- * actually run for this id — `.has`, not a falsy check, so a confirmed "no PR"
- * (stored as an explicit `null`) doesn't fall through to possibly-stale poll
- * data — otherwise the coarse 5-minute background poll's `wt.pr_state`.
- *
- * Every surface that asks "is this merged?" or "is there a PR?" — `WorktreeRow`'s
- * dot, `isMergeComplete` behind the merge/rebase buttons and the read-only
- * Changes pane, the header's checks polling, `PrPane`, and the PR tab
- * (`worktreeTabIds`/`TabBar`) — must go through this same value, or a row
- * that's never been selected this app-run disagrees with the ones that have. */
-export function resolvePrInfo(
-  wt: Worktree,
-  prInfoByWtId: Map<string, PrInfo | null>,
-): PrInfo | null {
-  const id = wtId(wt);
-  return prInfoByWtId.has(id)
-    ? (prInfoByWtId.get(id) ?? null)
-    : (wt.pr_state ?? null);
-}
-
 /** Whether this worktree's live `pr_checks` fetch has succeeded at least once
  * this app-run — i.e. whether `checksByWtId` holding `[]` means "no CI
  * configured" rather than "not fetched". A bare `.has` on the set: returning
