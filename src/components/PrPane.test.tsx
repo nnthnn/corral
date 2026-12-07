@@ -129,7 +129,7 @@ beforeEach(() => {
 describe("PrPane", () => {
   it("fetches PR details and checks on mount", () => {
     render(<PrPane wt={wt} />);
-    expect(pr.syncPr).toHaveBeenCalledWith(wt);
+    expect(pr.syncPr).toHaveBeenCalledWith(wt, { force: false });
     expect(checks.fetchPrChecks).toHaveBeenCalledWith(wt);
   });
 
@@ -139,8 +139,32 @@ describe("PrPane", () => {
     expect(checks.fetchPrChecks).not.toHaveBeenCalled();
 
     rerender(<PrPane wt={wt} active={true} />);
-    expect(pr.syncPr).toHaveBeenCalledWith(wt);
+    expect(pr.syncPr).toHaveBeenCalledWith(wt, { force: false });
     expect(checks.fetchPrChecks).toHaveBeenCalledWith(wt);
+  });
+
+  it("opens cache-aware and only forces on an explicit Refresh", async () => {
+    // Opening or re-activating the tab must never cost a `gh pr view` for a
+    // PR whose details are already cached, while the Refresh button is an
+    // explicit "ask GitHub again". Both paths go through one `refresh()` and
+    // differ only by its `force` flag, so this pins the distinction: a future
+    // cleanup that drops the flag would bring back the per-tab-switch storm.
+    const { rerender } = render(<PrPane wt={wt} />);
+    expect(pr.syncPr).toHaveBeenCalledTimes(1);
+    expect(pr.syncPr).toHaveBeenLastCalledWith(wt, { force: false });
+
+    // Leaving and re-entering the tab is the tab-switch path: still not forced.
+    rerender(<PrPane wt={wt} active={false} />);
+    rerender(<PrPane wt={wt} active={true} />);
+    expect(pr.syncPr).toHaveBeenCalledTimes(2);
+    expect(pr.syncPr).toHaveBeenLastCalledWith(wt, { force: false });
+
+    await vi.waitFor(() =>
+      expect(screen.getByTitle("Refresh")).not.toBeDisabled(),
+    );
+    fireEvent.click(screen.getByTitle("Refresh"));
+    expect(pr.syncPr).toHaveBeenCalledTimes(3);
+    expect(pr.syncPr).toHaveBeenLastCalledWith(wt, { force: true });
   });
 
   it("renders the PR title and body once loaded", () => {
@@ -640,7 +664,7 @@ describe("PrPane", () => {
     expect(screen.getByRole("heading", { level: 2 }).textContent).toContain(
       "Loading…",
     );
-    expect(pr.syncPr).toHaveBeenCalledWith(wt);
+    expect(pr.syncPr).toHaveBeenCalledWith(wt, { force: false });
   });
 
   it("takes a failing verdict from the poll's pr_checks while the live fetch is pending", () => {

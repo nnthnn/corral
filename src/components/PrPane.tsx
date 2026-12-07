@@ -413,13 +413,22 @@ export function PrPane({
   const [refreshError, setRefreshError] = useState(false);
   const commentsRef = useRef<HTMLElement>(null);
 
-  function refresh() {
+  /** The pane's only refresh path — mount/tab-activation and the Refresh
+   * button differ solely by `force`.
+   *
+   * - `force: false` (opening the tab, switching worktrees): cache-aware.
+   *   `syncPr` reuses details that still match the PR, so this costs one
+   *   `pr_status` call and only a `gh pr view` when the cache can't answer —
+   *   the tab-switch path must not re-issue that per visit.
+   * - `force: true` (the Refresh button): an explicit "ask GitHub again", so
+   *   both calls are issued even though the record looks current.
+   *
+   * Both flags reach `syncPr` through here and nowhere else, so the two
+   * paths can't drift apart. A *rejected* fetch leaves whatever was cached in
+   * place, so only a successful status counts against the error banner. */
+  function refresh({ force = false }: { force?: boolean } = {}) {
     setRefreshing(true);
-    // `syncPr` reuses cached details that still match the PR and re-fetches
-    // them otherwise, so this costs `pr_status` on a tab switch and one
-    // `gh pr view` only when the cache can't answer. A *rejected* fetch
-    // leaves whatever was cached in place, so only a successful one counts.
-    Promise.all([syncPr(wt), fetchPrChecks(wt)])
+    Promise.all([syncPr(wt, { force }), fetchPrChecks(wt)])
       .then(([pr, checksOk]) =>
         setRefreshError(pr.info === undefined || !checksOk),
       )
@@ -435,18 +444,6 @@ export function PrPane({
     if (!active) return;
     refresh();
   }, [id, active]);
-
-  // Never fetched on the mount effect above: a record that still matches its
-  // PR is what the cache is for. A manual refresh is an explicit "ask GitHub
-  // again", so it forces both calls.
-  function forceRefresh() {
-    setRefreshing(true);
-    Promise.all([syncPr(wt, { force: true }), fetchPrChecks(wt)])
-      .then(([pr, checksOk]) =>
-        setRefreshError(pr.info === undefined || !checksOk),
-      )
-      .finally(() => setRefreshing(false));
-  }
 
   // A failed fetch before a PR exists is normal, not a user-facing error.
   const prExists = !!prInfo;
@@ -723,7 +720,7 @@ export function PrPane({
               variant="ghost"
               square
               title="Refresh"
-              onClick={forceRefresh}
+              onClick={() => refresh({ force: true })}
               disabled={refreshing}
             >
               {refreshing ? (
