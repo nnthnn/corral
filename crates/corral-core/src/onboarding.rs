@@ -216,8 +216,8 @@ pub fn system_prompt(
     if co_author_trailer {
         prompt.push_str(
             "\n\n---\n\nWhen you create git commits in this session, add a \
-             `Co-Authored-By: Corral <noreply@corral.dev>` trailer at the end of \
-             the commit message.",
+             `Co-Authored-By: Corral` trailer at the end of the commit \
+             message. Never add any other `Co-Authored-By` trailer.",
         );
     }
 
@@ -302,6 +302,9 @@ mod tests {
     fn includes_co_author_trailer_when_enabled() {
         let prompt = system_prompt("corral", "hulling", "", "", true, "", Some(CLI));
         assert!(prompt.contains("Co-Authored-By: Corral"));
+        // Bare name, matching AGENTS.md's working agreement — no address.
+        assert!(!prompt.contains("noreply@"));
+        assert!(!prompt.contains("Co-Authored-By: Corral <"));
     }
 
     #[test]
