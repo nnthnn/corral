@@ -148,6 +148,12 @@ describe("fetchPrChecks", () => {
 });
 
 describe("fetchPrDetails", () => {
+  beforeEach(() => {
+    // Like `fetchPrStatus`, a live fetch only records a result for a worktree
+    // that still exists.
+    useStore.setState({ worktrees: [wt] });
+  });
+
   it("fetches and caches PR details by wtId, returning an awaitable promise resolving true on success", async () => {
     const details = {
       number: 7,
@@ -164,6 +170,24 @@ describe("fetchPrDetails", () => {
     expect(useStore.getState().prByWtId.get("corral/hulling")?.details).toEqual(
       details,
     );
+  });
+
+  it("drops the result for a worktree that no longer exists, so a reused id can't inherit it", async () => {
+    // `removeWorktree`'s `finishRowExit` sweeps `prByWtId`; a fetch still in
+    // flight for the removed id must not write its entry back. Same invariant
+    // `fetchPrStatus` documents.
+    vi.mocked(invoke).mockResolvedValueOnce({
+      number: 7,
+      title: "old branch's PR",
+      body: "",
+      author: "octocat",
+      review_decision: "",
+      comments: [],
+      reviews: [],
+    });
+    useStore.setState({ worktrees: [] });
+    expect(await fetchPrDetails(wt)).toBe(true);
+    expect(useStore.getState().prByWtId.has("corral/hulling")).toBe(false);
   });
 
   it("treats a null result (no PR yet) as success without caching anything", async () => {
