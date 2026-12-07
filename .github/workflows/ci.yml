@@ -42,7 +42,7 @@ jobs:
 
       - uses: extractions/setup-just@v4
 
-      # `just frontend-lint` is `biome check .` + `biome lint .` — the frontend
+      # `just frontend-lint` is `biome-check` + `biome-lint` — the frontend
       # half of `just fmt-check lint`, without the `cargo fmt`/`cargo clippy`
       # halves that would be no-ops here (the real cargo lint runs in the rust
       # job). It also checks formatting/assist (e.g. import order).

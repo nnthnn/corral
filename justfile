@@ -8,7 +8,8 @@ set positional-arguments
 default:
     @just --list
 
-# One-time bootstrap: install frontend deps + the Tauri CLI.
+# One-time bootstrap: install JS deps — including the `@tauri-apps/cli` Tauri
+# CLI that `just bundle`/`bundle-check` call (the Rust toolchain is separate).
 install:
     pnpm install
 
@@ -16,14 +17,19 @@ install:
 frontend:
     pnpm build
 
-# Biome check + lint, frontend only — used by CI's frontend job, which has no
-#
-# Rust toolchain, so it runs these two instead of `just fmt-check` / `just lint`
-# (whose `cargo fmt`/`cargo clippy` halves would only add a compile for
-# nothing). Keep the commands verbatim so ci.yml and this can't drift.
-frontend-lint:
+# The biome halves of `fmt-check` (check = format + assist) and `lint` (lint
+# rules), split out so CI's frontend job — which installs no Rust toolchain —
+# runs them without `cargo fmt`/`cargo clippy`, and `fmt-check`/`lint` call the
+# same recipes instead of repeating the commands. Keeping the commands in one
+# place is what stops ci.yml and this file drifting.
+biome-check:
     pnpm exec biome check .
+
+biome-lint:
     pnpm exec biome lint .
+
+# Both biome passes — what CI's frontend job's Lint step runs.
+frontend-lint: biome-check biome-lint
 
 # The `corral` CLI ships as a Tauri sidecar. `tauri-build` resolves
 # `bundle.externalBin` while *compiling* the app, and fails when the file is
@@ -99,9 +105,8 @@ format *files:
     exit "$failed"
 
 # Check formatting + assist actions (e.g. import order) without writing (CI)
-fmt-check:
+fmt-check: biome-check
     cargo fmt --all -- --check
-    pnpm exec biome check .
 
 # Lint Rust (clippy) + frontend (biome) + the convention checks, warnings as
 # errors.
@@ -111,9 +116,8 @@ fmt-check:
 # a faithful superset of what CI runs. Every invariant they check is also in
 # AGENTS.md, so a contributor without ast-grep loses the *automation*, not the
 # convention.
-lint:
+lint: biome-lint
     cargo clippy --workspace --all-targets --all-features -- -D warnings
-    pnpm exec biome lint .
     just conventions
     just conventions-test
     just command-registrations

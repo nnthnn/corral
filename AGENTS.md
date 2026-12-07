@@ -830,12 +830,16 @@ see: matching was a plain substring, so killing session `abc` also killed
   `just bundle-check` for the bundle job); CI runs those commands as three
   parallel jobs (`frontend`, `rust`, `bundle`) instead of one sequential run,
   because one job made CI pay the *sum* of the sides. `frontend` runs
-  `just frontend-lint`, `just frontend` and `pnpm test`; `rust` runs
+  `just frontend-lint` (the two biome recipes `fmt-check`/`lint` also call),
+  `just frontend` and `pnpm test`; `rust` runs
   `cargo fmt --all -- --check`, `cargo clippy … -D warnings` and
   `cargo test --workspace` — it deliberately drops the `cargo check` that
   clippy already covers (a second webkit2gtk apt install is cheaper than
-  serializing everything behind one); `bundle` runs `just bundle-check`. The
-  checks are named `ci / frontend`, `ci / rust`, `ci / bundle` — required
+  serializing everything behind one) and the ast-grep convention checks
+  (`just conventions*`, `command-registrations`), which skip cleanly when
+  ast-grep isn't installed — so a green CI does not mean they ran, and
+  `just ci` locally is their only gate; `bundle` runs `just bundle-check`.
+  The checks are named `ci / frontend`, `ci / rust`, `ci / bundle` — required
   status checks in branch protection must list those (or delete the old
   `ci / ci` rule to require every check).
 
