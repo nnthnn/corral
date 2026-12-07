@@ -24,10 +24,11 @@ export function prRecordKnown(
   return prByWtId.has(prKey(wt));
 }
 
-/** Whether a `PrInfo` says its PR is still current — open, draft or, failing
- * a draft flag, not resolved. Branch out of it for any reason (merged, closed),
- * and there is nothing left for a concurrent fetch to answer, the details
- * included. */
+/** Whether a `PrInfo` says its PR is still current — true unless the PR is
+ * merged or closed. `is_draft` doesn't matter here: a draft is still live, and
+ * only the version check (`detailsKey`) cares whether it's a draft. There is
+ * nothing left for a concurrent fetch to answer once a PR is resolved, the
+ * details included. */
 export function isLivePr(info: PrInfo | null): info is PrInfo {
   return !!info && info.state !== "merged" && info.state !== "closed";
 }
@@ -237,9 +238,10 @@ export interface PrSyncResult {
   info: PrInfo | null | undefined;
   /** Whether there is nothing left for a retrying caller (`usePrChecksPolling`)
    * to do: usable details for `info` (fetched just now, or reused from a
-   * cache that matched), or an answer of "nothing" (`null` for a live PR —
-   * the question was asked and answered, and the record's `pendingFor` says
-   * not to ask again until the PR changes).
+   * cache that matched), or an answer of "nothing" — a `null` fetch for a
+   * live PR, or a retained record that doesn't describe `info` (the question
+   * was asked, and the record's `pendingFor` says not to ask again until the
+   * PR changes).
    *
    * `false` for "no PR", a resolved PR, a *failed* details fetch, and a
    * dropped write — which is what callers that retry point at the store
@@ -476,9 +478,10 @@ export function syncPr(
           : cachedEntry()?.pendingFor;
         const stored = store({ info, details: retained, pendingFor });
         // Usable details, or this version already answered as having none
-        // (`null` for a live PR): both mean the retry has nothing left to do.
-        // A failed fetch is neither, so it reports `false` and the caller
-        // backs off and asks again.
+        // (`null` for a live PR, or a retained record that doesn't describe
+        // `info`): both mean the retry has nothing left to do. A failed fetch
+        // is neither, so it reports `false` and the caller backs off and asks
+        // again.
         return { info, details: usable || answeredFor, stored };
       },
       (err) => {

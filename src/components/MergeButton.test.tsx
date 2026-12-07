@@ -366,7 +366,7 @@ describe("MergeButton with an unknown PR record", () => {
     expect(screen.getByText("Checking PR…")).toBeInTheDocument();
   });
 
-  it("says the PR is being checked, not 'Uncommitted changes', when both wait", () => {
+  it("says the PR is being checked, not 'Uncommitted changes', when only the tree is dirty", () => {
     // Dirty with nothing ahead: `prInfo` is unknown, so whether this dirty
     // tree is "Open PR" or "Push updates" depends entirely on the PR the
     // record is still fetching. The tree itself isn't the blocker there (a
@@ -381,7 +381,7 @@ describe("MergeButton with an unknown PR record", () => {
     expect(screen.getByText("Checking PR…")).toBeInTheDocument();
   });
 
-  it("says the PR is being checked, not 'Uncommitted changes', when both wait", () => {
+  it("says the PR is being checked, not 'Push updates', when ahead and dirty", () => {
     // Ahead *and* dirty with an unconfirmed "open" PR: push_updates wants a
     // new commit, which a dirty tree can't make — the record in front of it is
     // what decides, so say so instead of guessing from local state.

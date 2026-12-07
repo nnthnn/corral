@@ -557,13 +557,18 @@ export function PrPane({
         // A write *dropped* in favour of a newer sync's says nothing about
         // the pane, so it records nothing — but a dropped write is not a
         // failed fetch, which also stores nothing and is exactly what these
-        // captions exist for.
-        const dropped = !pr.stored && pr.info !== undefined;
+        // captions exist for. Keep the two apart: a failed `pr_status` is
+        // reported with `info: undefined`, a dropped one with a real (or
+        // `null`) `info`. Known-PR booleans are all false without a PR, so
+        // one object covers "no PR", "no usable details" and "no answer yet"
+        // without a second state to forget to clear.
+        const statusFailed = pr.info === undefined;
+        const dropped = !pr.stored && !statusFailed;
         if (!dropped) {
           const hasPr = pr.info != null;
           setLastSync({
             id,
-            statusFailed: pr.info === undefined,
+            statusFailed,
             detailsFailed: hasPr && !pr.details,
             // A PR named by `pr_status` whose details fetch succeeded and
             // answered "nothing": `details` is true for that, `false` for a
@@ -867,7 +872,9 @@ export function PrPane({
   // Drawing nothing until a fetch lands made the column pop in on first open
   // (and hid it entirely for a repo with no CI, whose fetch is empty but
   // settled). Only a merged/closed PR loses the column, since nothing
-  // refetches its checks and nothing there is actionable.
+  // refetches its checks and nothing there is actionable. The expanded list
+  // below says "Loading checks…" rather than "No checks reported yet." until
+  // `checksKnown`, or an unfetched list would claim the repo has no CI.
   const showChecks = checksKnown || (!!prInfo && isLivePr(prInfo));
 
   // The Comments column's detail. `comments.length` counts a *known* answer
@@ -1114,9 +1121,15 @@ export function PrPane({
                     )}
                   />
                 ))}
-                {total === 0 && (
+                {checksKnown ? (
+                  total === 0 && (
+                    <p className="px-4 py-6 text-center text-sub text-muted">
+                      No checks reported yet.
+                    </p>
+                  )
+                ) : (
                   <p className="px-4 py-6 text-center text-sub text-muted">
-                    No checks reported yet.
+                    Loading checks…
                   </p>
                 )}
               </div>

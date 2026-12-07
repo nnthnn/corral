@@ -1305,7 +1305,44 @@ describe("PrPane loading vs failed vs none", () => {
     vi.mocked(pr.syncPr).mockReturnValue(new Promise<PrSyncResult>(() => {}));
     render(<PrPane wt={wt} />);
     expect(screen.getByRole("button", { name: "Checks" })).toBeInTheDocument();
+    // The header's own "Loading checks…" verdict, not the column's detail.
     expect(screen.getByText("Loading checks…")).toBeInTheDocument();
+
+    // Expanding the column must not claim "No checks reported yet." from a
+    // list no fetch has answered for — that's a verdict about the repo's CI
+    // made from nothing.
+    fireEvent.click(screen.getByRole("button", { name: "Checks" }));
+    expect(
+      screen.queryByText("No checks reported yet."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says nothing about CI from a Checks list no fetch has answered for", () => {
+    // A live PR whose `pr_checks` fetch is still in flight: the column exists
+    // (so it can't pop in later), but the expanded list must wait, not claim
+    // the repo has no CI.
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details }]]),
+    });
+    vi.mocked(pr.syncPr).mockReturnValue(new Promise<PrSyncResult>(() => {}));
+    render(<PrPane wt={wt} />);
+    fireEvent.click(screen.getByRole("button", { name: "Checks" }));
+    expect(screen.getByText("Loading checks…")).toBeInTheDocument();
+    expect(
+      screen.queryByText("No checks reported yet."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says No checks reported yet only once the fetch has settled empty", () => {
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details }]]),
+      checksByWtId: new Map([["corral/hulling", []]]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+    });
+    vi.mocked(pr.syncPr).mockReturnValue(new Promise<PrSyncResult>(() => {}));
+    render(<PrPane wt={wt} />);
+    fireEvent.click(screen.getByRole("button", { name: "Checks" }));
+    expect(screen.getByText("No checks reported yet.")).toBeInTheDocument();
   });
 
   it("lays out only the columns it actually draws", () => {
@@ -1332,9 +1369,9 @@ describe("PrPane loading vs failed vs none", () => {
   });
 
   it("keeps the Comments count when the details are a retained earlier answer", async () => {
-    // The mark's `pendingFor` stops the poll asking for this version, so
-    // `detailsState` is `none` — but the details on record are a real answer
-    // for this PR and their count is worth showing.
+    // The mark belongs to an *earlier version* of this PR (a draft), so the
+    // details on record are current but the version is not: `syncPr` still
+    // owes a fetch, yet the count they carry is a real answer worth showing.
     useStore.setState({
       prByWtId: new Map([
         [
@@ -1342,7 +1379,7 @@ describe("PrPane loading vs failed vs none", () => {
           {
             info: PR_INFO,
             details,
-            pendingFor: "7:open:ready",
+            pendingFor: "7:open:draft",
           },
         ],
       ]),

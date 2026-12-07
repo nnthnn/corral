@@ -80,11 +80,26 @@ export function Detail({
   // stale answer, so a squash-merged PR can still look open here and make a
   // finished worktree say "No agent in this pen." instead of offering Remove.
   // The selected worktree's own `syncPr` is on its way; hold off until it
-  // answers (DEV-81). Deliberately no `pr_state` fallback while unknown: this
-  // view's other, gated `isFullyMerged` (`merged_into_base`) still catches a
-  // locally merged branch, and the sidebar row keeps showing the dot.
+  // answers (DEV-81).
+  //
+  // A poll-reported *merge* is the one thing still honoured without the
+  // record, and only for the remove decision: removal is safe either way
+  // (`git branch -d` refuses an unmerged branch, so even a stale "merged"
+  // costs nothing but a refusal), and without this a `gh` that keeps failing
+  // — unauthenticated, offline — left a finished worktree stuck on "No agent
+  // in this pen." for the whole app-run. The inverse (a reopened PR the poll
+  // still calls merged) only ever hides a start button; nothing is merged or
+  // deleted off it. This mirrors `mergeButtonState`, where the remove arm
+  // runs before the unknown-record gate.
   const known = wt ? prRecordKnown(wt, prByWtId) : false;
-  const prInfo = wt && known ? resolvePr(wt, prByWtId).info : null;
+  const polled = wt?.pr_state ?? null;
+  const prInfo = wt
+    ? known
+      ? resolvePr(wt, prByWtId).info
+      : polled?.state === "merged"
+        ? polled
+        : null
+    : null;
   const projects = useStore((s) => s.projects);
   const starting =
     useStore((s) => (wt ? s.startingIds.has(wtId(wt)) : false)) ||
