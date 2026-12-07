@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { statusOnlyRead } from "../lib/pr";
 import type { SessionInfo } from "../session";
 import { useStore } from "../store";
 import type { PrInfo, Worktree } from "../types";
@@ -89,7 +90,7 @@ describe("selectWorktree", () => {
     useStore.setState({
       worktrees: [wt],
       activeTab: "pr",
-      prByWtId: new Map([["corral/hulling", { info: prInfo, details: null }]]),
+      prByWtId: new Map([["corral/hulling", { read: statusOnlyRead(prInfo) }]]),
     });
     selectWorktree("corral/hulling");
     expect(useStore.getState().activeTab).toBe("agent");
@@ -170,7 +171,7 @@ describe("selectWorktree PR status wiring", () => {
     };
     useStore.setState({ worktrees: [withRemote] });
     selectWorktree("corral/hulling");
-    expect(invoke).toHaveBeenCalledWith("pr_status", {
+    expect(invoke).toHaveBeenCalledWith("pr_read", {
       project: "corral",
       feature: "hulling",
     });
@@ -189,7 +190,7 @@ describe("selectWorktree PR status wiring", () => {
     };
     useStore.setState({ worktrees: [noRemote] });
     selectWorktree("corral/hulling");
-    expect(invoke).not.toHaveBeenCalledWith("pr_status", expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("pr_read", expect.anything());
   });
 });
 
@@ -294,7 +295,7 @@ describe("removeWorktree", () => {
     };
     useStore.setState({
       deleteTarget: wt,
-      prByWtId: new Map([["corral/hulling", { info: prInfo, details: null }]]),
+      prByWtId: new Map([["corral/hulling", { read: statusOnlyRead(prInfo) }]]),
     });
     vi.useFakeTimers();
     try {

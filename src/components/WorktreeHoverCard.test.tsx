@@ -1,5 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { statusOnlyRead } from "../lib/pr";
 import { setWorktreeNote } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { GitStatus, Worktree } from "../types";
@@ -95,13 +96,12 @@ describe("WorktreeHoverCard", () => {
         [
           "corral/churning",
           {
-            info: {
+            read: statusOnlyRead({
               number: 1,
               url: "https://github.com/x/y/pull/1",
               state: "merged",
               is_draft: false,
-            },
-            details: null,
+            }),
           },
         ],
       ]),
@@ -120,13 +120,12 @@ describe("WorktreeHoverCard", () => {
         [
           "corral/churning",
           {
-            info: {
+            read: statusOnlyRead({
               number: 1,
               url: "https://github.com/x/y/pull/1",
               state: "merged",
               is_draft: false,
-            },
-            details: null,
+            }),
           },
         ],
       ]),
@@ -204,13 +203,12 @@ describe("WorktreeHoverCard", () => {
         [
           "corral/churning",
           {
-            info: {
+            read: statusOnlyRead({
               number: 42,
               url: "https://example.com/pr/42",
               state: "open",
               is_draft: false,
-            },
-            details: null,
+            }),
           },
         ],
       ]),
@@ -416,7 +414,7 @@ describe("WorktreeHoverCard", () => {
   it("keeps agent-driven PR actions on the selected worktree's card", () => {
     // A known record that says there's no PR yet: "Open PR" is correct.
     useStore.setState({
-      prByWtId: new Map([["corral/churning", { info: null, details: null }]]),
+      prByWtId: new Map([["corral/churning", { read: null }]]),
     });
     const remoteWt = wt({
       status: status({ has_remote: true, commits_ahead_of_base: 1 }),

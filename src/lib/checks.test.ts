@@ -172,15 +172,12 @@ describe("fetchPrDetails", () => {
       comments: [],
       reviews: [],
     };
-    vi.mocked(invoke)
-      .mockResolvedValueOnce(prInfo)
-      .mockResolvedValueOnce(details);
+    vi.mocked(invoke).mockResolvedValueOnce({ info: prInfo, details });
     const result = fetchPrDetails(wt);
     expect(result).toBeInstanceOf(Promise);
     expect(await result).toBe(true);
     expect(useStore.getState().prByWtId.get("corral/hulling")).toEqual({
-      info: prInfo,
-      details,
+      read: { info: prInfo, details },
       // Which version of the PR these details answered for.
       pendingFor: "7:open:ready",
     });
@@ -190,14 +187,17 @@ describe("fetchPrDetails", () => {
     // `removeWorktree`'s `finishRowExit` forgets the record; a fetch still in
     // flight for the removed id must not write its entry back. Same invariant
     // `fetchPrStatus` documents.
-    vi.mocked(invoke).mockResolvedValueOnce(prInfo).mockResolvedValueOnce({
-      number: 7,
-      title: "old branch's PR",
-      body: "",
-      author: "octocat",
-      review_decision: "",
-      comments: [],
-      reviews: [],
+    vi.mocked(invoke).mockResolvedValueOnce({
+      info: prInfo,
+      details: {
+        number: 7,
+        title: "old branch's PR",
+        body: "",
+        author: "octocat",
+        review_decision: "",
+        comments: [],
+        reviews: [],
+      },
     });
     useStore.setState({ worktrees: [] });
     // A dropped write is not a success: the retry loop must not treat it as
@@ -212,9 +212,9 @@ describe("fetchPrDetails", () => {
     expect(await result).toBe(true);
     // No second `gh pr view` for a confirmed "no PR".
     expect(invoke).toHaveBeenCalledTimes(1);
-    expect(
-      useStore.getState().prByWtId.get("corral/hulling")?.details,
-    ).toBeNull();
+    expect(useStore.getState().prByWtId.get("corral/hulling")).toEqual({
+      read: null,
+    });
   });
 
   it("does not show an error toast when the fetch fails — this runs automatically, not from a user action", async () => {
@@ -271,22 +271,22 @@ describe("mergePr", () => {
     };
     useStore.setState({
       worktrees: [wt],
-      prByWtId: new Map([["corral/hulling", { info: open, details }]]),
+      prByWtId: new Map([
+        ["corral/hulling", { read: { info: open, details } }],
+      ]),
     });
     vi.mocked(invoke)
       .mockResolvedValueOnce({ outcome: "merged" })
-      .mockResolvedValueOnce({ ...open, state: "merged" });
+      .mockResolvedValueOnce({
+        info: { ...open, state: "merged" },
+        details,
+      });
     await mergePr(wt);
-    // `merge_pr`, then the forced sync's `pr_status` — and deliberately no
-    // `pr_details`: the PR is now merged, and a merged PR's details are never
-    // rendered (`resolvePr` withholds them), so paying for `gh pr view` there
-    // would buy nothing.
+    // `merge_pr`, then the forced `pr_read` — status and details in one call,
+    // where this used to cost `pr_status` plus `pr_details`.
     expect(invoke).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(invoke).mock.calls.some(([c]) => c === "pr_details")).toBe(
-      false,
-    );
     expect(
-      useStore.getState().prByWtId.get("corral/hulling")?.info?.state,
+      useStore.getState().prByWtId.get("corral/hulling")?.read?.info.state,
     ).toBe("merged");
   });
 

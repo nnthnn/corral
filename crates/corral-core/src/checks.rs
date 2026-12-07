@@ -1,5 +1,8 @@
-//! GitHub check-run status, PR comments, and merge — shells out to `gh` the
-//! same way `pr.rs` does; `gh` owns auth, corral just drives it.
+//! GitHub check-run status, PR comments, merge, and the details half of
+//! `gh pr view` — shells out to `gh` the same way `pr.rs` does; `gh` owns
+//! auth, corral just drives it. There is exactly one `gh pr view` per read:
+//! `pr::read_pr` issues it and hands the metadata here (see
+//! `pr_details_from_view`), so the status and the details can't disagree.
 
 use std::path::Path;
 use std::process::Command;
@@ -144,44 +147,65 @@ pub struct PrDetails {
 }
 
 #[derive(Deserialize)]
-struct GhAuthor {
-    login: String,
+pub(crate) struct GhAuthor {
+    pub(crate) login: String,
+}
+
+/// Parses just the metadata fields of a `gh pr view` answer — test-only. The
+/// production path is `pr::read_pr`, which parses the status and the details
+/// out of one answer together; these tests exercise only the details half's
+/// mapping.
+///
+/// Deserialized through `pr::GhPrView`, the one shape that defines `gh`'s
+/// answer, and split into parts — the same path `read_pr` takes.
+#[cfg(test)]
+pub(crate) fn pr_details_from_json(json: &str) -> Result<PrDetails> {
+    let (_, _, details) = crate::pr::pr_view_from_json(json)?;
+    Ok(details)
 }
 
 #[derive(Deserialize)]
-struct GhComment {
-    author: GhAuthor,
-    body: String,
+pub(crate) struct GhComment {
+    pub(crate) author: GhAuthor,
+    pub(crate) body: String,
     #[serde(rename = "createdAt")]
     created_at: String,
     url: String,
 }
 
 #[derive(Deserialize)]
-struct GhReview {
-    id: String,
-    author: GhAuthor,
-    body: String,
+pub(crate) struct GhReview {
+    pub(crate) id: String,
+    pub(crate) author: GhAuthor,
+    pub(crate) body: String,
     #[serde(rename = "submittedAt")]
     submitted_at: String,
     state: String,
 }
 
-#[derive(Deserialize)]
-struct GhPrView {
-    number: u64,
-    title: String,
-    body: String,
-    author: GhAuthor,
-    #[serde(rename = "reviewDecision", default)]
-    review_decision: String,
-    comments: Vec<GhComment>,
-    #[serde(default)]
-    reviews: Vec<GhReview>,
+/// The metadata half of one `gh pr view` answer — `corral_core::pr::read_pr`'s
+/// `GhPrView` hands this over so a single subprocess serves both the status
+/// ([`crate::pr::PrInfo`]) and the details. Split out like this (rather than
+/// parsed from stdout twice) so the two halves can't be read from different
+/// JSON.
+///
+/// `pub(crate)` because it's plumbing between `pr.rs` and here, not a shape
+/// any caller outside this crate builds. The raw wire shapes below are shared
+/// with `pr.rs`: its `GhPrView` deserializes the same fields, so `gh`'s JSON is
+/// defined once, here.
+pub(crate) struct GhPrDetailsWithComments {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub author: GhAuthor,
+    pub review_decision: String,
+    pub comments: Vec<GhComment>,
+    pub reviews: Vec<GhReview>,
 }
 
-/// Maps `gh pr view --json
-/// number,title,body,author,reviewDecision,comments,reviews`'s stdout.
+/// Maps the metadata fields of `gh pr view --json
+/// number,title,body,author,reviewDecision,comments,reviews` onto
+/// [`PrDetails`].
 ///
 /// Issue comments and review bodies are folded into one chronological list,
 /// mirroring github.com's timeline: a review such as "nice, much better"
@@ -189,8 +213,7 @@ struct GhPrView {
 /// `gh`'s `comments` field only carries issue comments. Reviews with an empty
 /// body are skipped — they'd render as blank "No content." cards, and the
 /// summary card's Approvals column already reports the review decision.
-pub fn pr_details_from_json(json: &str) -> Result<PrDetails> {
-    let raw: GhPrView = serde_json::from_str(json)?;
+pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
     let mut reviews: Vec<PrReview> = raw
         .reviews
         .iter()
@@ -231,7 +254,7 @@ pub fn pr_details_from_json(json: &str) -> Result<PrDetails> {
     // Likewise oldest-first, so the frontend can fold each reviewer down to
     // their latest review by taking the last entry.
     reviews.sort_by(|a, b| a.submitted_at.cmp(&b.submitted_at));
-    Ok(PrDetails {
+    PrDetails {
         number: raw.number,
         title: raw.title,
         body: raw.body,
@@ -239,7 +262,7 @@ pub fn pr_details_from_json(json: &str) -> Result<PrDetails> {
         review_decision: raw.review_decision,
         comments,
         reviews,
-    })
+    }
 }
 
 /// Parses the run ID out of a `gh pr checks` check's `link`, e.g.
@@ -289,7 +312,7 @@ pub fn merge_pr_result_from_output(success: bool, stderr: &str) -> MergePrResult
 /// with no PR at all. Callers treat this as empty data instead of an error,
 /// so a freshly-pushed PR doesn't flash a "couldn't refresh" banner while
 /// GitHub catches up.
-fn is_no_pr_yet(stderr: &str) -> bool {
+pub(crate) fn is_no_pr_yet(stderr: &str) -> bool {
     stderr.contains("no pull requests found")
         || stderr.contains("no checks reported")
         || stderr.contains("no commit found on the pull request")
@@ -298,7 +321,7 @@ fn is_no_pr_yet(stderr: &str) -> bool {
 /// The open PR's check runs for the current branch in `dir` —
 /// `gh pr checks --json name,workflow,bucket,link`. Returns an empty `Vec`
 /// if there's no PR yet or it has no checks configured, rather than erroring
-/// (mirrors `pr_status`'s "no PR yet" -> `Ok(None)` convention in `pr.rs`).
+/// (mirrors `pr::read_pr`'s "no PR yet" -> `Ok(None)` convention).
 pub fn pr_checks(dir: &Path) -> Result<Vec<CheckRun>> {
     let output = Command::new("gh")
         .args(["pr", "checks", "--json", "name,workflow,bucket,link"])
@@ -315,36 +338,6 @@ pub fn pr_checks(dir: &Path) -> Result<Vec<CheckRun>> {
         });
     }
     checks_from_json(&String::from_utf8(output.stdout)?)
-}
-
-/// The open PR's number, title, body, author, review decision, and timeline
-/// comments (issue comments plus review bodies) — `gh pr view --json
-/// number,title,body,author,reviewDecision,comments,reviews`. `Ok(None)` means "no
-/// PR yet" (mirrors `pr_status`'s convention), so the frontend can
-/// distinguish it from a real `gh` failure.
-pub fn pr_details(dir: &Path) -> Result<Option<PrDetails>> {
-    let output = Command::new("gh")
-        .args([
-            "pr",
-            "view",
-            "--json",
-            "number,title,body,author,reviewDecision,comments,reviews",
-        ])
-        .current_dir(dir)
-        .output()?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if is_no_pr_yet(&stderr) {
-            return Ok(None);
-        }
-        return Err(Error::Gh {
-            command: "gh pr view".to_string(),
-            stderr: stderr.trim().to_string(),
-        });
-    }
-    Ok(Some(pr_details_from_json(&String::from_utf8(
-        output.stdout,
-    )?)?))
 }
 
 /// How many trailing lines of a failed check's log to keep — enough context
@@ -489,7 +482,9 @@ mod tests {
 
     #[test]
     fn pr_details_from_json_maps_title_body_and_comments() {
-        let json = r###"{"number":42,"title":"Add feature","body":"## Summary\n- did a thing","author":{"login":"octocat"},"reviewDecision":"REVIEW_REQUIRED","comments":[{"author":{"login":"github-actions"},"body":"CI note","createdAt":"2026-07-15T00:00:00Z","url":"https://x/c1"}]}"###;
+        // The status fields are what the single `gh pr view` answers alongside the
+        // details — this is `pr_read`'s one payload, split by `pr::GhPrView`.
+        let json = r###"{"number":42,"url":"https://x/pull/42","state":"OPEN","isDraft":false,"title":"Add feature","body":"## Summary\n- did a thing","author":{"login":"octocat"},"reviewDecision":"REVIEW_REQUIRED","comments":[{"author":{"login":"github-actions"},"body":"CI note","createdAt":"2026-07-15T00:00:00Z","url":"https://x/c1"}]}"###;
         let details = pr_details_from_json(json).unwrap();
         assert_eq!(details.number, 42);
         assert_eq!(details.title, "Add feature");
@@ -512,6 +507,9 @@ mod tests {
         // comments yet" for a PR whose only comment was an approving review.
         let json = r#"{
             "number":7,
+            "url":"https://x/pull/7",
+            "state":"OPEN",
+            "isDraft":false,
             "title":"t",
             "body":"b",
             "author":{"login":"octocat"},
@@ -549,7 +547,7 @@ mod tests {
 
     #[test]
     fn pr_details_from_json_handles_no_comments() {
-        let json = r#"{"number":3,"title":"t","body":"b","author":{"login":"a"},"comments":[]}"#;
+        let json = r#"{"number":3,"url":"https://x/pull/3","state":"OPEN","isDraft":false,"title":"t","body":"b","author":{"login":"a"},"comments":[]}"#;
         let details = pr_details_from_json(json).unwrap();
         assert!(details.comments.is_empty());
         assert!(details.reviews.is_empty());

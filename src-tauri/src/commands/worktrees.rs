@@ -251,13 +251,13 @@ pub async fn rebase_worktree(
 /// See `merge_worktree`'s doc comment — same reasoning: `gh pr view` is a
 /// real network call to the GitHub API and must not block the main thread.
 #[tauri::command]
-pub async fn pr_status(
+pub async fn pr_read(
     project: String,
     feature: String,
-) -> Result<Option<corral_core::pr::PrInfo>, String> {
+) -> Result<Option<corral_core::pr::PrRead>, String> {
     let joined = tauri::async_runtime::spawn_blocking(move || {
         let path = corral_core::config::worktree_path(&project, &feature)?;
-        corral_core::pr::pr_status(&path)
+        corral_core::pr::read_pr(&path)
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -274,21 +274,6 @@ pub async fn pr_checks(
     let joined = tauri::async_runtime::spawn_blocking(move || {
         let path = corral_core::config::worktree_path(&project, &feature)?;
         corral_core::checks::pr_checks(&path)
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    joined.str_err()
-}
-
-/// See `merge_worktree`'s doc comment — `gh pr view` is a real network call.
-#[tauri::command]
-pub async fn pr_details(
-    project: String,
-    feature: String,
-) -> Result<Option<corral_core::checks::PrDetails>, String> {
-    let joined = tauri::async_runtime::spawn_blocking(move || {
-        let path = corral_core::config::worktree_path(&project, &feature)?;
-        corral_core::checks::pr_details(&path)
     })
     .await
     .map_err(|e| e.to_string())?;

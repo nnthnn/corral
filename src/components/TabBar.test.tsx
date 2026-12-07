@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
+import { statusOnlyRead } from "../lib/pr";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { TabBar } from "./TabBar";
@@ -159,7 +160,7 @@ describe("TabBar PR tab", () => {
       worktrees: [wt],
       selectedId: "corral/hulling",
       prByWtId: new Map([
-        ["corral/hulling", { info: openPrInfo, details: null }],
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
       ]),
     });
     render(<TabBar />);
@@ -179,7 +180,7 @@ describe("TabBar PR tab", () => {
     useStore.setState({
       worktrees: [{ ...wt, pr_state: openPrInfo }],
       selectedId: "corral/hulling",
-      prByWtId: new Map([["corral/hulling", { info: null, details: null }]]),
+      prByWtId: new Map([["corral/hulling", { read: null }]]),
     });
     render(<TabBar />);
     expect(screen.queryByText(/^PR #/)).not.toBeInTheDocument();
@@ -190,7 +191,7 @@ describe("TabBar PR tab", () => {
       worktrees: [wt],
       selectedId: "corral/hulling",
       prByWtId: new Map([
-        ["corral/hulling", { info: openPrInfo, details: null }],
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
       ]),
     });
     render(<TabBar />);
@@ -203,7 +204,7 @@ describe("TabBar PR tab", () => {
       worktrees: [wt],
       selectedId: "corral/hulling",
       prByWtId: new Map([
-        ["corral/hulling", { info: openPrInfo, details: null }],
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
       ]),
       checksByWtId: new Map([
         [
@@ -229,7 +230,7 @@ describe("TabBar PR tab", () => {
       worktrees: [wt],
       selectedId: "corral/hulling",
       prByWtId: new Map([
-        ["corral/hulling", { info: openPrInfo, details: null }],
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
       ]),
       checksByWtId: new Map([
         [

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as checks from "../lib/checks";
 import type { PrSyncResult } from "../lib/pr";
 import * as pr from "../lib/pr";
+import { statusOnlyRead } from "../lib/pr";
 import { invoke } from "../lib/tauri";
 import { useStore } from "../store";
 import type { CheckRun, PrDetails, PrInfo, Worktree } from "../types";
@@ -55,8 +56,11 @@ function syncStores(info: PrInfo | null, fetchedDetails?: PrDetails | null) {
     useStore.setState((s) => {
       const prByWtId = new Map(s.prByWtId);
       prByWtId.set(`${worktree.project}/${worktree.feature}`, {
-        info,
-        details: info ? (fetchedDetails ?? null) : null,
+        read: info
+          ? fetchedDetails
+            ? { info, details: fetchedDetails }
+            : statusOnlyRead(info)
+          : null,
       });
       return { prByWtId };
     });
@@ -142,7 +146,7 @@ beforeEach(() => {
     .mockImplementation((worktree) => {
       const info = useStore
         .getState()
-        .prByWtId.get(`${worktree.project}/${worktree.feature}`)?.info;
+        .prByWtId.get(`${worktree.project}/${worktree.feature}`)?.read?.info;
       return Promise.resolve({ info, details: true, stored: true });
     });
   vi.mocked(checks.addCheckToChat).mockReset();
@@ -194,7 +198,7 @@ describe("PrPane", () => {
   it("renders the PR title and body once loaded", () => {
     useStore.setState({
       prByWtId: new Map([
-        ["corral/hulling", { info: PR_INFO, details: details }],
+        ["corral/hulling", { read: { info: PR_INFO, details: details } }],
       ]),
     });
     render(<PrPane wt={wt} />);
@@ -232,13 +236,19 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: {
-              number: 7,
-              url: "https://x/pr/7",
-              state: "open",
-              is_draft: false,
+            read: {
+              info: {
+                number: 7,
+
+                url: "https://x/pr/7",
+
+                state: "open",
+
+                is_draft: false,
+              },
+
+              details: details,
             },
-            details: details,
           },
         ],
       ]),
@@ -254,13 +264,19 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: {
-              number: 7,
-              url: "https://x/pr/7",
-              state: "open",
-              is_draft: false,
+            read: {
+              info: {
+                number: 7,
+
+                url: "https://x/pr/7",
+
+                state: "open",
+
+                is_draft: false,
+              },
+
+              details: details,
             },
-            details: details,
           },
         ],
       ]),
@@ -292,7 +308,7 @@ describe("PrPane", () => {
   it("renders comment rows below the description", () => {
     useStore.setState({
       prByWtId: new Map([
-        ["corral/hulling", { info: PR_INFO, details: details }],
+        ["corral/hulling", { read: { info: PR_INFO, details: details } }],
       ]),
     });
     render(<PrPane wt={wt} />);
@@ -320,7 +336,7 @@ describe("PrPane", () => {
     };
     useStore.setState({
       prByWtId: new Map([
-        ["corral/hulling", { info: PR_INFO, details: reviewDetails }],
+        ["corral/hulling", { read: { info: PR_INFO, details: reviewDetails } }],
       ]),
     });
     render(<PrPane wt={wt} />);
@@ -337,28 +353,42 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: PR_INFO,
-            details: {
-              ...details,
-              reviews: [
-                {
-                  author: "alice",
-                  state: "CHANGES_REQUESTED",
-                  submitted_at: "2026-07-15T01:00:00Z",
-                },
-                {
-                  author: "bob",
-                  state: "APPROVED",
-                  submitted_at: "2026-07-15T02:00:00Z",
-                },
-                {
-                  // A later approval supersedes alice's earlier change request —
-                  // one row per reviewer, like GitHub.
-                  author: "alice",
-                  state: "APPROVED",
-                  submitted_at: "2026-07-15T03:00:00Z",
-                },
-              ],
+            read: {
+              info: PR_INFO,
+
+              details: {
+                ...details,
+
+                reviews: [
+                  {
+                    author: "alice",
+
+                    state: "CHANGES_REQUESTED",
+
+                    submitted_at: "2026-07-15T01:00:00Z",
+                  },
+
+                  {
+                    author: "bob",
+
+                    state: "APPROVED",
+
+                    submitted_at: "2026-07-15T02:00:00Z",
+                  },
+
+                  {
+                    // A later approval supersedes alice's earlier change request —
+
+                    // one row per reviewer, like GitHub.
+
+                    author: "alice",
+
+                    state: "APPROVED",
+
+                    submitted_at: "2026-07-15T03:00:00Z",
+                  },
+                ],
+              },
             },
           },
         ],
@@ -381,7 +411,7 @@ describe("PrPane", () => {
       prByWtId: new Map([
         [
           "corral/hulling",
-          { info: PR_INFO, details: { ...details, reviews: [] } },
+          { read: { info: PR_INFO, details: { ...details, reviews: [] } } },
         ],
       ]),
     });
@@ -396,17 +426,24 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: PR_INFO,
-            details: {
-              ...details,
-              review_decision: "",
-              reviews: [
-                {
-                  author: "alice",
-                  state: "APPROVED",
-                  submitted_at: "2026-07-15T01:00:00Z",
-                },
-              ],
+            read: {
+              info: PR_INFO,
+
+              details: {
+                ...details,
+
+                review_decision: "",
+
+                reviews: [
+                  {
+                    author: "alice",
+
+                    state: "APPROVED",
+
+                    submitted_at: "2026-07-15T01:00:00Z",
+                  },
+                ],
+              },
             },
           },
         ],
@@ -425,24 +462,36 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: PR_INFO,
-            details: {
-              ...details,
-              review_decision: "",
-              reviews: [
-                {
-                  author: "alice",
-                  state: "CHANGES_REQUESTED",
-                  submitted_at: "2026-07-15T01:00:00Z",
-                },
-                // GitHub can report the same account with a different casing
-                // across submissions; this must replace the row, not add one.
-                {
-                  author: "Alice",
-                  state: "APPROVED",
-                  submitted_at: "2026-07-15T02:00:00Z",
-                },
-              ],
+            read: {
+              info: PR_INFO,
+
+              details: {
+                ...details,
+
+                review_decision: "",
+
+                reviews: [
+                  {
+                    author: "alice",
+
+                    state: "CHANGES_REQUESTED",
+
+                    submitted_at: "2026-07-15T01:00:00Z",
+                  },
+
+                  // GitHub can report the same account with a different casing
+
+                  // across submissions; this must replace the row, not add one.
+
+                  {
+                    author: "Alice",
+
+                    state: "APPROVED",
+
+                    submitted_at: "2026-07-15T02:00:00Z",
+                  },
+                ],
+              },
             },
           },
         ],
@@ -458,7 +507,7 @@ describe("PrPane", () => {
   it("calls addCommentsToChat for a single comment's Add to chat", () => {
     useStore.setState({
       prByWtId: new Map([
-        ["corral/hulling", { info: PR_INFO, details: details }],
+        ["corral/hulling", { read: { info: PR_INFO, details: details } }],
       ]),
     });
     render(<PrPane wt={wt} />);
@@ -471,7 +520,7 @@ describe("PrPane", () => {
   it("renders the PR body as an unheaded description card", () => {
     useStore.setState({
       prByWtId: new Map([
-        ["corral/hulling", { info: PR_INFO, details: details }],
+        ["corral/hulling", { read: { info: PR_INFO, details: details } }],
       ]),
     });
     render(<PrPane wt={wt} />);
@@ -489,7 +538,7 @@ describe("PrPane", () => {
   it("shows Approval required in the summary card when review is required and checks pass", () => {
     useStore.setState({
       prByWtId: new Map([
-        ["corral/hulling", { info: PR_INFO, details: details }],
+        ["corral/hulling", { read: { info: PR_INFO, details: details } }],
       ]),
       checksByWtId: new Map([["corral/hulling", [passCheck]]]),
     });
@@ -504,8 +553,11 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: PR_INFO,
-            details: { ...details, review_decision: "", reviews: [] },
+            read: {
+              info: PR_INFO,
+
+              details: { ...details, review_decision: "", reviews: [] },
+            },
           },
         ],
       ]),
@@ -525,8 +577,11 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: PR_INFO,
-            details: { ...details, review_decision: "", reviews: [] },
+            read: {
+              info: PR_INFO,
+
+              details: { ...details, review_decision: "", reviews: [] },
+            },
           },
         ],
       ]),
@@ -546,8 +601,11 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: PR_INFO,
-            details: { ...details, review_decision: "", reviews: [] },
+            read: {
+              info: PR_INFO,
+
+              details: { ...details, review_decision: "", reviews: [] },
+            },
           },
         ],
       ]),
@@ -575,7 +633,7 @@ describe("PrPane", () => {
     };
     useStore.setState({
       prByWtId: new Map([
-        ["corral/hulling", { info: PR_INFO, details: twoComments }],
+        ["corral/hulling", { read: { info: PR_INFO, details: twoComments } }],
       ]),
     });
     render(<PrPane wt={wt} />);
@@ -589,13 +647,19 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: {
-              number: 1,
-              url: "https://x/pr/1",
-              state: "open",
-              is_draft: true,
+            read: {
+              info: {
+                number: 1,
+
+                url: "https://x/pr/1",
+
+                state: "open",
+
+                is_draft: true,
+              },
+
+              details: details,
             },
-            details: details,
           },
         ],
       ]),
@@ -610,13 +674,19 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: {
-              number: 42,
-              url: "https://x/pr/42",
-              state: "open",
-              is_draft: false,
+            read: {
+              info: {
+                number: 42,
+
+                url: "https://x/pr/42",
+
+                state: "open",
+
+                is_draft: false,
+              },
+
+              details: details,
             },
-            details: details,
           },
         ],
       ]),
@@ -650,13 +720,19 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: {
-              number: 1,
-              url: "https://x/pr/1",
-              state: "open",
-              is_draft: false,
+            read: {
+              info: {
+                number: 1,
+
+                url: "https://x/pr/1",
+
+                state: "open",
+
+                is_draft: false,
+              },
+
+              details: { ...details, review_decision: "", reviews: [] },
             },
-            details: { ...details, review_decision: "", reviews: [] },
           },
         ],
       ]),
@@ -668,16 +744,21 @@ describe("PrPane", () => {
   });
 
   it("re-offers to fetch details that belong to a previously open PR", () => {
-    // The branch closed PR #7 and opened #9. The record still carries #7's
-    // retained details (see `PrEntry`); the pane must not render them beside
-    // #9's status, and opening the tab must re-fetch rather than trust them.
+    // The branch closed PR #7 and opened #9. A record can't pair #7's details
+    // with #9's status any more — one `gh pr view` produces both halves — so
+    // this fixture is only reachable by building it by hand. `resolvePr`
+    // still refuses to render it, which is what keeps a hand-built record (or
+    // a future second read) from showing one PR's title beside another's.
     useStore.setState({
       prByWtId: new Map([
         [
           "corral/hulling",
           {
-            info: PR_INFO,
-            details: { ...details, number: 6, title: "old title for PR 6" },
+            read: {
+              info: PR_INFO,
+
+              details: { ...details, number: 6, title: "old title for PR 6" },
+            },
           },
         ],
       ]),
@@ -725,8 +806,11 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: PR_INFO,
-            details: { ...details, review_decision: "", reviews: [] },
+            read: {
+              info: PR_INFO,
+
+              details: { ...details, review_decision: "", reviews: [] },
+            },
           },
         ],
       ]),
@@ -828,13 +912,19 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: {
-              number: 1,
-              url: "https://x/pr/1",
-              state: "open",
-              is_draft: true,
+            read: {
+              info: {
+                number: 1,
+
+                url: "https://x/pr/1",
+
+                state: "open",
+
+                is_draft: true,
+              },
+
+              details: details,
             },
-            details: details,
           },
         ],
       ]),
@@ -850,13 +940,19 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: {
-              number: 1,
-              url: "https://x/pr/1",
-              state: "open",
-              is_draft: false,
+            read: {
+              info: {
+                number: 1,
+
+                url: "https://x/pr/1",
+
+                state: "open",
+
+                is_draft: false,
+              },
+
+              details: details,
             },
-            details: details,
           },
         ],
       ]),
@@ -871,13 +967,19 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: {
-              number: 1,
-              url: "https://x/pr/1",
-              state: "merged",
-              is_draft: false,
+            read: {
+              info: {
+                number: 1,
+
+                url: "https://x/pr/1",
+
+                state: "merged",
+
+                is_draft: false,
+              },
+
+              details: details,
             },
-            details: details,
           },
         ],
       ]),
@@ -941,7 +1043,9 @@ describe("PrPane", () => {
     // current state is the newest refresh's, so the old failure must not
     // re-raise the banner over it.
     useStore.setState({
-      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details: null }]]),
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
+      ]),
     });
     let settleSlow!: (r: PrSyncResult) => void;
     let settleNew!: (r: PrSyncResult) => void;
@@ -986,7 +1090,7 @@ describe("PrPane", () => {
     // status), so a failed re-check here is not worth an error tone — the
     // worktree's own next selection/session event re-reads it.
     useStore.setState({
-      prByWtId: new Map([["corral/hulling", { info: null, details: null }]]),
+      prByWtId: new Map([["corral/hulling", { read: null }]]),
     });
     vi.mocked(pr.syncPr).mockResolvedValueOnce({
       info: undefined,
@@ -1004,13 +1108,15 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: {
+            read: statusOnlyRead({
               number: 1,
+
               url: "https://x/pr/1",
+
               state: "open",
+
               is_draft: false,
-            },
-            details: null,
+            }),
           },
         ],
       ]),
@@ -1029,7 +1135,9 @@ describe("PrPane", () => {
     // usable details — the one state that would otherwise read as "still
     // loading" forever.
     useStore.setState({
-      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details: null }]]),
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
+      ]),
     });
     vi.mocked(pr.syncPr).mockResolvedValueOnce({
       info: PR_INFO,
@@ -1049,13 +1157,15 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: {
+            read: statusOnlyRead({
               number: 1,
+
               url: "https://x/pr/1",
+
               state: "open",
+
               is_draft: false,
-            },
-            details: null,
+            }),
           },
         ],
       ]),
@@ -1091,7 +1201,9 @@ describe("PrPane", () => {
     // number/status it knows and captions the body instead of saying
     // "Loading…" forever.
     useStore.setState({
-      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details: null }]]),
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
+      ]),
     });
     vi.mocked(pr.syncPr).mockResolvedValueOnce({
       info: PR_INFO,
@@ -1127,7 +1239,9 @@ describe("PrPane", () => {
     // nothing is known about *this* activation — so the previous failure must
     // not still be on screen claiming to describe it.
     useStore.setState({
-      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details: null }]]),
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
+      ]),
     });
     vi.mocked(pr.syncPr).mockResolvedValueOnce({
       info: PR_INFO,
@@ -1164,8 +1278,11 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: PR_INFO,
-            details: { ...details, review_decision: "", reviews: [] },
+            read: {
+              info: PR_INFO,
+
+              details: { ...details, review_decision: "", reviews: [] },
+            },
           },
         ],
       ]),
@@ -1201,8 +1318,11 @@ describe("PrPane", () => {
         [
           "corral/hulling",
           {
-            info: PR_INFO,
-            details: { ...details, review_decision: "", reviews: [] },
+            read: {
+              info: PR_INFO,
+
+              details: { ...details, review_decision: "", reviews: [] },
+            },
           },
         ],
       ]),
@@ -1257,7 +1377,7 @@ describe("PrPane loading vs failed vs none", () => {
     // isn't offered in that state (`worktreeTabIds`), but one can be open
     // because the PR just disappeared.
     useStore.setState({
-      prByWtId: new Map([["corral/hulling", { info: null, details: null }]]),
+      prByWtId: new Map([["corral/hulling", { read: null }]]),
     });
     vi.mocked(pr.syncPr).mockResolvedValue({
       info: null,
@@ -1291,13 +1411,19 @@ describe("PrPane loading vs failed vs none", () => {
         [
           "corral/hulling",
           {
-            info: {
-              number: 1,
-              url: "https://x/pr/1",
-              state: "open",
-              is_draft: false,
+            read: {
+              info: {
+                number: 1,
+
+                url: "https://x/pr/1",
+
+                state: "open",
+
+                is_draft: false,
+              },
+
+              details,
             },
-            details,
           },
         ],
       ]),
@@ -1322,7 +1448,9 @@ describe("PrPane loading vs failed vs none", () => {
     // (so it can't pop in later), but the expanded list must wait, not claim
     // the repo has no CI.
     useStore.setState({
-      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details }]]),
+      prByWtId: new Map([
+        ["corral/hulling", { read: { info: PR_INFO, details } }],
+      ]),
     });
     vi.mocked(pr.syncPr).mockReturnValue(new Promise<PrSyncResult>(() => {}));
     render(<PrPane wt={wt} />);
@@ -1335,7 +1463,9 @@ describe("PrPane loading vs failed vs none", () => {
 
   it("says No checks reported yet only once the fetch has settled empty", () => {
     useStore.setState({
-      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details }]]),
+      prByWtId: new Map([
+        ["corral/hulling", { read: { info: PR_INFO, details } }],
+      ]),
       checksByWtId: new Map([["corral/hulling", []]]),
       fetchedChecksIds: new Set(["corral/hulling"]),
     });
@@ -1353,8 +1483,11 @@ describe("PrPane loading vs failed vs none", () => {
         [
           "corral/hulling",
           {
-            info: PR_INFO,
-            details: { ...details, review_decision: "", reviews: [] },
+            read: {
+              info: PR_INFO,
+
+              details: { ...details, review_decision: "", reviews: [] },
+            },
           },
         ],
       ]),
@@ -1377,9 +1510,13 @@ describe("PrPane loading vs failed vs none", () => {
         [
           "corral/hulling",
           {
-            info: PR_INFO,
-            details,
-            pendingFor: "7:open:draft",
+            read: {
+              info: PR_INFO,
+
+              details,
+
+              pendingFor: "7:open:draft",
+            },
           },
         ],
       ]),
@@ -1394,7 +1531,9 @@ describe("PrPane loading vs failed vs none", () => {
     // A status that arrives with no details: the record knows the PR exists
     // (`info` set, `details: null`) and the refresh is still in flight.
     useStore.setState({
-      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details: null }]]),
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
+      ]),
     });
     let settle!: (r: PrSyncResult) => void;
     vi.mocked(pr.syncPr).mockReturnValue(
@@ -1422,7 +1561,9 @@ describe("PrPane loading vs failed vs none", () => {
     // and sat on "Loading…" indefinitely.
     const mergedInfo = { ...PR_INFO, state: "merged" as const };
     useStore.setState({
-      prByWtId: new Map([["corral/hulling", { info: mergedInfo, details }]]),
+      prByWtId: new Map([
+        ["corral/hulling", { read: { info: mergedInfo, details } }],
+      ]),
     });
     vi.mocked(pr.syncPr).mockResolvedValue({
       info: mergedInfo,
@@ -1447,7 +1588,9 @@ describe("PrPane loading vs failed vs none", () => {
     // absent. That is not a refresh failure.
     const mergedInfo = { ...PR_INFO, state: "merged" as const };
     useStore.setState({
-      prByWtId: new Map([["corral/hulling", { info: mergedInfo, details }]]),
+      prByWtId: new Map([
+        ["corral/hulling", { read: { info: mergedInfo, details } }],
+      ]),
     });
     vi.mocked(pr.syncPr).mockResolvedValue({
       info: mergedInfo,
@@ -1463,7 +1606,9 @@ describe("PrPane loading vs failed vs none", () => {
     // A push since the details were read doesn't make them wrong about
     // *which* PR this is, so they render beside the current status.
     useStore.setState({
-      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details }]]),
+      prByWtId: new Map([
+        ["corral/hulling", { read: { info: PR_INFO, details } }],
+      ]),
     });
     render(<PrPane wt={wt} />);
     expect(screen.getByText("Add feature")).toBeInTheDocument();
@@ -1473,18 +1618,14 @@ describe("PrPane loading vs failed vs none", () => {
 
 describe("prDetailsState", () => {
   const known = { known: true, details: null };
-  /** A settled refresh whose `pr_status` and `pr_details` both answered. */
-  const settled = {
-    statusFailed: false,
-    detailsFailed: false,
-    answeredNull: false,
-  };
+  /** A settled refresh whose `pr_read` answered. */
+  const settled = { statusFailed: false, noDetails: false };
 
   it("reads a present details record as ready, however the refresh went", () => {
     expect(
       prDetailsState(
         { ...known, info: PR_INFO, details },
-        { ...settled, statusFailed: true, detailsFailed: true },
+        { statusFailed: true, noDetails: true },
       ),
     ).toBe("ready");
   });
@@ -1493,41 +1634,19 @@ describe("prDetailsState", () => {
     expect(prDetailsState({ ...known, info: PR_INFO }, null)).toBe("missing");
   });
 
-  it("reads a failed status or details fetch as failed", () => {
+  it("reads a failed status or a details-less answer as failed", () => {
     expect(
       prDetailsState(
         { ...known, info: PR_INFO },
-        {
-          ...settled,
-          statusFailed: true,
-        },
+        { ...settled, statusFailed: true },
       ),
     ).toBe("failed");
     expect(
       prDetailsState(
         { ...known, info: PR_INFO },
-        {
-          ...settled,
-          detailsFailed: true,
-        },
+        { ...settled, noDetails: true },
       ),
     ).toBe("failed");
-  });
-
-  it("reads a settled refresh that answered no details as none, not failed", () => {
-    // `syncPr` reports `pr_details`'s `null` as a success, so a refresh that
-    // answered "nothing" for a PR `pr_status` names has no answer left to
-    // wait for — it's the same nothing-owed state as a confirmed "no PR", and
-    // must not spin on "Loading…" or claim a failure to retry.
-    expect(
-      prDetailsState(
-        { ...known, info: PR_INFO },
-        {
-          ...settled,
-          answeredNull: true,
-        },
-      ),
-    ).toBe("none");
   });
 
   it("reads a merged or closed PR as none: its details are withheld by design", () => {

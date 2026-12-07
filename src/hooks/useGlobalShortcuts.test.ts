@@ -1,5 +1,6 @@
 import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { statusOnlyRead } from "../lib/pr";
 import { DEFAULT_SETTINGS, useStore } from "../store";
 import type { Worktree } from "../types";
 import { useGlobalShortcuts } from "./useGlobalShortcuts";
@@ -236,8 +237,12 @@ describe("useGlobalShortcuts", () => {
           [
             "corral/hulling",
             {
-              info: { number: 7, url: "u", state: "open", is_draft: false },
-              details: null,
+              read: statusOnlyRead({
+                number: 7,
+                url: "u",
+                state: "open",
+                is_draft: false,
+              }),
             },
           ],
         ]),
