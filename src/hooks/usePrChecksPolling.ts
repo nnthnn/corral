@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
-import { checksArePending, fetchPrChecks, fetchPrDetails } from "../lib/checks";
-import { prDetailsMissing } from "../lib/pr";
+import { checksArePending, fetchPrChecks } from "../lib/checks";
+import { prDetailsMissing, syncPr } from "../lib/pr";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { wtId } from "../utils";
@@ -67,18 +67,39 @@ export function usePrChecksPolling(wt: Worktree | null, prOpen: boolean) {
     // result resolves `true`, so it keeps retrying at the normal cadence — it
     // may fix itself as soon as the live status catches up.
     let detailsBackoff = 0;
+    // Whether this hook already has a `syncPr` outstanding. See
+    // `refreshDetailsIfMissing`.
+    let detailsInFlight = false;
     // `prDetailsMissing`, not `.details` on the raw record: a retained record
     // for a PR the branch has since replaced is truthy but unusable, and
     // gating on it would stop this retry forever (see `prDetailsMissing`).
-    // The mount fetch still ignores the backoff (it starts at zero).
+    //
+    // No retry is issued while one is already in flight. `syncPr` would join
+    // an identical call rather than duplicate it, but firing one per tick
+    // against a slow `gh` would still pile up calls the store never sees, and
+    // the answers would race each other. The next tick re-checks the store,
+    // so nothing is lost by waiting.
     const refreshDetailsIfMissing = () => {
       if (detailsBackoff > 0) {
         detailsBackoff--;
         return;
       }
+      if (detailsInFlight) return;
       if (!prDetailsMissing(wt, useStore.getState().prByWtId)) return;
-      fetchPrDetails(wt).then((ok) => {
-        detailsBackoff = ok ? 0 : FAILED_DETAILS_BACKOFF_TICKS;
+      detailsInFlight = true;
+      syncPr(wt).then(({ details }) => {
+        detailsInFlight = false;
+        if (details) {
+          detailsBackoff = 0;
+          return;
+        }
+        // A dropped write (`stored: false`) is not a failed fetch: a newer
+        // sync owns this worktree and its answer — with details, if it got
+        // them — is already in the store. Parking on that would delay the
+        // retry for a PR someone else just fetched.
+        if (!useStore.getState().prByWtId.has(id)) {
+          detailsBackoff = FAILED_DETAILS_BACKOFF_TICKS;
+        }
       });
     };
     fetchPrChecks(wt);

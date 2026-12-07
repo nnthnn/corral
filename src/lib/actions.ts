@@ -3,6 +3,7 @@ import type { Worktree } from "../types";
 import { adjacentWorktreeId, wtId } from "../utils";
 import { loadChanges } from "./changes";
 import { loadAll } from "./data";
+import { forgetPrState, movePrState } from "./pr";
 import { invoke } from "./tauri";
 import { showError, showSuccess } from "./toasts";
 import { fetchPrStatus } from "./worktrees";
@@ -153,6 +154,10 @@ function withoutMemberPrefix(set: Set<string>, prefix: string): Set<string> {
 function finishRowExit(id: string): void {
   const s = useStore.getState();
   s.sessionMgr?.closeTerminal(id);
+  // Forget the PR record through its owner (generation included), so a fetch
+  // still in flight for this id is stale rather than authoritative — see
+  // `syncPr`'s guard.
+  forgetPrState(id);
   // Every map/set below is keyed by `<project>/<feature>`, an id a future
   // worktree can legitimately reuse. Anything left behind then belongs to the
   // *old* worktree — most visibly a PR tab (tab membership is derived from
@@ -160,13 +165,12 @@ function finishRowExit(id: string): void {
   // set rather than the handful this used to delete. `removingIds` is
   // deliberately kept: the sidebar row's exit animation still depends on it.
   //
-  // `prByWtId` holds the whole PR record (status *and* details), so this one
-  // removal clears both — no second map to forget. It is only the *live*
-  // per-worktree cache, though: `resolvePr` also falls back to `wt.pr_state`,
-  // so this sweep alone isn't what clears a reused id's stale PR: that comes
-  // from `pr_poll`'s removal eviction plus `list_worktrees` rebuilding
-  // `pr_state` from the (now empty) cache. Keep this entry anyway — it's the
-  // live half of the same invariant.
+  // `prByWtId` is swept by `forgetPrState` above (record *and* generation),
+  // so it is deliberately absent here. It is only the *live* per-worktree
+  // cache anyway: `resolvePr` also falls back to `wt.pr_state`, so neither
+  // sweep is what clears a reused id's stale PR — that comes from `pr_poll`'s
+  // removal eviction plus `list_worktrees` rebuilding `pr_state` from the
+  // (now empty) cache.
   useStore.setState({
     sessions: withoutKey(s.sessions, id),
     unreadOutput: withoutMember(s.unreadOutput, id),
@@ -179,7 +183,6 @@ function finishRowExit(id: string): void {
     mergingPrIds: withoutMember(s.mergingPrIds, id),
     markingPrReadyIds: withoutMember(s.markingPrReadyIds, id),
     preparingPr: withoutKey(s.preparingPr, id),
-    prByWtId: withoutKey(s.prByWtId, id),
     checksByWtId: withoutKey(s.checksByWtId, id),
     fetchedChecksIds: withoutMember(s.fetchedChecksIds, id),
     provisioning: withoutKey(s.provisioning, id),
@@ -198,5 +201,14 @@ function finishRowExit(id: string): void {
     if (next) selectWorktree(next);
     else clearSelection();
     useStore.setState({ reselectFlash: true });
+  }
+}
+
+/** Carries `from`'s PR record across to `to` after a rename (see
+ * `movePrState`), then re-selects so the pane picks up the new id. */
+export function moveWorktreeState(from: string, to: string): void {
+  movePrState(from, to);
+  if (useStore.getState().selectedId === from) {
+    useStore.setState({ selectedId: to });
   }
 }

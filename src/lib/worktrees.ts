@@ -4,7 +4,7 @@ import { orderProjects, wtId } from "../utils";
 import { selectWorktree } from "./actions";
 import { startAgent } from "./agent-actions";
 import { loadAll } from "./data";
-import { resolvePr } from "./pr";
+import { resolvePr, syncPr } from "./pr";
 import { toggleSetting } from "./settings";
 import { invoke } from "./tauri";
 import { showError, showSuccess } from "./toasts";
@@ -353,30 +353,17 @@ export async function askAgentToPreparePullRequest(
 }
 
 /** Fetch and cache PR state for `wt`, keyed by `wtId`.
+ * Status only: a thin wrapper over `syncPr(wt, { details: false })` (lib/pr.ts),
+ * the one PR fetch. Its callers ask "is there a PR, and is it open/draft/
+ * merged" — worktree selection, session events, the post-preparation check —
+ * and none of them need title/body/comments, so they must not pay for a `gh
+ * pr view` (which, for a worktree whose PR tab was never opened, would be
+ * every switch). Anything that renders the record (`PrPane`, the polling
+ * hook) or follows a mutation (merge/ready) calls `syncPr` directly instead.
  * Only meaningful for a worktree with a remote — callers gate on
  * `wt.status?.has_remote` before calling this (see `selectWorktree`). */
 export function fetchPrStatus(
   wt: Worktree,
 ): Promise<PrInfo | null | undefined> {
-  const id = wtId(wt);
-  return invoke("pr_status", { project: wt.project, feature: wt.feature })
-    .then((info: PrInfo | null) => {
-      const prByWtId = new Map(useStore.getState().prByWtId);
-      // Only record a *live* result for a worktree that still exists: a
-      // removal sweeps this record cache (`removeWorktree`'s `finishRowExit`),
-      // and a fetch still in flight for the removed id would otherwise write
-      // its entry straight back — where a worktree later reusing this same
-      // `project/feature` would inherit it.
-      if (useStore.getState().worktrees.some((w) => wtId(w) === id)) {
-        // Status is `pr_status`'s answer; any cached details stay alongside it
-        // and `resolvePr` decides whether they still describe this PR.
-        prByWtId.set(id, { info, details: prByWtId.get(id)?.details ?? null });
-        useStore.setState({ prByWtId });
-      }
-      return info;
-    })
-    .catch((err) => {
-      console.error("fetchPrStatus failed:", err);
-      return undefined;
-    });
+  return syncPr(wt, { details: false }).then((result) => result.info);
 }

@@ -21,10 +21,9 @@ import {
   addCommentsToChat,
   checksArePending,
   fetchPrChecks,
-  fetchPrDetails,
   markPrReady,
 } from "../lib/checks";
-import { resolvePr } from "../lib/pr";
+import { resolvePr, syncPr } from "../lib/pr";
 import { useStore } from "../store";
 import type {
   CheckRun,
@@ -414,14 +413,25 @@ export function PrPane({
   const [refreshError, setRefreshError] = useState(false);
   const commentsRef = useRef<HTMLElement>(null);
 
-  function refresh() {
+  /** The pane's only refresh path — mount/tab-activation and the Refresh
+   * button differ solely by `force`.
+   *
+   * - `force: false` (opening the tab, switching worktrees): cache-aware.
+   *   `syncPr` reuses details that still match the PR, so this costs one
+   *   `pr_status` call and only a `gh pr view` when the cache can't answer —
+   *   the tab-switch path must not re-issue that per visit.
+   * - `force: true` (the Refresh button): an explicit "ask GitHub again", so
+   *   both calls are issued even though the record looks current.
+   *
+   * Both flags reach `syncPr` through here and nowhere else, so the two
+   * paths can't drift apart. A *rejected* fetch leaves whatever was cached in
+   * place, so only a successful status counts against the error banner. */
+  function refresh({ force = false }: { force?: boolean } = {}) {
     setRefreshing(true);
-    Promise.all([fetchPrDetails(wt), fetchPrChecks(wt)])
-      // A *rejected* fetch leaves whatever was cached in place, so only a
-      // successful one records the list as real (possibly empty: a repo with
-      // no CI). `fetchPrChecks` does that itself, so every caller of it
-      // agrees — not just this pane's manual refresh.
-      .then(([detailsOk, checksOk]) => setRefreshError(!detailsOk || !checksOk))
+    Promise.all([syncPr(wt, { force }), fetchPrChecks(wt)])
+      .then(([pr, checksOk]) =>
+        setRefreshError(pr.info === undefined || !checksOk),
+      )
       .finally(() => setRefreshing(false));
   }
 
@@ -710,7 +720,7 @@ export function PrPane({
               variant="ghost"
               square
               title="Refresh"
-              onClick={refresh}
+              onClick={() => refresh({ force: true })}
               disabled={refreshing}
             >
               {refreshing ? (

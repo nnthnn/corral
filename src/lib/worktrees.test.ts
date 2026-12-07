@@ -466,6 +466,50 @@ describe("fetchPrStatus", () => {
     );
   });
 
+  it("never issues a details fetch — status callers must not pay for `gh pr view`", async () => {
+    // Selection and session events call this on every worktree switch; asking
+    // for details here would run a `gh pr view` per switch for every worktree
+    // whose PR tab was never opened, undoing the caching `syncPr` provides.
+    vi.mocked(invoke).mockResolvedValue({
+      number: 7,
+      url: "https://github.com/x/y/pull/7",
+      state: "open",
+      is_draft: false,
+    });
+    // A matching cached record would also satisfy the details check, so clear
+    // it: only the status-only option can keep `pr_details` from firing.
+    useStore.setState({ prByWtId: new Map() });
+    await fetchPrStatus(wt);
+    expect(invoke).not.toHaveBeenCalledWith("pr_details", expect.anything());
+  });
+
+  it("keeps cached details when refreshing only the status", async () => {
+    const cached = {
+      number: 7,
+      title: "Add feature",
+      body: "",
+      author: "octocat",
+      review_decision: "",
+      comments: [],
+      reviews: [],
+    };
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: null, details: cached }]]),
+    });
+    vi.mocked(invoke).mockResolvedValueOnce({
+      number: 7,
+      url: "https://github.com/x/y/pull/7",
+      state: "merged",
+      is_draft: false,
+    });
+    await fetchPrStatus(wt);
+    expect(useStore.getState().prByWtId.get("corral/hulling")).toMatchObject({
+      info: { state: "merged" },
+      details: cached,
+    });
+    expect(invoke).not.toHaveBeenCalledWith("pr_details", expect.anything());
+  });
+
   it("stores null when no PR exists yet", async () => {
     vi.mocked(invoke).mockResolvedValueOnce(null);
     fetchPrStatus(wt);
