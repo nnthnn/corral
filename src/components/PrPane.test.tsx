@@ -1,6 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as checks from "../lib/checks";
+import type { PrSyncResult } from "../lib/pr";
+import * as pr from "../lib/pr";
 import { invoke } from "../lib/tauri";
 import { useStore } from "../store";
 import type { CheckRun, PrDetails, PrInfo, Worktree } from "../types";
@@ -32,11 +34,18 @@ vi.mock("../lib/checks", async () => {
   return {
     ...actual,
     fetchPrChecks: vi.fn(),
-    fetchPrDetails: vi.fn().mockResolvedValue(true),
     addCheckToChat: vi.fn(),
     addCommentsToChat: vi.fn(),
     markPrReady: vi.fn().mockResolvedValue(undefined),
   };
+});
+
+// The pane reads and refreshes the one PR record through `syncPr`, so this is
+// what stands in for its `pr_details` fetch. Only `syncPr` is stubbed: the
+// pane also resolves the record with `resolvePr`, which must stay real.
+vi.mock("../lib/pr", async () => {
+  const actual = await vi.importActual<typeof import("../lib/pr")>("../lib/pr");
+  return { ...actual, syncPr: vi.fn() };
 });
 
 const wt: Worktree = {
@@ -104,7 +113,14 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation((wt) => realFetchPrChecks(wt));
   vi.mocked(invoke).mockReset().mockResolvedValue([]);
-  vi.mocked(checks.fetchPrDetails).mockReset().mockResolvedValue(true);
+  vi.mocked(pr.syncPr)
+    .mockReset()
+    .mockImplementation((worktree) => {
+      const info = useStore
+        .getState()
+        .prByWtId.get(`${worktree.project}/${worktree.feature}`)?.info;
+      return Promise.resolve({ info, details: true, stored: true });
+    });
   vi.mocked(checks.addCheckToChat).mockReset();
   vi.mocked(checks.addCommentsToChat).mockReset();
   vi.mocked(checks.markPrReady).mockReset().mockResolvedValue(undefined);
@@ -113,17 +129,17 @@ beforeEach(() => {
 describe("PrPane", () => {
   it("fetches PR details and checks on mount", () => {
     render(<PrPane wt={wt} />);
-    expect(checks.fetchPrDetails).toHaveBeenCalledWith(wt);
+    expect(pr.syncPr).toHaveBeenCalledWith(wt);
     expect(checks.fetchPrChecks).toHaveBeenCalledWith(wt);
   });
 
   it("does not fetch while its tab is inactive, then fetches when activated", () => {
     const { rerender } = render(<PrPane wt={wt} active={false} />);
-    expect(checks.fetchPrDetails).not.toHaveBeenCalled();
+    expect(pr.syncPr).not.toHaveBeenCalled();
     expect(checks.fetchPrChecks).not.toHaveBeenCalled();
 
     rerender(<PrPane wt={wt} active={true} />);
-    expect(checks.fetchPrDetails).toHaveBeenCalledWith(wt);
+    expect(pr.syncPr).toHaveBeenCalledWith(wt);
     expect(checks.fetchPrChecks).toHaveBeenCalledWith(wt);
   });
 
@@ -624,7 +640,7 @@ describe("PrPane", () => {
     expect(screen.getByRole("heading", { level: 2 }).textContent).toContain(
       "Loading…",
     );
-    expect(checks.fetchPrDetails).toHaveBeenCalledWith(wt);
+    expect(pr.syncPr).toHaveBeenCalledWith(wt);
   });
 
   it("takes a failing verdict from the poll's pr_checks while the live fetch is pending", () => {
@@ -824,7 +840,7 @@ describe("PrPane", () => {
     expect(screen.getAllByText("Merged")).toHaveLength(2);
   });
 
-  it("manual refresh re-fetches checks and details", async () => {
+  it("manual refresh re-fetches checks and forces the PR", async () => {
     render(<PrPane wt={wt} />);
     // Let the mount-time refresh() settle (mocked fetches resolve to
     // `true`) so the refresh button isn't disabled when we click it.
@@ -832,17 +848,17 @@ describe("PrPane", () => {
       expect(screen.getByTitle("Refresh")).not.toBeDisabled(),
     );
     vi.mocked(checks.fetchPrChecks).mockClear();
-    vi.mocked(checks.fetchPrDetails).mockClear();
+    vi.mocked(pr.syncPr).mockClear();
     fireEvent.click(screen.getByTitle("Refresh"));
     expect(checks.fetchPrChecks).toHaveBeenCalledWith(wt);
-    expect(checks.fetchPrDetails).toHaveBeenCalledWith(wt);
+    expect(pr.syncPr).toHaveBeenCalledWith(wt, { force: true });
   });
 
   it("shows a spinner and disables the refresh button while a manual refresh is in flight, then reverts", async () => {
-    let resolveDetails!: (ok: boolean) => void;
+    let resolveDetails!: (result: PrSyncResult) => void;
     let resolveChecksFn!: (ok: boolean) => void;
-    vi.mocked(checks.fetchPrDetails).mockReturnValue(
-      new Promise<boolean>((resolve) => {
+    vi.mocked(pr.syncPr).mockReturnValue(
+      new Promise<PrSyncResult>((resolve) => {
         resolveDetails = resolve;
       }),
     );
@@ -862,7 +878,7 @@ describe("PrPane", () => {
     ).not.toBeInTheDocument();
     expect(refreshButton.querySelector("svg")).toBeInTheDocument();
 
-    resolveDetails(true);
+    resolveDetails({ info: PR_INFO, details: true, stored: true });
     resolveChecksFn(true);
     await vi.waitFor(() => expect(refreshButton).not.toBeDisabled());
     expect(
@@ -887,7 +903,11 @@ describe("PrPane", () => {
         ],
       ]),
     });
-    vi.mocked(checks.fetchPrDetails).mockResolvedValueOnce(false);
+    vi.mocked(pr.syncPr).mockResolvedValueOnce({
+      info: undefined,
+      details: false,
+      stored: false,
+    });
     render(<PrPane wt={wt} />);
     expect(await screen.findByText(/Couldn't refresh/)).toBeInTheDocument();
   });
@@ -909,11 +929,19 @@ describe("PrPane", () => {
         ],
       ]),
     });
-    vi.mocked(checks.fetchPrDetails).mockResolvedValueOnce(false);
+    vi.mocked(pr.syncPr).mockResolvedValueOnce({
+      info: undefined,
+      details: false,
+      stored: false,
+    });
     render(<PrPane wt={wt} />);
     await screen.findByText(/Couldn't refresh/);
 
-    vi.mocked(checks.fetchPrDetails).mockResolvedValueOnce(true);
+    vi.mocked(pr.syncPr).mockResolvedValueOnce({
+      info: PR_INFO,
+      details: true,
+      stored: true,
+    });
     fireEvent.click(screen.getByTitle("Refresh"));
     await vi.waitFor(() =>
       expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument(),
@@ -1012,10 +1040,14 @@ describe("PrPane", () => {
     // Regression test: opening/mounting the PR pane for a worktree that has
     // no PR yet always fails its fetch (there's nothing to fetch) — that's
     // normal, not a real error, and shouldn't alarm the user.
-    vi.mocked(checks.fetchPrDetails).mockResolvedValue(false);
+    vi.mocked(pr.syncPr).mockResolvedValue({
+      info: undefined,
+      details: false,
+      stored: false,
+    });
     vi.mocked(checks.fetchPrChecks).mockResolvedValue(false);
     render(<PrPane wt={wt} />);
-    await vi.waitFor(() => expect(checks.fetchPrDetails).toHaveBeenCalled());
+    await vi.waitFor(() => expect(pr.syncPr).toHaveBeenCalled());
     expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
   });
 });

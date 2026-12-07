@@ -209,6 +209,9 @@ export interface AppState {
    * after the entry actually exists, regardless of what else fires. */
   terminalsVersion: number;
   changes: BranchChanges | null;
+  /** Set when the last `loadAll()` failed. `worktrees` then still holds the
+   * previous, valid list — so "the list is empty" only means "removed" while
+   * this is `null`. */
   loadError: string | null;
   deleteTarget: Worktree | null;
   renameTarget: Worktree | null;

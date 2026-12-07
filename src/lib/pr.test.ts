@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useStore } from "../store";
 import type { PrDetails, PrInfo, Worktree } from "../types";
-import { prDetailsMissing, resolvePr } from "./pr";
+import { prDetailsMissing, resolvePr, syncPr } from "./pr";
+import { invoke } from "./tauri";
+
+vi.mock("./tauri", () => ({ invoke: vi.fn() }));
 
 function worktree(overrides: Partial<Worktree> = {}): Worktree {
   return {
@@ -157,5 +161,328 @@ describe("prDetailsMissing", () => {
         new Map([["corral/churning", { info: null, details: null }]]),
       ),
     ).toBe(false);
+  });
+});
+
+describe("syncPr", () => {
+  const wt = worktree();
+
+  /** What `invoke` answers per command, in call order, with a deferred for
+   * whichever calls a test wants to hold open. */
+  function mockInvoke(answers: {
+    status?: () => Promise<PrInfo | null>;
+    details?: () => Promise<PrDetails | null>;
+  }) {
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "pr_status") {
+        return (answers.status ?? (() => Promise.resolve(pr())))() as never;
+      }
+      if (cmd === "pr_details") {
+        return (
+          answers.details ?? (() => Promise.resolve(details(7)))
+        )() as never;
+      }
+      throw new Error(`unexpected command ${cmd}`);
+    });
+  }
+
+  /** A promise plus the handles to settle it later. */
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (err: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  const calls = (cmd: string) =>
+    vi.mocked(invoke).mock.calls.filter(([c]) => c === cmd).length;
+
+  beforeEach(() => {
+    useStore.setState(useStore.getInitialState());
+    useStore.setState({ worktrees: [wt] });
+    vi.mocked(invoke).mockReset();
+  });
+
+  it("issues status then details in order and stores them as one record", async () => {
+    const order: string[] = [];
+    mockInvoke({
+      status: () => {
+        order.push("status");
+        return Promise.resolve(pr());
+      },
+      details: () => {
+        order.push("details");
+        return Promise.resolve(details(7));
+      },
+    });
+    const result = await syncPr(wt);
+    expect(order).toEqual(["status", "details"]);
+    expect(result).toEqual({ info: pr(), details: true, stored: true });
+    expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
+      info: pr(),
+      details: details(7),
+    });
+  });
+
+  it("does not re-fetch details for a cached record that still describes the PR", async () => {
+    // The whole point of the cache: reopening the tab or switching back to
+    // this worktree costs `pr_status` only, not a second `gh pr view`.
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/churning", { info: pr(), details: details(7) }],
+      ]),
+    });
+    mockInvoke({});
+    const result = await syncPr(wt);
+    expect(calls("pr_status")).toBe(1);
+    expect(calls("pr_details")).toBe(0);
+    expect(result.details).toBe(true);
+  });
+
+  it("re-fetches details that belong to a different PR", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/churning", { info: pr({ number: 9 }), details: details(7) }],
+      ]),
+    });
+    mockInvoke({ status: () => Promise.resolve(pr({ number: 9 })) });
+    await syncPr(wt);
+    expect(calls("pr_details")).toBe(1);
+    expect(
+      useStore.getState().prByWtId.get("corral/churning")?.details,
+    ).toEqual(details(7));
+  });
+
+  it("does not fetch details for a confirmed 'no PR'", async () => {
+    mockInvoke({ status: () => Promise.resolve(null) });
+    await syncPr(wt);
+    expect(calls("pr_details")).toBe(0);
+    expect(
+      useStore.getState().prByWtId.get("corral/churning")?.info,
+    ).toBeNull();
+  });
+
+  it("a forced sync issues both calls even for a matching, cached record", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/churning", { info: pr(), details: details(7) }],
+      ]),
+    });
+    mockInvoke({
+      status: () => Promise.resolve(pr({ is_draft: true })),
+      details: () => Promise.resolve(details(7, "Fresh title")),
+    });
+    await syncPr(wt, { force: true });
+    expect(calls("pr_status")).toBe(1);
+    expect(calls("pr_details")).toBe(1);
+    expect(
+      useStore.getState().prByWtId.get("corral/churning")?.details?.title,
+    ).toBe("Fresh title");
+  });
+
+  it("a cached record stays usable after the status changes, without another gh pr view", async () => {
+    // The status changed (e.g. the PR was merged) but the retained details
+    // still name the same PR: only `pr_status` is needed, and `resolvePr`
+    // keeps showing the cached title. (The other direction — details cached
+    // before a close→reopen that `pr_status` reports under the same number —
+    // has no `PrInfo` scalar that differs, so only a forced read covers it;
+    // see `detailsMatch`.)
+    const open = {
+      info: pr(),
+      details: details(7),
+    };
+    useStore.setState({ prByWtId: new Map([["corral/churning", open]]) });
+    mockInvoke({ status: () => Promise.resolve(pr({ state: "merged" })) });
+    const result = await syncPr(wt);
+    expect(result.details).toBe(true);
+    expect(calls("pr_details")).toBe(0);
+    expect(resolvePr(wt, useStore.getState().prByWtId).details).toEqual(
+      details(7),
+    );
+  });
+
+  it("keeps the record when the status fetch fails, and never rejects", async () => {
+    const record = { info: pr(), details: details(7) };
+    useStore.setState({ prByWtId: new Map([["corral/churning", record]]) });
+    mockInvoke({ status: () => Promise.reject(new Error("gh not authed")) });
+    await expect(syncPr(wt)).resolves.toEqual({
+      info: undefined,
+      details: false,
+      stored: false,
+    });
+    // Still the good record — not cleared, not overwritten.
+    expect(useStore.getState().prByWtId.get("corral/churning")).toEqual(record);
+  });
+
+  it("keeps a failed details fetch's record usable and reports it so a poll can back off", async () => {
+    mockInvoke({ details: () => Promise.reject(new Error("rate limited")) });
+    const result = await syncPr(wt);
+    expect(result.details).toBe(false);
+    // The status still landed; the retained (null) details are simply absent.
+    expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
+      info: pr(),
+      details: null,
+    });
+  });
+
+  it("retains details when a later details fetch answers null", async () => {
+    // No status change here (same number, same state), so the only way to
+    // reach `pr_details` is a forced read — GitHub answering "nothing" for a
+    // PR it can't see right now must not throw away a title we already had.
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/churning", { info: pr(), details: details(7) }],
+      ]),
+    });
+    mockInvoke({ details: () => Promise.resolve(null) });
+    await syncPr(wt, { force: true });
+    expect(calls("pr_details")).toBe(1);
+    expect(
+      useStore.getState().prByWtId.get("corral/churning")?.details,
+    ).toEqual(details(7));
+  });
+
+  it("drops the write for a worktree that no longer exists", async () => {
+    useStore.setState({ worktrees: [] });
+    mockInvoke({});
+    const result = await syncPr(wt);
+    expect(result.stored).toBe(false);
+    expect(useStore.getState().prByWtId.has("corral/churning")).toBe(false);
+  });
+
+  // The race this guard exists for: a slow non-forced poll started before a
+  // merge resolves afterwards with its pre-merge answer. Its generation is
+  // stale by then, so the merged record stands.
+  describe("generation guard", () => {
+    const mergedInfo = pr({ state: "merged" });
+
+    it("drops the older sync when the newer one resolves first", async () => {
+      const slowPoll = deferred<PrInfo | null>();
+      const poll: { resolve?: (v: PrInfo | null) => void } = {};
+      let statusCalls = 0;
+      mockInvoke({
+        status: () => {
+          statusCalls++;
+          if (statusCalls === 1) {
+            poll.resolve = slowPoll.resolve;
+            return slowPoll.promise;
+          }
+          return Promise.resolve(mergedInfo);
+        },
+        details: () => Promise.resolve(details(7)),
+      });
+
+      const polled = syncPr(wt);
+      const forced = syncPr(wt, { force: true });
+      const forcedResult = await forced;
+      expect(forcedResult.info).toEqual(mergedInfo);
+      expect(useStore.getState().prByWtId.get("corral/churning")?.info).toEqual(
+        mergedInfo,
+      );
+
+      // The poll finally comes back with what GitHub said *before* the merge.
+      poll.resolve?.(pr());
+      const polledResult = await polled;
+      expect(polledResult.stored).toBe(false);
+      expect(useStore.getState().prByWtId.get("corral/churning")?.info).toEqual(
+        mergedInfo,
+      );
+    });
+
+    it("still writes the newer sync when the older one resolves last", async () => {
+      // Same interleaving, but the forced refresh is the one held open while
+      // the stale poll resolves first — the stale answer must not win just
+      // because it landed after a newer sync had already started.
+      const slowForced = deferred<PrInfo | null>();
+      let statusCalls = 0;
+      mockInvoke({
+        status: () => {
+          statusCalls++;
+          if (statusCalls === 2) return slowForced.promise;
+          return Promise.resolve(pr());
+        },
+        details: () => Promise.resolve(details(7)),
+      });
+
+      // A poll is in flight, then a forced refresh starts on top of it.
+      const polled = syncPr(wt);
+      const forced = syncPr(wt, { force: true });
+      await polled;
+      // The stale poll got there first (it wrote), but the newer sync owns
+      // the worktree now and decides the final record.
+      slowForced.resolve(mergedInfo);
+      await forced;
+      expect(useStore.getState().prByWtId.get("corral/churning")?.info).toEqual(
+        mergedInfo,
+      );
+    });
+
+    it("gives each worktree its own generation", async () => {
+      const other = worktree({ feature: "harrowing" });
+      useStore.setState({ worktrees: [wt, other] });
+      const slow = deferred<PrInfo | null>();
+      const byFeature: Record<string, () => Promise<PrInfo | null>> = {
+        churning: () => slow.promise,
+        harrowing: () => Promise.resolve(pr({ number: 9 })),
+      };
+      // Typed off the real `invoke` (a bare `(cmd, args)` signature is too
+      // narrow for `CommandMap`'s per-command args, where `feature` can be
+      // null) and narrowed to the two commands a sync issues.
+      const answer = (cmd: string, feature: string) =>
+        cmd === "pr_status"
+          ? byFeature[feature]()
+          : (Promise.resolve([]) as Promise<never>);
+      const mock: unknown = (cmd: string, args?: unknown) =>
+        answer(
+          cmd,
+          (args as { feature?: string | null } | undefined)?.feature ?? "",
+        );
+      vi.mocked(invoke).mockImplementation(mock as typeof invoke);
+      const blocked = syncPr(wt);
+      await syncPr(other);
+      slow.resolve(pr());
+      expect((await blocked).stored).toBe(true);
+      expect(useStore.getState().prByWtId.get("corral/churning")?.info).toEqual(
+        pr(),
+      );
+    });
+  });
+});
+
+describe("syncPr with a failed worktree listing", () => {
+  const wt = worktree();
+
+  beforeEach(() => {
+    useStore.setState(useStore.getInitialState());
+    vi.mocked(invoke).mockReset();
+  });
+
+  it("still records the answer when the last loadAll() failed", async () => {
+    // `loadAll()`'s catch arm leaves the previous `worktrees` in place and
+    // only sets `loadError`, so an empty list then means "offline", not
+    // "removed". Dropping the write there would leave the PR pane on its
+    // loading state until the next successful load.
+    useStore.setState({ worktrees: [], loadError: "Couldn't round them up" });
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(pr())
+      .mockResolvedValueOnce(details(7));
+    const result = await syncPr(wt);
+    expect(result.stored).toBe(true);
+    expect(useStore.getState().prByWtId.get("corral/churning")?.info).toEqual(
+      pr(),
+    );
+  });
+
+  it("still drops the answer once the worktree is really gone", async () => {
+    useStore.setState({ worktrees: [], loadError: null });
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(pr())
+      .mockResolvedValueOnce(details(7));
+    const result = await syncPr(wt);
+    expect(result.stored).toBe(false);
+    expect(useStore.getState().prByWtId.has("corral/churning")).toBe(false);
   });
 });

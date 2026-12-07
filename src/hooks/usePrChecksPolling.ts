@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
-import { checksArePending, fetchPrChecks, fetchPrDetails } from "../lib/checks";
-import { prDetailsMissing } from "../lib/pr";
+import { checksArePending, fetchPrChecks } from "../lib/checks";
+import { prDetailsMissing, syncPr } from "../lib/pr";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { wtId } from "../utils";
@@ -70,15 +70,19 @@ export function usePrChecksPolling(wt: Worktree | null, prOpen: boolean) {
     // `prDetailsMissing`, not `.details` on the raw record: a retained record
     // for a PR the branch has since replaced is truthy but unusable, and
     // gating on it would stop this retry forever (see `prDetailsMissing`).
-    // The mount fetch still ignores the backoff (it starts at zero).
+    // `syncPr` applies the same rule to decide whether its second `gh` call
+    // is worth making, so this gate is only what skips the retry *cadence* —
+    // it is also what keeps a cached PR at one `gh` call per tick (`pr_status`)
+    // instead of a `gh pr view` on every one. The mount fetch still ignores
+    // the backoff (it starts at zero).
     const refreshDetailsIfMissing = () => {
       if (detailsBackoff > 0) {
         detailsBackoff--;
         return;
       }
       if (!prDetailsMissing(wt, useStore.getState().prByWtId)) return;
-      fetchPrDetails(wt).then((ok) => {
-        detailsBackoff = ok ? 0 : FAILED_DETAILS_BACKOFF_TICKS;
+      syncPr(wt).then(({ details }) => {
+        detailsBackoff = details ? 0 : FAILED_DETAILS_BACKOFF_TICKS;
       });
     };
     fetchPrChecks(wt);

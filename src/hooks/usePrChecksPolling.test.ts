@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as checks from "../lib/checks";
+import * as pr from "../lib/pr";
 import { useStore } from "../store";
 import type { CheckRun, PrDetails, PrInfo, Worktree } from "../types";
 import { usePrChecksPolling } from "./usePrChecksPolling";
@@ -8,7 +9,15 @@ import { usePrChecksPolling } from "./usePrChecksPolling";
 vi.mock("../lib/checks", async () => {
   const actual =
     await vi.importActual<typeof import("../lib/checks")>("../lib/checks");
-  return { ...actual, fetchPrChecks: vi.fn(), fetchPrDetails: vi.fn() };
+  return { ...actual, fetchPrChecks: vi.fn() };
+});
+
+// The poll refreshes the record through `syncPr`, the one PR fetch, so that's
+// what stands in for "the details fetch" here. `prInfo`/`prDetails` helpers
+// below feed it: `mockSync.answers` is what the next `syncPr` resolves with.
+vi.mock("../lib/pr", async () => {
+  const actual = await vi.importActual<typeof import("../lib/pr")>("../lib/pr");
+  return { ...actual, syncPr: vi.fn() };
 });
 
 const wt: Worktree = {
@@ -47,10 +56,23 @@ const prDetails = (number: number): PrDetails => ({
   reviews: [],
 });
 
+/** Makes `syncPr` resolve as if it fetched the details for `info` — the
+ * `details` flag is what the hook's backoff reads. */
+function syncReturning(details: boolean) {
+  vi.mocked(pr.syncPr).mockImplementation((worktree) =>
+    Promise.resolve({
+      info: worktree === wt ? null : prInfo(7),
+      details,
+      stored: true,
+    }),
+  );
+}
+
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
   vi.mocked(checks.fetchPrChecks).mockReset();
-  vi.mocked(checks.fetchPrDetails).mockReset().mockResolvedValue(true);
+  vi.mocked(pr.syncPr).mockReset();
+  syncReturning(true);
   vi.useFakeTimers();
 });
 
@@ -96,14 +118,14 @@ describe("usePrChecksPolling", () => {
       ]),
     });
     renderHook(() => usePrChecksPolling(wt, true));
-    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(1);
+    expect(pr.syncPr).toHaveBeenCalledTimes(1);
 
     useStore.setState({
       checksByWtId: new Map([["corral/hulling", [pendingCheck]]]),
     });
     act(() => vi.advanceTimersByTime(12_000));
     // No details cached yet, so the poll retried them too.
-    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(2);
+    expect(pr.syncPr).toHaveBeenCalledTimes(2);
 
     useStore.setState({
       prByWtId: new Map([
@@ -112,7 +134,7 @@ describe("usePrChecksPolling", () => {
     });
     act(() => vi.advanceTimersByTime(12_000));
     // Details are now loaded, so the poll stops refreshing them.
-    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(2);
+    expect(pr.syncPr).toHaveBeenCalledTimes(2);
   });
 
   it("keeps retrying details that belong to a different PR than the one open", () => {
@@ -127,13 +149,13 @@ describe("usePrChecksPolling", () => {
     });
     renderHook(() => usePrChecksPolling(wt, true));
     // Mount refetched them despite a truthy `.details`.
-    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(1);
+    expect(pr.syncPr).toHaveBeenCalledTimes(1);
 
     useStore.setState({
       checksByWtId: new Map([["corral/hulling", [pendingCheck]]]),
     });
     act(() => vi.advanceTimersByTime(12_000));
-    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(2);
+    expect(pr.syncPr).toHaveBeenCalledTimes(2);
 
     // Once the details describe the open PR, the retry stops.
     useStore.setState({
@@ -142,14 +164,14 @@ describe("usePrChecksPolling", () => {
       ]),
     });
     act(() => vi.advanceTimersByTime(12_000));
-    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(2);
+    expect(pr.syncPr).toHaveBeenCalledTimes(2);
   });
 
   it("retries details the poll knows about before any live status has landed", () => {
     // No live record yet, but `wt.pr_state` says there's a PR — the pane has
     // something to render, so its details are worth fetching.
     renderHook(() => usePrChecksPolling({ ...wt, pr_state: prInfo(9) }, true));
-    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(1);
+    expect(pr.syncPr).toHaveBeenCalledTimes(1);
   });
 
   it("does not fetch details for a confirmed 'no PR'", () => {
@@ -158,7 +180,7 @@ describe("usePrChecksPolling", () => {
     });
     renderHook(() => usePrChecksPolling(wt, true));
     expect(checks.fetchPrChecks).toHaveBeenCalledTimes(1);
-    expect(checks.fetchPrDetails).not.toHaveBeenCalled();
+    expect(pr.syncPr).not.toHaveBeenCalled();
   });
 
   it("backs off details fetches that keep failing instead of one per tick", async () => {
@@ -171,9 +193,9 @@ describe("usePrChecksPolling", () => {
       ]),
       checksByWtId: new Map([["corral/hulling", [pendingCheck]]]),
     });
-    vi.mocked(checks.fetchPrDetails).mockResolvedValue(false);
+    syncReturning(false);
     renderHook(() => usePrChecksPolling(wt, true));
-    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(1);
+    expect(pr.syncPr).toHaveBeenCalledTimes(1);
 
     // The mount fetch's failure only lands on the next microtask, so flush it
     // before the park can take effect on the first interval tick.
@@ -181,9 +203,9 @@ describe("usePrChecksPolling", () => {
     // Five ticks are parked; the sixth tries again (and fails again).
     act(() => vi.advanceTimersByTime(12_000 * 5));
     await act(async () => {});
-    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(1);
+    expect(pr.syncPr).toHaveBeenCalledTimes(1);
     act(() => vi.advanceTimersByTime(12_000));
-    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(2);
+    expect(pr.syncPr).toHaveBeenCalledTimes(2);
   });
 
   it("clears the details backoff once a fetch succeeds", async () => {
@@ -193,21 +215,22 @@ describe("usePrChecksPolling", () => {
       ]),
       checksByWtId: new Map([["corral/hulling", [pendingCheck]]]),
     });
-    vi.mocked(checks.fetchPrDetails)
-      .mockResolvedValueOnce(false)
-      .mockResolvedValue(true);
+    vi.mocked(pr.syncPr).mockImplementationOnce(() =>
+      Promise.resolve({ info: prInfo(7), details: false, stored: true }),
+    );
+    syncReturning(true);
     renderHook(() => usePrChecksPolling(wt, true));
-    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(1);
+    expect(pr.syncPr).toHaveBeenCalledTimes(1);
     await act(async () => {});
 
     // Five ticks parked, the sixth retries and succeeds (returns `true`).
     act(() => vi.advanceTimersByTime(12_000 * 6));
     await act(async () => {});
-    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(2);
+    expect(pr.syncPr).toHaveBeenCalledTimes(2);
     // The success cleared the park, so the next tick is due normally again
     // even though the store still has no details.
     act(() => vi.advanceTimersByTime(12_000));
-    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(3);
+    expect(pr.syncPr).toHaveBeenCalledTimes(3);
   });
 
   it("stops polling once every check is resolved", () => {

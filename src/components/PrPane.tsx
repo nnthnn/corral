@@ -21,10 +21,9 @@ import {
   addCommentsToChat,
   checksArePending,
   fetchPrChecks,
-  fetchPrDetails,
   markPrReady,
 } from "../lib/checks";
-import { resolvePr } from "../lib/pr";
+import { resolvePr, syncPr } from "../lib/pr";
 import { useStore } from "../store";
 import type {
   CheckRun,
@@ -416,12 +415,14 @@ export function PrPane({
 
   function refresh() {
     setRefreshing(true);
-    Promise.all([fetchPrDetails(wt), fetchPrChecks(wt)])
-      // A *rejected* fetch leaves whatever was cached in place, so only a
-      // successful one records the list as real (possibly empty: a repo with
-      // no CI). `fetchPrChecks` does that itself, so every caller of it
-      // agrees — not just this pane's manual refresh.
-      .then(([detailsOk, checksOk]) => setRefreshError(!detailsOk || !checksOk))
+    // `syncPr` reuses cached details that still match the PR and re-fetches
+    // them otherwise, so this costs `pr_status` on a tab switch and one
+    // `gh pr view` only when the cache can't answer. A *rejected* fetch
+    // leaves whatever was cached in place, so only a successful one counts.
+    Promise.all([syncPr(wt), fetchPrChecks(wt)])
+      .then(([pr, checksOk]) =>
+        setRefreshError(pr.info === undefined || !checksOk),
+      )
       .finally(() => setRefreshing(false));
   }
 
@@ -434,6 +435,18 @@ export function PrPane({
     if (!active) return;
     refresh();
   }, [id, active]);
+
+  // Never fetched on the mount effect above: a record that still matches its
+  // PR is what the cache is for. A manual refresh is an explicit "ask GitHub
+  // again", so it forces both calls.
+  function forceRefresh() {
+    setRefreshing(true);
+    Promise.all([syncPr(wt, { force: true }), fetchPrChecks(wt)])
+      .then(([pr, checksOk]) =>
+        setRefreshError(pr.info === undefined || !checksOk),
+      )
+      .finally(() => setRefreshing(false));
+  }
 
   // A failed fetch before a PR exists is normal, not a user-facing error.
   const prExists = !!prInfo;
@@ -710,7 +723,7 @@ export function PrPane({
               variant="ghost"
               square
               title="Refresh"
-              onClick={refresh}
+              onClick={forceRefresh}
               disabled={refreshing}
             >
               {refreshing ? (

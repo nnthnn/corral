@@ -148,6 +148,14 @@ describe("fetchPrChecks", () => {
 });
 
 describe("fetchPrDetails", () => {
+  // A thin wrapper over `syncPr` (lib/pr.ts), so its status goes first.
+  const prInfo = {
+    number: 7,
+    url: "https://github.com/x/y/pull/7",
+    state: "open" as const,
+    is_draft: false,
+  };
+
   beforeEach(() => {
     // Like `fetchPrStatus`, a live fetch only records a result for a worktree
     // that still exists.
@@ -162,21 +170,25 @@ describe("fetchPrDetails", () => {
       author: "octocat",
       review_decision: "REVIEW_REQUIRED",
       comments: [],
+      reviews: [],
     };
-    vi.mocked(invoke).mockResolvedValueOnce(details);
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(prInfo)
+      .mockResolvedValueOnce(details);
     const result = fetchPrDetails(wt);
     expect(result).toBeInstanceOf(Promise);
     expect(await result).toBe(true);
-    expect(useStore.getState().prByWtId.get("corral/hulling")?.details).toEqual(
+    expect(useStore.getState().prByWtId.get("corral/hulling")).toEqual({
+      info: prInfo,
       details,
-    );
+    });
   });
 
   it("drops the result for a worktree that no longer exists, so a reused id can't inherit it", async () => {
-    // `removeWorktree`'s `finishRowExit` sweeps `prByWtId`; a fetch still in
+    // `removeWorktree`'s `finishRowExit` forgets the record; a fetch still in
     // flight for the removed id must not write its entry back. Same invariant
     // `fetchPrStatus` documents.
-    vi.mocked(invoke).mockResolvedValueOnce({
+    vi.mocked(invoke).mockResolvedValueOnce(prInfo).mockResolvedValueOnce({
       number: 7,
       title: "old branch's PR",
       body: "",
@@ -186,7 +198,9 @@ describe("fetchPrDetails", () => {
       reviews: [],
     });
     useStore.setState({ worktrees: [] });
-    expect(await fetchPrDetails(wt)).toBe(true);
+    // A dropped write is not a success: the retry loop must not treat it as
+    // one (the worktree is gone anyway).
+    expect(await fetchPrDetails(wt)).toBe(false);
     expect(useStore.getState().prByWtId.has("corral/hulling")).toBe(false);
   });
 
@@ -194,9 +208,11 @@ describe("fetchPrDetails", () => {
     vi.mocked(invoke).mockResolvedValueOnce(null);
     const result = fetchPrDetails(wt);
     expect(await result).toBe(true);
+    // No second `gh pr view` for a confirmed "no PR".
+    expect(invoke).toHaveBeenCalledTimes(1);
     expect(
       useStore.getState().prByWtId.get("corral/hulling")?.details,
-    ).toBeUndefined();
+    ).toBeNull();
   });
 
   it("does not show an error toast when the fetch fails — this runs automatically, not from a user action", async () => {
@@ -221,6 +237,9 @@ describe("mergePr", () => {
   it("calls merge_pr, reloads on success, and clears the in-flight guard", async () => {
     const merged: MergePrResult = { outcome: "merged" };
     vi.mocked(invoke).mockResolvedValueOnce(merged);
+    // The forced post-merge sync answers "no PR" — all this test cares about
+    // is the merge call itself.
+    vi.mocked(invoke).mockResolvedValue(null);
     await mergePr(wt);
     expect(invoke).toHaveBeenCalledWith("merge_pr", {
       project: "corral",
@@ -230,12 +249,45 @@ describe("mergePr", () => {
     expect(data.loadAll).toHaveBeenCalled();
   });
 
+  it("re-reads the PR with a forced sync afterwards, even though the cached record looks current", async () => {
+    // Nothing about the cached record says "out of date" — it still says
+    // `open` — so only a forced read asks GitHub again.
+    const open = {
+      number: 7,
+      url: "https://x/pr/7",
+      state: "open" as const,
+      is_draft: false,
+    };
+    const details = {
+      number: 7,
+      title: "t",
+      body: "",
+      author: "octocat",
+      review_decision: "",
+      comments: [],
+      reviews: [],
+    };
+    useStore.setState({
+      worktrees: [wt],
+      prByWtId: new Map([["corral/hulling", { info: open, details }]]),
+    });
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({ outcome: "merged" })
+      .mockResolvedValueOnce({ ...open, state: "merged" });
+    await mergePr(wt);
+    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(
+      useStore.getState().prByWtId.get("corral/hulling")?.info?.state,
+    ).toBe("merged");
+  });
+
   it("surfaces a rejection without throwing", async () => {
     const rejected: MergePrResult = {
       outcome: "rejected",
       reason: "required check missing",
     };
     vi.mocked(invoke).mockResolvedValueOnce(rejected);
+    vi.mocked(invoke).mockResolvedValue(null);
     await expect(mergePr(wt)).resolves.toBeUndefined();
     expect(useStore.getState().mergingPrIds.has("corral/hulling")).toBe(false);
   });

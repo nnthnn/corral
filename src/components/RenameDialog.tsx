@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useDialogRef } from "../hooks/useDialogRef";
+import { moveWorktreeState } from "../lib/actions";
 import { loadAll } from "../lib/data";
 import { invoke } from "../lib/tauri";
 import { useStore } from "../store";
@@ -35,12 +36,19 @@ export function RenameDialog() {
     const newName = name.trim();
     if (!newName) return;
     try {
-      await invoke("rename_worktree", {
+      const renamed = await invoke("rename_worktree", {
         project: wt.project,
         feature: wt.feature,
         newName,
       });
       close();
+      // The PR record is keyed by `project/feature`, so without carrying it
+      // across, the renamed worktree would read as having no PR at all (no PR
+      // tab) until selection happens to re-fetch it.
+      moveWorktreeState(
+        `${wt.project}/${wt.feature}`,
+        `${renamed.project}/${renamed.feature}`,
+      );
       await loadAll();
     } catch (err) {
       setError(String(err));

@@ -4,11 +4,11 @@ import type {
   ChecksSummary,
   MergePrResult,
   PrComment,
-  PrDetails,
   Worktree,
 } from "../types";
 import { wtId } from "../utils";
 import { loadAll } from "./data";
+import { syncPr } from "./pr";
 import { invoke } from "./tauri";
 import { showError, showSuccess } from "./toasts";
 
@@ -42,43 +42,22 @@ export function fetchPrChecks(wt: Worktree): Promise<boolean> {
 }
 
 /** Fire-and-forget by default (callers MAY await the returned promise, e.g.
- * to track in-flight state for a manual refresh): fetch and cache PR
- * title/body/comments for `wt`, keyed by `wtId`. Only called when the
- * Checks tab is actually opened. Resolves `true`/`false` rather than
- * rejecting — see `fetchPrChecks`'s doc comment for why. A `null` result
- * ("no PR yet") resolves `true` too, since it's the normal state for a
- * fresh PR GitHub hasn't indexed yet, not a failure worth surfacing. */
+ * to track in-flight state for a manual refresh): make sure `wt`'s PR
+ * details (title/body/comments) are in `prByWtId`, fetching them only when
+ * the cached record doesn't already describe the PR. A thin wrapper over
+ * `syncPr` (lib/pr.ts), the one PR fetch — it issues `pr_status` first, so a
+ * cached, number-matching record costs that one `gh` call and no
+ * `gh pr view`.
+ *
+ * Resolves `true`/`false` rather than rejecting — see `fetchPrChecks`'s doc
+ * comment for why. A `null` details result ("no PR yet") resolves `true`
+ * too, since it's the normal state for a fresh PR GitHub hasn't indexed yet,
+ * not a failure worth surfacing; only a genuine failure (on either call) or
+ * a dropped write resolves `false`. */
 export function fetchPrDetails(wt: Worktree): Promise<boolean> {
-  const id = wtId(wt);
-  return invoke("pr_details", { project: wt.project, feature: wt.feature })
-    .then((details: PrDetails | null) => {
-      // Only record a result for a worktree that still exists, same as
-      // `fetchPrStatus`: a removal sweeps this record cache (`removeWorktree`'s
-      // `finishRowExit`), and a details fetch still in flight for the removed
-      // id would otherwise write its half straight back — where a worktree
-      // later reusing this `project/feature` would inherit another branch's
-      // title/body/comments, matched to its own PR number if they happen to
-      // collide.
-      if (
-        details &&
-        useStore.getState().worktrees.some((w) => wtId(w) === id)
-      ) {
-        const prByWtId = new Map(useStore.getState().prByWtId);
-        // One record per worktree: the PR's own number travels on `details`
-        // itself, so `resolvePr` can tell whether it matches the status
-        // without this writer knowing anything about the status.
-        prByWtId.set(id, {
-          info: prByWtId.get(id)?.info ?? null,
-          details,
-        });
-        useStore.setState({ prByWtId });
-      }
-      return true;
-    })
-    .catch((err) => {
-      console.error("fetchPrDetails failed:", err);
-      return false;
-    });
+  return syncPr(wt).then(
+    (result) => result.info !== undefined && result.stored,
+  );
 }
 
 /** Whether any known check is still pending or failing — gates the Merge PR
@@ -131,7 +110,12 @@ export function checksBlockedNote(checks: CheckRun[] | undefined): string {
 /** Squash-merges `wt`'s open PR on GitHub. Mirrors `mergeWorktree`
  * in `lib/worktrees.ts`: guards against a double-click re-entering while a
  * call is already in flight, and reloads worktree state afterward either
- * way (a rejection can still leave `pr_status` worth re-checking). */
+ * way (a rejection can still leave `pr_status` worth re-checking).
+ *
+ * The post-call PR read is a *forced* `syncPr`: the cached record says
+ * "open", which is exactly what's now out of date. Forcing it also takes a
+ * new generation, so a poll that started before the merge can't land its
+ * pre-merge answer afterwards and flip the UI back to "open". */
 export async function mergePr(wt: Worktree): Promise<void> {
   const id = wtId(wt);
   if (useStore.getState().mergingPrIds.has(id)) return;
@@ -153,6 +137,7 @@ export async function mergePr(wt: Worktree): Promise<void> {
   } catch (err) {
     showError(`Merge failed: ${err}`, { sticky: true });
   } finally {
+    await syncPr(wt, { force: true });
     const stillMerging = new Set(useStore.getState().mergingPrIds);
     stillMerging.delete(id);
     useStore.setState({ mergingPrIds: stillMerging });
@@ -161,8 +146,9 @@ export async function mergePr(wt: Worktree): Promise<void> {
 }
 
 /** Marks `wt`'s draft PR as ready for review — `gh pr ready`. Mirrors
- * `mergePr`'s in-flight guard and post-call `loadAll()` refresh (so the
- * draft badge clears once GitHub confirms the change). */
+ * `mergePr`'s in-flight guard, forced post-call `syncPr` (the change resets
+ * the record, so asking GitHub again is the point) and `loadAll()` refresh
+ * (so the draft badge clears once GitHub confirms the change). */
 export async function markPrReady(wt: Worktree): Promise<void> {
   const id = wtId(wt);
   if (useStore.getState().markingPrReadyIds.has(id)) return;
@@ -175,6 +161,7 @@ export async function markPrReady(wt: Worktree): Promise<void> {
   } catch (err) {
     showError(`Couldn't mark the PR ready: ${err}`, { sticky: true });
   } finally {
+    await syncPr(wt, { force: true });
     const stillMarking = new Set(useStore.getState().markingPrReadyIds);
     stillMarking.delete(id);
     useStore.setState({ markingPrReadyIds: stillMarking });
