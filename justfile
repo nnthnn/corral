@@ -36,15 +36,83 @@ fmt-check:
     cargo fmt --all -- --check
     pnpm exec biome check .
 
-# Lint Rust (clippy) + frontend (biome), warnings as errors
+# Lint Rust (clippy) + frontend (biome) + the convention checks, warnings as
+# errors.
+#
+# The two `conventions*` recipes below need ast-grep, which CI does not
+# install: they are skipped with a notice when it's missing so `just ci` stays
+# a faithful superset of what CI runs. Every invariant they check is also in
+# AGENTS.md, so a contributor without ast-grep loses the *automation*, not the
+# convention.
 lint:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     pnpm exec biome lint .
+    just conventions
+    just conventions-test
+    just command-registrations
 
-# Run Rust + frontend test suites
+# Project-specific invariants from AGENTS.md that clippy and Biome can't
+# express (ast-grep rules in rules/, configured by sgconfig.yml).
+conventions:
+    #!/usr/bin/env bash
+    if ! command -v ast-grep >/dev/null 2>&1; then
+        echo "skip: conventions (ast-grep not installed — brew install ast-grep)"
+        exit 0
+    fi
+    exec ast-grep scan --config sgconfig.yml
+
+# Prove the convention rules still match what they claim: run them over
+# rules/__fixtures__/ and assert exactly the lines marked `BAD:` are reported.
+conventions-test:
+    #!/usr/bin/env bash
+    if ! command -v ast-grep >/dev/null 2>&1; then
+        echo "skip: conventions-test (ast-grep not installed)"
+        exit 0
+    fi
+    exec bash scripts/test-conventions.sh
+
+# Every `#[tauri::command]` must be in generate_handler!, build.rs and the ACL;
+# a missing one fails at runtime, not at compile time.
+command-registrations:
+    #!/usr/bin/env bash
+    if ! command -v ast-grep >/dev/null 2>&1; then
+        echo "skip: command-registrations (ast-grep not installed)"
+        exit 0
+    fi
+    exec bash scripts/check-command-registrations.sh
+
+# Run Rust + frontend test suites.
+#
+# The Rust half prefers `cargo-nextest` (`.config/nextest.toml`): it runs tests
+# per-test rather than per binary, keeps going past the first failure so one run
+# shows every broken test, and reports per-test timing. It's a drop-in for
+# discovery — the same tests — so `cargo test` remains the fallback for a
+# contributor who doesn't have it installed, and `just ci` still works either way.
 test:
-    cargo test --workspace
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if cargo nextest --version >/dev/null 2>&1; then
+        cargo nextest run --workspace
+    else
+        echo "note: cargo-nextest not installed — falling back to cargo test" >&2
+        echo "      (cargo install cargo-nextest --locked for the faster runner)" >&2
+        cargo test --workspace
+    fi
     pnpm test
+
+# Anti-vacuity check for the convention rules: each rule declares an SG-COVERS
+# anchor, and this fails when a rule stops matching the code it was written for
+# (a rule that matches nothing looks exactly like a clean tree). See
+# scripts/check-conventions.sh and rules/README.md.
+#
+# `rules/__fixtures__/` carries its own .ignore, so it stays out of every scan.
+conventions-check:
+    #!/usr/bin/env bash
+    if ! command -v ast-grep >/dev/null 2>&1; then
+        echo "skip: conventions-check (ast-grep not installed)"
+        exit 0
+    fi
+    exec bash scripts/check-conventions.sh
 
 # Compile the app exactly the way a bundle build does, then package it: the
 # debug profile keeps this cheap-ish, `--bundles` limits the artefact to a format

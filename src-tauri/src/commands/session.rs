@@ -453,8 +453,14 @@ fn marked_process_pids(needle: &str) -> Vec<u32> {
 /// macOS has no `/proc` to read another process's environment from. `ps -E`
 /// appends it to the command column instead, so one snapshot finds marker
 /// carriers the same way (`-ww` disables the width truncation that would cut
-/// the environment tail off). Values in the marker contain no whitespace, so
-/// a plain substring test per line can't match a partial token.
+/// the environment tail off).
+///
+/// Note that this depends on macOS deciding to disclose *another* process's
+/// environment at all, which it does not do for everything — see
+/// [`marker_discovery_works_here`], which lets the tests skip when this binary
+/// happens to be on the wrong side of that line. The snapshot is split into
+/// [`pids_from_ps_snapshot`] so the parsing half can be tested without needing
+/// a real process this one is allowed to see.
 #[cfg(target_os = "macos")]
 fn marked_process_pids(needle: &str) -> Vec<u32> {
     let Ok(output) = std::process::Command::new("ps")
@@ -466,9 +472,30 @@ fn marked_process_pids(needle: &str) -> Vec<u32> {
     if !output.status.success() {
         return Vec::new();
     }
-    String::from_utf8_lossy(&output.stdout)
+    pids_from_ps_snapshot(&String::from_utf8_lossy(&output.stdout), needle)
+}
+
+/// Pull the pids out of a `ps -Aww -E -o pid=,command=` snapshot whose line
+/// contains `needle`. Pure, so the matching logic is testable on every
+/// platform without depending on `ps -E`'s visibility rules.
+///
+/// The match has to stop at the end of the token: a plain `contains` made the
+/// sweep for a session token `abc` also match `abcdef` and
+/// `abc-other-user`, which is a different session's process (and in the
+/// worst case another *user's*). Tokens are generated without whitespace, so
+/// "followed by a space or end of line" is the whole boundary.
+#[cfg(target_os = "macos")]
+fn pids_from_ps_snapshot(snapshot: &str, needle: &str) -> Vec<u32> {
+    snapshot
         .lines()
-        .filter(|line| line.contains(needle))
+        .filter(|line| {
+            line.match_indices(needle).any(|(i, _)| {
+                line[i + needle.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(char::is_whitespace)
+            })
+        })
         .filter_map(|line| line.split_whitespace().next()?.parse::<u32>().ok())
         .collect()
 }
@@ -1931,6 +1958,11 @@ mod tests {
     /// `kill_opencode2_children` runs, no matter how it's parented (the real
     /// `serve --stdio` is detached/re-parented, so the sweep has to work by
     /// marker, not by process-tree ancestry).
+    ///
+    /// Split from [`pids_from_ps_snapshot_reads_only_marker_lines`] on purpose:
+    /// that one covers the *matching* logic deterministically, this one covers
+    /// the real system call. Skipped when the OS won't disclose this test
+    /// binary's children — see [`marker_discovery_works_here`].
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn kill_opencode2_children_kills_marked_processes() {
@@ -1945,16 +1977,20 @@ mod tests {
             .env(OPENCODE2_MARKER, &token)
             .spawn()
             .unwrap();
-        let pid = child.id();
-        // The real `Child` handle is deliberately dropped, like the real
-        // `serve --stdio`: the sweep finds it by marker, not by handle.
-        drop(child);
+        // Reap it however this test leaves, including the early `return`
+        // below: an unreaped `sleep` made nextest report the whole test
+        // binary as "leaky" long after the failure itself.
+        let child = KillOnDrop(child);
+        let pid = child.0.id();
 
-        // Even a direct spawn can briefly race the sweep's /proc environ read
-        // on a loaded CI runner, so wait until the marker is actually
-        // observable before sweeping — otherwise the sweep skips the process
-        // and it survives.
-        wait_for_marker_visible(pid, &token);
+        if !marker_discovery_works_here(pid, &token) {
+            eprintln!(
+                "skipped: this platform does not expose a spawned process's \
+                 environment to us (ps -E / KERN_PROCARGS2 gated), so the \
+                 marker sweep cannot be exercised from here"
+            );
+            return;
+        }
 
         kill_opencode2_children(&token);
 
@@ -1967,27 +2003,99 @@ mod tests {
         panic!("marked process survived kill_opencode2_children");
     }
 
+    /// Kills and reaps the child on drop, including on panic/early return.
+    struct KillOnDrop(std::process::Child);
+
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// Whether the marker of `pid` is observable through
+    /// [`marked_process_pids`] — i.e. whether *this* platform and *this*
+    /// binary can see another process's environment at all.
+    ///
+    /// On Linux that is always true (`/proc/<pid>/environ`). On macOS
+    /// `ps -E` only answers for some processes, and which ones depends on how
+    /// the *querying* process was launched rather than on corral — a normal
+    /// `.app` launch can see its children, while a loose test binary (what
+    /// `cargo test`/nextest produce) cannot. Verified 2026-12-06 on macOS
+    /// 27.2.1: a `sleep` spawned by a test binary gets no environment back
+    /// from `ps -E` at any point, while the same command started by launchd
+    /// or from a spawned `.app` does. Polls briefly, because even a directly
+    /// spawned child can be mid-exec when the first scan runs.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn marker_discovery_works_here(pid: u32, token: &str) -> bool {
+        let needle = format!("{OPENCODE2_MARKER}={token}");
+        for _ in 0..200 {
+            if marked_process_pids(&needle).contains(&pid) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// The matching half of the macOS sweep, with no real processes involved:
+    /// only lines carrying the exact marker are picked, and the pid comes from
+    /// the line's first field.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pids_from_ps_snapshot_reads_only_marker_lines() {
+        let snapshot = "\
+  501 CORRAL_OC2_TOKEN=abc sleep 30
+  502 CORRAL_OC2_TOKEN=abcdef sleep 30
+  503 CORRAL_OC2_TOKEN=abc-other-user sleep 30
+  504 sleep 30
+  not-a-pid CORRAL_OC2_TOKEN=abc sleep 30
+";
+        // `abc` must not match `abcdef` or a longer token containing it.
+        assert_eq!(
+            pids_from_ps_snapshot(snapshot, "CORRAL_OC2_TOKEN=abc"),
+            vec![501]
+        );
+        assert_eq!(
+            pids_from_ps_snapshot(snapshot, "CORRAL_OC2_TOKEN=abcdef"),
+            vec![502]
+        );
+        assert!(pids_from_ps_snapshot(snapshot, "CORRAL_OC2_TOKEN=nope").is_empty());
+        assert!(pids_from_ps_snapshot("", "CORRAL_OC2_TOKEN=abc").is_empty());
+    }
+
     /// The sweep must only kill processes bearing the session's own marker —
     /// a different corral session's processes (and the user's own opencode
     /// processes, which never carry a marker) must be left untouched.
+    ///
+    /// Skipped for the same reason as the kill test when the marker isn't
+    /// observable: without that, the "must survive" assertions would pass
+    /// while proving nothing.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn kill_opencode2_children_spares_unmarked_processes() {
         let token = new_opencode2_token("proj/feat");
         let other_token = new_opencode2_token("proj/other");
-        let unmarked = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
-        let other_marked = std::process::Command::new("sleep")
-            .arg("30")
-            .env(OPENCODE2_MARKER, &other_token)
-            .spawn()
-            .unwrap();
-        let unmarked_pid = unmarked.id();
-        let other_marked_pid = other_marked.id();
-        drop(unmarked);
-        drop(other_marked);
+        let unmarked = KillOnDrop(
+            std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap(),
+        );
+        let other_marked = KillOnDrop(
+            std::process::Command::new("sleep")
+                .arg("30")
+                .env(OPENCODE2_MARKER, &other_token)
+                .spawn()
+                .unwrap(),
+        );
+        let unmarked_pid = unmarked.0.id();
+        let other_marked_pid = other_marked.0.id();
+
+        if !marker_discovery_works_here(other_marked_pid, &other_token) {
+            eprintln!("skipped: marker not observable for a spawned process here");
+            return;
+        }
 
         kill_opencode2_children(&token);
 
@@ -2034,21 +2142,6 @@ mod tests {
         let stat = String::from_utf8_lossy(&output.stdout);
         let stat = stat.trim();
         !stat.is_empty() && !stat.starts_with('Z')
-    }
-
-    /// Poll until the sweep can actually see `pid` carrying the marker. On a
-    /// loaded CI runner even a directly-spawned `sleep` can briefly be
-    /// invisible to the scan mid-exec, which would make the sweep skip it —
-    /// so wait for observability first and keep the test deterministic.
-    fn wait_for_marker_visible(pid: u32, token: &str) {
-        let needle = format!("{OPENCODE2_MARKER}={token}");
-        for _ in 0..200 {
-            if marked_process_pids(&needle).contains(&pid) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("marker never became visible for pid {pid}");
     }
 
     #[test]

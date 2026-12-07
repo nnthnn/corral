@@ -196,7 +196,12 @@ mod tests {
 
         let path = create_at(parent.path(), "myapp").unwrap();
 
-        assert_eq!(path, parent.path().join("myapp"));
+        // `create_at` canonicalizes on purpose (see its doc comment), and on
+        // macOS a `$TMPDIR` under `/var` resolves through the `/private/var`
+        // symlink — so compare against the canonical spelling, not the
+        // tempdir's raw path. The relative-`parent` test below does the same.
+        let expected = std::fs::canonicalize(parent.path()).unwrap().join("myapp");
+        assert_eq!(path, expected);
         assert!(path.is_dir());
         assert_eq!(
             git::git(&path, &["branch", "--show-current"]).unwrap(),
@@ -252,7 +257,8 @@ mod tests {
 
         let path = create_at(parent.path(), "myapp").unwrap();
 
-        assert_eq!(path, existing);
+        // Canonicalized, for the same `/private/var` reason as above.
+        assert_eq!(path, std::fs::canonicalize(&existing).unwrap());
         assert_eq!(commit_count(&path), "1");
     }
 

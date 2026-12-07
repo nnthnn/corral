@@ -1,0 +1,41 @@
+# AGENTS.md: "Every xterm `FitAddon` parent (the element passed to
+# `term.open()`) must be `box-sizing: content-box`". FitAddon sizes the
+# terminal from `getComputedStyle(parent).height`/`.width`, which for a
+# `border-box` element includes its padding — the row count rounds up by one
+# near a cell boundary and the last row gets clipped (a vanished pi status
+# line).
+#
+# `.xterm-fit` in `src/styles.css` forces `content-box`. This rule catches a
+# Tailwind `box-border` utility added in the same class list as `xterm-fit`,
+# which is how that guarantee would get silently undone.
+#
+# Writing this needed three ast-grep details:
+#
+#   * the language is `Tsx`, not `TypeScript` — a plain `.ts` file doesn't get
+#     the JSX grammar, and `string_fragment` inside JSX attributes only exists
+#     under the TSX parser;
+#   * two `regex` rules on the same node are ANDed, so one rule can require
+#     both tokens. Each is anchored with `(^|\s)` … `(\s|$)` because Rust's
+#     `regex` crate has no lookaround, and a bare `\bxterm-fit\b` would also
+#     match the lookalike class `my-xterm-fit`;
+#   * `regex` runs over the node's text, and a `string_fragment` is a single
+#     string literal, so a match can't span two different strings.
+#
+# The other half of the convention — "a padded terminal container must claim
+# `xterm-fit`" — is not expressible (it needs to require one token and forbid
+# another in the same string). That half stays a review item; the `.xterm-fit`
+# comment in src/styles.css lists the three containers.
+# SG-COVERS: src/styles.css | .xterm-fit | 0
+
+id: ts-xterm-fit-with-border-box
+language: Tsx
+severity: error
+message: >-
+  `xterm-fit` requires `box-sizing: content-box`. A `box-border` utility in the
+  same class list makes FitAddon size the grid from the padding-inclusive box,
+  which clips the last terminal row.
+rule:
+  all:
+    - kind: string_fragment
+    - regex: '(^|\s)xterm-fit(\s|$)'
+    - regex: '(^|\s)box-border(\s|$)'
