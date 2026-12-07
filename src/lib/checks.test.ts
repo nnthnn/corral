@@ -181,6 +181,8 @@ describe("fetchPrDetails", () => {
     expect(useStore.getState().prByWtId.get("corral/hulling")).toEqual({
       info: prInfo,
       details,
+      // Which version of the PR these details answered for.
+      pendingFor: "7:open",
     });
   });
 
@@ -275,7 +277,14 @@ describe("mergePr", () => {
       .mockResolvedValueOnce({ outcome: "merged" })
       .mockResolvedValueOnce({ ...open, state: "merged" });
     await mergePr(wt);
-    expect(invoke).toHaveBeenCalledTimes(3);
+    // `merge_pr`, then the forced sync's `pr_status` — and deliberately no
+    // `pr_details`: the PR is now merged, and a merged PR's details are never
+    // rendered (`resolvePr` withholds them), so paying for `gh pr view` there
+    // would buy nothing.
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(invoke).mock.calls.some(([c]) => c === "pr_details")).toBe(
+      false,
+    );
     expect(
       useStore.getState().prByWtId.get("corral/hulling")?.info?.state,
     ).toBe("merged");

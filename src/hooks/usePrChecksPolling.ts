@@ -39,9 +39,11 @@ const FAILED_DETAILS_BACKOFF_TICKS = 5;
  * the same eventual-consistency reason: `gh pr view` can briefly report "no
  * pull requests found" for a just-created PR, and this is the only thing
  * that retries it without a manual refresh. "Missing" is `prDetailsMissing`,
- * and a *failed* details fetch is parked for a few ticks so a persistent
- * error (`gh` unauthenticated, rate-limited) can't turn every poll into an
- * extra `gh pr view`.
+ * which stops saying so the moment any answer for this PR version lands —
+ * a `null` one included (`PrEntry.pendingFor`), since asking again would only
+ * repeat it. A *failed* details fetch is parked for a few ticks so a
+ * persistent error (`gh` unauthenticated, rate-limited) can't turn every poll
+ * into an extra `gh pr view`.
  *
  * Only meant to be mounted once, for the currently active/focused
  * workspace (`MainHeadActions` renders unconditionally whenever a workspace
@@ -87,7 +89,7 @@ export function usePrChecksPolling(wt: Worktree | null, prOpen: boolean) {
       if (detailsInFlight) return;
       if (!prDetailsMissing(wt, useStore.getState().prByWtId)) return;
       detailsInFlight = true;
-      syncPr(wt).then(({ details }) => {
+      syncPr(wt).then(({ details, stored }) => {
         detailsInFlight = false;
         if (details) {
           detailsBackoff = 0;
@@ -96,10 +98,10 @@ export function usePrChecksPolling(wt: Worktree | null, prOpen: boolean) {
         // A dropped write (`stored: false`) is not a failed fetch: a newer
         // sync owns this worktree and its answer — with details, if it got
         // them — is already in the store. Parking on that would delay the
-        // retry for a PR someone else just fetched.
-        if (!useStore.getState().prByWtId.has(id)) {
-          detailsBackoff = FAILED_DETAILS_BACKOFF_TICKS;
-        }
+        // retry for a PR someone else just fetched. Anything else that ended
+        // without details is a fetch that errored (or a status fetch with no
+        // usable record behind it), and is worth parking.
+        if (stored) detailsBackoff = FAILED_DETAILS_BACKOFF_TICKS;
       });
     };
     fetchPrChecks(wt);

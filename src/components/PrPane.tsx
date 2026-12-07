@@ -23,7 +23,7 @@ import {
   fetchPrChecks,
   markPrReady,
 } from "../lib/checks";
-import { type ResolvedPr, resolvePr, syncPr } from "../lib/pr";
+import { isLivePr, type ResolvedPr, resolvePr, syncPr } from "../lib/pr";
 import { useStore } from "../store";
 import type {
   CheckRun,
@@ -385,29 +385,43 @@ interface LastSync {
   /** `syncPr` couldn't answer `pr_status` (a forced read while `gh` is down,
    * say), so nothing about the PR was learned or re-confirmed. */
   statusFailed: boolean;
-  /** `pr_status` answered, but this refresh ended without usable details —
-   * a failed `pr_details`, or a confirmed "no PR". This is `PrSyncResult.details`,
-   * *not* "the record went unwritten": a dropped write whose fetch succeeded
-   * leaves `details: true`, and the store's own record already says whatever
-   * landed instead, so it isn't a failure of *this* refresh to report. */
-  noDetails: boolean;
+  /** `pr_status` answered but this refresh ended without usable details.
+   * That is two different things, and the store can't tell them apart on its
+   * own — both leave `details` null — so the result says which:
+   * `detailsFailed` for a `pr_details` that errored, `answeredNull` for one
+   * that succeeded and answered "nothing" (GitHub's transient "no pull
+   * requests found", which `syncPr` reports as `details: true`, the same as a
+   * confirmation). Neither is "the record went unwritten": a dropped write
+   * whose fetch succeeded leaves `details: true`, and the store's own record
+   * already says whatever landed instead. */
+  detailsFailed: boolean;
+  answeredNull: boolean;
   /** `fetchPrChecks` failed. */
   checksFailed: boolean;
 }
 
+/** The part of `LastSync` `prDetailsState` reads — kept separate so tests can
+ * reason about the rule without carrying a worktree id. */
+type LastSyncOutcome = Pick<
+  LastSync,
+  "statusFailed" | "detailsFailed" | "answeredNull"
+>;
+
 /** What the header and the description/comments sections are entitled to say
- * about a PR whose `details` are `null`. Three states look identical in the
+ * about a PR whose `details` are `null`. Several states look identical in the
  * resolved record; what tells them apart is what the *refresh* said:
  *
- * - `missing`: a PR exists but there are no details for it, and nothing says
- *   the fetch failed — first paint, or the poll saw the PR before the live
- *   one ran. A fetch is (still) on its way, so "Loading…" is honest.
+ * - `missing`: a live PR exists but there are no details for it, and nothing
+ *   says the fetch failed — first paint, or the poll saw the PR before the
+ *   live one ran. A fetch is (still) on its way, so "Loading…" is honest.
  * - `failed`: a refresh ran and ended without details — either its
  *   `pr_details` failed while `pr_status` answered, or `pr_status` itself
  *   failed with nothing retained to fall back on. The one state that can't
  *   recover on its own, so it gets its own caption instead of claiming to be
  *   loading forever.
- * - `none`: a confirmed "no PR" (`known && info === null`). Nothing is owed.
+ * - `none`: nothing is owed — a confirmed "no PR" (`known && info === null`),
+ *   a merged/closed one whose details `resolvePr` withholds by design, or a
+ *   PR whose details fetch settled by answering "nothing".
  * - `unknown`: nothing has heard anything yet.
  *
  * `details` itself is the source of truth wherever it exists, however old: a
@@ -424,11 +438,23 @@ export type PrDetailsState =
 
 export function prDetailsState(
   resolution: Pick<ResolvedPr, "info" | "details" | "known">,
-  last: { statusFailed: boolean; noDetails: boolean } | null,
+  last: LastSyncOutcome | null,
 ): PrDetailsState {
   if (resolution.details) return "ready";
+  if (resolution.info && !isLivePr(resolution.info)) {
+    // Merged or closed: `resolvePr` withholds its details by design, so
+    // nothing is missing and nothing is on its way. Saying "Loading…" here is
+    // exactly the infinite spinner this branch set out to kill.
+    return "none";
+  }
   if (resolution.info) {
-    return last?.statusFailed || last?.noDetails ? "failed" : "missing";
+    if (last?.statusFailed || last?.detailsFailed) return "failed";
+    // A settled refresh that answered "nothing" for a PR `pr_status` names
+    // has no answer left to wait for (the poll stops asking — see
+    // `PrEntry.pendingFor`), so this is the same nothing-owed state as a
+    // confirmed "no PR" rather than an endless "Loading…".
+    if (last?.answeredNull) return "none";
+    return "missing";
   }
   return resolution.known ? "none" : "unknown";
 }
@@ -518,13 +544,28 @@ export function PrPane({
         // while the tab is still mounted), and reading `pr`'s fields later —
         // or handing `pr` itself to `setLastSync` and reading it from the
         // state object in render — ties the outcome to a mutable object's
-        // read timing. Two booleans are all the pane ever needs.
-        setLastSync({
-          id,
-          statusFailed: pr.info === undefined,
-          noDetails: !pr.details,
-          checksFailed: !checksOk,
-        });
+        // read timing. `statusFailed` + `detailsFailed` + `answeredNull` is
+        // everything the pane ever needs: `!pr.details` alone can't tell a
+        // failed fetch from one that answered "nothing".
+        //
+        // A write *dropped* in favour of a newer sync's says nothing about
+        // the pane, so it records nothing — but a dropped write is not a
+        // failed fetch, which also stores nothing and is exactly what these
+        // captions exist for.
+        const dropped = !pr.stored && pr.info !== undefined;
+        if (!dropped) {
+          const hasPr = pr.info != null;
+          setLastSync({
+            id,
+            statusFailed: pr.info === undefined,
+            detailsFailed: hasPr && !pr.details,
+            // A PR named by `pr_status` whose details fetch succeeded and
+            // answered "nothing": `details` is true for that, `false` for a
+            // fetch that errored, so the two are already told apart.
+            answeredNull: hasPr && pr.details,
+            checksFailed: !checksOk,
+          });
+        }
         setRefreshing(false);
       },
     );
@@ -572,10 +613,12 @@ export function PrPane({
   // The confirmed-"no PR" case is deliberately included even though nothing
   // is rendered for it: the record's claim ("asked, and there is no PR") may
   // be out of date (the PR could have been opened since) and this refresh
-  // just failed to re-confirm it.
+  // just failed to re-confirm it. A settle that *answered* "nothing" is not a
+  // failure, though — it's an answer, and one the poll won't re-ask for.
   const refreshError =
     !!last &&
-    ((prKnown && (last.statusFailed || last.noDetails)) || last.checksFailed);
+    ((prKnown && (last.statusFailed || last.detailsFailed)) ||
+      last.checksFailed);
 
   const failed = checkList.filter(
     (c) => c.bucket === "fail" || c.bucket === "cancel",
@@ -837,9 +880,11 @@ export function PrPane({
             // A PR that exists, whose title hasn't arrived. Never "Loading…"
             // unconditionally: the number and status are already known, and
             // when the details fetch failed that is the recoverable state the
-            // caption below describes.
+            // caption below describes — and a merged/closed PR has no title
+            // coming at all (`resolvePr` withholds it), so it isn't loading
+            // either.
             <h2 className="min-w-0 text-xl font-semibold leading-tight">
-              {detailsState === "failed" ? "Pull request" : "Loading…"}
+              {detailsState === "missing" ? "Loading…" : "Pull request"}
               <span className="font-normal text-muted"> #{prInfo.number}</span>
             </h2>
           ) : (
@@ -1048,9 +1093,12 @@ export function PrPane({
         ) : (
           <p className="text-sub text-muted">
             {/* No description card to show: say why, rather than draw an
-                empty one. Only captioned once a PR exists — with none, the
-                pane's empty-summary below is the whole story. */}
+                empty one. Only captioned for a live PR whose details are on
+                their way or failed — with no PR, a confirmed "no PR", or a
+                merged/closed one, there is nothing owed and the summary above
+                is the whole story. */}
             {prInfo &&
+              isLivePr(prInfo) &&
               (detailsState === "failed"
                 ? detailsCaption
                 : "Loading the description…")}

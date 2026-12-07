@@ -1317,30 +1317,71 @@ describe("PrPane loading vs failed vs none", () => {
 
 describe("prDetailsState", () => {
   const known = { known: true, details: null };
+  /** A settled refresh whose `pr_status` and `pr_details` both answered. */
+  const settled = {
+    statusFailed: false,
+    detailsFailed: false,
+    answeredNull: false,
+  };
 
   it("reads a present details record as ready, however the refresh went", () => {
     expect(
       prDetailsState(
         { ...known, info: PR_INFO, details },
-        { statusFailed: true, noDetails: true },
+        { ...settled, statusFailed: true, detailsFailed: true },
       ),
     ).toBe("ready");
   });
 
-  it("separates a still-loading PR from one whose details fetch failed", () => {
+  it("says Loading while a live PR's details are still on their way", () => {
     expect(prDetailsState({ ...known, info: PR_INFO }, null)).toBe("missing");
+  });
+
+  it("reads a failed status or details fetch as failed", () => {
     expect(
       prDetailsState(
         { ...known, info: PR_INFO },
-        { statusFailed: false, noDetails: true },
+        {
+          ...settled,
+          statusFailed: true,
+        },
       ),
     ).toBe("failed");
     expect(
       prDetailsState(
         { ...known, info: PR_INFO },
-        { statusFailed: true, noDetails: false },
+        {
+          ...settled,
+          detailsFailed: true,
+        },
       ),
     ).toBe("failed");
+  });
+
+  it("reads a settled refresh that answered no details as none, not failed", () => {
+    // `syncPr` reports `pr_details`'s `null` as a success, so a refresh that
+    // answered "nothing" for a PR `pr_status` names has no answer left to
+    // wait for — it's the same nothing-owed state as a confirmed "no PR", and
+    // must not spin on "Loading…" or claim a failure to retry.
+    expect(
+      prDetailsState(
+        { ...known, info: PR_INFO },
+        {
+          ...settled,
+          answeredNull: true,
+        },
+      ),
+    ).toBe("none");
+  });
+
+  it("reads a merged or closed PR as none: its details are withheld by design", () => {
+    // `resolvePr` never exposes details for a resolved PR, so without this a
+    // PR merged while its tab was open would say "Loading…" indefinitely.
+    for (const state of ["merged", "closed"] as const) {
+      expect(
+        prDetailsState({ ...known, info: { ...PR_INFO, state } }, null),
+      ).toBe("none");
+    }
   });
 
   it("reads a confirmed no-PR as none, not as unfinished work", () => {
@@ -1348,7 +1389,7 @@ describe("prDetailsState", () => {
     expect(
       prDetailsState(
         { ...known, info: null },
-        { statusFailed: true, noDetails: false },
+        { ...settled, statusFailed: true },
       ),
     ).toBe("none");
   });
