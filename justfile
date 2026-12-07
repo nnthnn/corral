@@ -1,3 +1,10 @@
+# Pass recipe arguments through to a shebang (`#!/usr/bin/env bash`) body as
+# real argv, so `format` can read them as `"$@"` instead of a `{{files}}`
+# interpolation that splits on whitespace — a path with a space in it then
+# formats instead of being silently skipped. `{{param}}` interpolation still
+# works everywhere else; this only adds `$@` for recipe-parameter names.
+set positional-arguments
+
 default:
     @just --list
 
@@ -46,14 +53,21 @@ fmt:
 
 # Format only the given files, in place (what the pre-commit hook runs).
 #
-# Runs from the repo root, so pass repo-relative paths.
+# Runs from the repo root, so pass repo-relative paths. Paths arrive as real
+# argv (`set positional-arguments`, read as `"$@"`), never through a
+# `{{files}}` interpolation that would split on whitespace, so a name
+# containing a space is formatted rather than silently skipped.
 #
-# The hook passes the staged paths; the formatter setup lives here rather than
-# in the hook: Rust goes through `rustfmt` (not `cargo fmt`, which formats every
-# target rather than the files named) with the workspace edition read from
-# Cargo.toml, because rustfmt invoked directly doesn't read it; frontend goes
-# through `biome check --write`, which also applies assist actions (e.g.
-# organizeImports) where plain `biome format --write` wouldn't.
+# The formatter setup lives here rather than in the hook: Rust goes through
+# `rustfmt` (not `cargo fmt`, which formats every target rather than the files
+# named) with the workspace edition read from Cargo.toml, because rustfmt
+# invoked directly doesn't read it; frontend goes through `biome check --write`,
+# which also applies assist actions (e.g. organizeImports) where plain
+# `biome format --write` wouldn't.
+#
+# Formatters run per file so one unparseable file doesn't stop the rest from
+# being formatted (and thus re-staged); the recipe still exits nonzero if any
+# file failed.
 #
 # `biome.json`'s `files.includes` excludes `src-tauri`, and biome exits nonzero
 # when every path it's given is ignored by its own config — so src-tauri files
@@ -61,28 +75,28 @@ fmt:
 format *files:
     #!/usr/bin/env bash
     set -euo pipefail
-    rust_files=()
-    frontend_files=()
-    for f in {{files}}; do
+    edition=""
+    failed=0
+    for f in "$@"; do
         [[ -f "$f" ]] || continue
         case "$f" in
-            *.rs) rust_files+=("$f") ;;
+            *.rs)
+                if [[ -z "$edition" ]]; then
+                    edition="$(sed -n 's/^edition = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+                    if [[ -z "$edition" ]]; then
+                        echo "just format: could not read 'edition' from Cargo.toml" >&2
+                        exit 1
+                    fi
+                fi
+                rustfmt --edition "$edition" "$f" || failed=1
+                ;;
             src-tauri/*) ;;
-            *.ts | *.tsx | *.js | *.jsx | *.json | *.css) frontend_files+=("$f") ;;
+            *.ts | *.tsx | *.js | *.jsx | *.json | *.css)
+                pnpm exec biome check --write "$f" >/dev/null || failed=1
+                ;;
         esac
     done
-
-    if [[ ${#rust_files[@]} -gt 0 ]]; then
-        edition="$(sed -n 's/^edition = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
-        if [[ -z "$edition" ]]; then
-            echo "just format: could not read 'edition' from Cargo.toml" >&2
-            exit 1
-        fi
-        rustfmt --edition "$edition" "${rust_files[@]}"
-    fi
-    if [[ ${#frontend_files[@]} -gt 0 ]]; then
-        pnpm exec biome check --write "${frontend_files[@]}" >/dev/null
-    fi
+    exit "$failed"
 
 # Check formatting + assist actions (e.g. import order) without writing (CI)
 fmt-check:

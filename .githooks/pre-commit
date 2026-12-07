@@ -7,24 +7,52 @@
 # the whole working-tree file, so unstaged hunks in that file ride along into
 # the commit too — same tradeoff most format-on-commit hooks make.
 #
-# The formatting itself is `just format <files>` — the hook only picks the
-# staged paths and re-stages what changed, so the formatter setup (rustfmt's
-# edition, biome's assist actions, the src-tauri exclusion) lives in one place.
+# The formatting itself is `just format` — the hook only picks the staged paths
+# and re-stages the ones it may have rewritten, so the formatter setup
+# (rustfmt's edition, biome's assist actions, the src-tauri exclusion) lives in
+# one place. Paths go to `just` via `xargs` one argv element at a time (adding
+# only what the recipe would actually touch, so `just` is never invoked with no
+# formattable file and never gets a path it would have to refuse), then the
+# re-stage re-adds exactly that list — never the whole staged set, which would
+# undo a `git rm --cached`.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-# Paths with spaces would be split by the unquoted expansion below; `just
-# format` is a file-list recipe, and corral has none.
-staged="$(git diff --cached --name-only --diff-filter=ACMR)"
-if [[ -z "$staged" ]]; then
+if ! command -v just >/dev/null 2>&1; then
+    echo "pre-commit: 'just' not found on PATH — see AGENTS.md (Bootstrap)" >&2
+    exit 1
+fi
+
+# biome.json's `files.includes` excludes `src-tauri` entirely, and biome exits
+# nonzero if every path it's given is ignored by its own config — so skip
+# src-tauri here rather than pass it files it'll refuse to touch. Deleted or
+# renamed-away paths are skipped too (rustfmt/biome can't read them, and they
+# aren't in the index any more).
+paths=()
+while IFS= read -r -d '' f; do
+    [[ -f "$f" ]] || continue
+    case "$f" in
+        *.rs) ;;
+        src-tauri/*) continue ;;
+        *.ts | *.tsx | *.js | *.jsx | *.json | *.css) ;;
+        *) continue ;;
+    esac
+    paths+=("$f")
+done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+
+if [[ ${#paths[@]} -eq 0 ]]; then
     exit 0
 fi
 
-# `just format` skips anything it doesn't recognise or can't read, so passing
-# every staged path is fine; it only touches what it can format.
-# shellcheck disable=SC2086
-just format $staged
+status=0
+printf '%s\0' "${paths[@]}" | xargs -0 just format || status=$?
 
-# Re-stage whatever the formatter touched, so it's part of this commit.
-# shellcheck disable=SC2086
-git add -- $staged
+# Re-stage only what the formatter could have written, so it's part of this
+# commit. The formatter may have partially succeeded before failing, so this
+# runs even when `status` is nonzero.
+git add -- "${paths[@]}"
+
+if [[ $status -ne 0 ]]; then
+    echo "pre-commit: formatting failed, aborting commit" >&2
+    exit "$status"
+fi
