@@ -1,7 +1,7 @@
 import { FolderGit2, FolderPlus, Loader2, Plus } from "lucide-react";
 import buckBodyFront from "../assets/buck/buck-body-front.png";
 import { agentButtonLabel, startAgent } from "../lib/agent-actions";
-import { resolvePr } from "../lib/pr";
+import { settledPrInfo } from "../lib/pr";
 import { addProject, openNewProjectDialog } from "../lib/projects";
 import { focusFirstProjectCreate, openDeleteDialog } from "../lib/worktrees";
 import { useStore } from "../store";
@@ -76,7 +76,14 @@ export function Detail({
     wt ? s.justMergedIds.has(wtId(wt)) : false,
   );
   const prByWtId = useStore((s) => s.prByWtId);
-  const prInfo = wt ? resolvePr(wt, prByWtId).info : null;
+  // The PR this view may act on — the live record, or a poll-reported *merge*
+  // even without one (see `settledPrInfo`). A poll-reported open PR is still
+  // not trusted here: it could hide a merge, and this view would then say "No
+  // agent in this pen." instead of offering Remove (DEV-81). The selected
+  // worktree's own `syncPr` is on its way; the merged arm is the only thing
+  // that doesn't have to wait for it, because a `gh` that keeps failing
+  // (unauthenticated, offline) or a local-only worktree never sends one.
+  const prInfo = wt ? settledPrInfo(wt, prByWtId) : null;
   const projects = useStore((s) => s.projects);
   const starting =
     useStore((s) => (wt ? s.startingIds.has(wtId(wt)) : false)) ||

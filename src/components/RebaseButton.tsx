@@ -1,5 +1,5 @@
 import { Loader2 } from "lucide-react";
-import { resolvePr } from "../lib/pr";
+import { pollSaysMerged, prRecordKnown, settledPrInfo } from "../lib/pr";
 import { askClaudeToRebase, rebaseWorktree } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { PrInfo, Worktree } from "../types";
@@ -65,7 +65,15 @@ export function RebaseButton({
   const rebasing = useStore((s) => s.rebasingIds.has(id));
   const justMerged = useStore((s) => s.justMergedIds.has(id));
   const prByWtId = useStore((s) => s.prByWtId);
-  const prInfo = resolvePr(wt, prByWtId).info;
+  // Patience only: with no live record this app-run *and* no poll-reported
+  // merge (`pollSaysMerged`), wait for the record's own `syncPr` (DEV-81)
+  // rather than act on a poll-reported open PR that could hide a merge. The
+  // merged arm isn't a leak past that gate — a merged PR has nothing left to
+  // rebase, so `rebaseButtonState` below hides the button anyway.
+  if (!prRecordKnown(wt, prByWtId) && !pollSaysMerged(wt, prByWtId)) {
+    return null;
+  }
+  const prInfo = settledPrInfo(wt, prByWtId);
   const state = rebaseButtonState(wt, prInfo, justMerged);
 
   if (state.kind === "hidden") return null;

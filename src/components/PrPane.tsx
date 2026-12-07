@@ -23,7 +23,13 @@ import {
   fetchPrChecks,
   markPrReady,
 } from "../lib/checks";
-import { type ResolvedPr, resolvePr, syncPr } from "../lib/pr";
+import {
+  isLivePr,
+  prDetailsMissing,
+  type ResolvedPr,
+  resolvePr,
+  syncPr,
+} from "../lib/pr";
 import { useStore } from "../store";
 import type {
   CheckRun,
@@ -385,29 +391,43 @@ interface LastSync {
   /** `syncPr` couldn't answer `pr_status` (a forced read while `gh` is down,
    * say), so nothing about the PR was learned or re-confirmed. */
   statusFailed: boolean;
-  /** `pr_status` answered, but this refresh ended without usable details —
-   * a failed `pr_details`, or a confirmed "no PR". This is `PrSyncResult.details`,
-   * *not* "the record went unwritten": a dropped write whose fetch succeeded
-   * leaves `details: true`, and the store's own record already says whatever
-   * landed instead, so it isn't a failure of *this* refresh to report. */
-  noDetails: boolean;
+  /** `pr_status` answered but this refresh ended without usable details.
+   * That is two different things, and the store can't tell them apart on its
+   * own — both leave `details` null — so the result says which:
+   * `detailsFailed` for a `pr_details` that errored, `answeredNull` for one
+   * that succeeded and answered "nothing" (GitHub's transient "no pull
+   * requests found", which `syncPr` reports as `details: true`, the same as a
+   * confirmation). Neither is "the record went unwritten": a dropped write
+   * whose fetch succeeded leaves `details: true`, and the store's own record
+   * already says whatever landed instead. */
+  detailsFailed: boolean;
+  answeredNull: boolean;
   /** `fetchPrChecks` failed. */
   checksFailed: boolean;
 }
 
+/** The part of `LastSync` `prDetailsState` reads — kept separate so tests can
+ * reason about the rule without carrying a worktree id. */
+type LastSyncOutcome = Pick<
+  LastSync,
+  "statusFailed" | "detailsFailed" | "answeredNull"
+>;
+
 /** What the header and the description/comments sections are entitled to say
- * about a PR whose `details` are `null`. Three states look identical in the
+ * about a PR whose `details` are `null`. Several states look identical in the
  * resolved record; what tells them apart is what the *refresh* said:
  *
- * - `missing`: a PR exists but there are no details for it, and nothing says
- *   the fetch failed — first paint, or the poll saw the PR before the live
- *   one ran. A fetch is (still) on its way, so "Loading…" is honest.
+ * - `missing`: a live PR exists but there are no details for it, and nothing
+ *   says the fetch failed — first paint, or the poll saw the PR before the
+ *   live one ran. A fetch is (still) on its way, so "Loading…" is honest.
  * - `failed`: a refresh ran and ended without details — either its
  *   `pr_details` failed while `pr_status` answered, or `pr_status` itself
  *   failed with nothing retained to fall back on. The one state that can't
  *   recover on its own, so it gets its own caption instead of claiming to be
  *   loading forever.
- * - `none`: a confirmed "no PR" (`known && info === null`). Nothing is owed.
+ * - `none`: nothing is owed — a confirmed "no PR" (`known && info === null`),
+ *   a merged/closed one whose details `resolvePr` withholds by design, or a
+ *   PR whose details fetch settled by answering "nothing".
  * - `unknown`: nothing has heard anything yet.
  *
  * `details` itself is the source of truth wherever it exists, however old: a
@@ -424,11 +444,23 @@ export type PrDetailsState =
 
 export function prDetailsState(
   resolution: Pick<ResolvedPr, "info" | "details" | "known">,
-  last: { statusFailed: boolean; noDetails: boolean } | null,
+  last: LastSyncOutcome | null,
 ): PrDetailsState {
   if (resolution.details) return "ready";
+  if (resolution.info && !isLivePr(resolution.info)) {
+    // Merged or closed: `resolvePr` withholds its details by design, so
+    // nothing is missing and nothing is on its way. Saying "Loading…" here is
+    // exactly the infinite spinner this branch set out to kill.
+    return "none";
+  }
   if (resolution.info) {
-    return last?.statusFailed || last?.noDetails ? "failed" : "missing";
+    if (last?.statusFailed || last?.detailsFailed) return "failed";
+    // A settled refresh that answered "nothing" for a PR `pr_status` names
+    // has no answer left to wait for (the poll stops asking — see
+    // `PrEntry.pendingFor`), so this is the same nothing-owed state as a
+    // confirmed "no PR" rather than an endless "Loading…".
+    if (last?.answeredNull) return "none";
+    return "missing";
   }
   return resolution.known ? "none" : "unknown";
 }
@@ -518,13 +550,33 @@ export function PrPane({
         // while the tab is still mounted), and reading `pr`'s fields later —
         // or handing `pr` itself to `setLastSync` and reading it from the
         // state object in render — ties the outcome to a mutable object's
-        // read timing. Two booleans are all the pane ever needs.
-        setLastSync({
-          id,
-          statusFailed: pr.info === undefined,
-          noDetails: !pr.details,
-          checksFailed: !checksOk,
-        });
+        // read timing. `statusFailed` + `detailsFailed` + `answeredNull` is
+        // everything the pane ever needs: `!pr.details` alone can't tell a
+        // failed fetch from one that answered "nothing".
+        //
+        // A write *dropped* in favour of a newer sync's says nothing about
+        // the pane, so it records nothing — but a dropped write is not a
+        // failed fetch, which also stores nothing and is exactly what these
+        // captions exist for. Keep the two apart: a failed `pr_status` is
+        // reported with `info: undefined`, a dropped one with a real (or
+        // `null`) `info`. Known-PR booleans are all false without a PR, so
+        // one object covers "no PR", "no usable details" and "no answer yet"
+        // without a second state to forget to clear.
+        const statusFailed = pr.info === undefined;
+        const dropped = !pr.stored && !statusFailed;
+        if (!dropped) {
+          const hasPr = pr.info != null;
+          setLastSync({
+            id,
+            statusFailed,
+            detailsFailed: hasPr && !pr.details,
+            // A PR named by `pr_status` whose details fetch succeeded and
+            // answered "nothing": `details` is true for that, `false` for a
+            // fetch that errored, so the two are already told apart.
+            answeredNull: hasPr && pr.details,
+            checksFailed: !checksOk,
+          });
+        }
         setRefreshing(false);
       },
     );
@@ -555,27 +607,36 @@ export function PrPane({
     { info: prInfo, details, known: prKnown },
     last,
   );
-  // Why there's no details card or comment list, in place of one. `failed`
-  // says so plainly (and points at the recoveries: Refresh, `gh` auth); the
-  // other cases are a fetch still on its way.
+  // Why there's no details card or comment list, in place of one — `null`
+  // when there is nothing to say (nothing owed yet heard, a merged/closed PR
+  // whose details are withheld by design, a confirmed "no PR", or a settled
+  // "nothing" answer). `failed` names the recovery (Refresh, `gh` auth);
+  // `missing` is a fetch still on its way.
   const detailsCaption =
     detailsState === "failed"
       ? "Couldn't load the description and comments. Check your connection and `gh` auth, then use Refresh."
-      : "Loading the description and comments…";
-  // "Couldn't refresh" in the banner only when something known is on screen
-  // to be stale: a PR to show (whether its status or its details failed to
-  // arrive), a `pr_checks` failure, or a confirmed "no PR" a failed status
-  // fetch can't re-confirm. A failure with nothing heard of yet is the normal
+      : detailsState === "missing"
+        ? "Loading the description and comments…"
+        : null;
+  // The description's own, shorter line for the same two states — "and
+  // comments" belongs beside the comment list, not under an empty body.
+  const descriptionCaption =
+    detailsState === "failed" ? detailsCaption : "Loading the description…";
+  // "Couldn't refresh" in the banner only when something on screen is stale or
+  // in doubt: a PR to show whose status or details failed to arrive, or a
+  // `pr_checks` failure. A failure with nothing heard of yet is the normal
   // state of a worktree nobody has pushed — the header's own caption covers
   // it without an error tone.
   //
-  // The confirmed-"no PR" case is deliberately included even though nothing
-  // is rendered for it: the record's claim ("asked, and there is no PR") may
-  // be out of date (the PR could have been opened since) and this refresh
-  // just failed to re-confirm it.
+  // Two things it deliberately doesn't claim: a settled "nothing" answer (not
+  // a failure — the poll won't re-ask, and the pane says so), and a
+  // merged/closed PR's missing details, which `resolvePr` withholds and
+  // `syncPr` never asks for. Only a PR that is actually rendered can be
+  // stale, so `prInfo` is the whole test.
   const refreshError =
     !!last &&
-    ((prKnown && (last.statusFailed || last.noDetails)) || last.checksFailed);
+    ((!!prInfo && (last.statusFailed || last.detailsFailed)) ||
+      last.checksFailed);
 
   const failed = checkList.filter(
     (c) => c.bucket === "fail" || c.bucket === "cancel",
@@ -804,15 +865,47 @@ export function PrPane({
   // gate merges) still earn the column, since there's a reviewer to list.
   const showApprovals = reviewDecision !== "" || reviewers.size > 0;
 
+  // Whether to draw a Checks column. `checksKnown` is the honest evidence for
+  // a *count* ("3/3 passed"), but before any fetch answers the column can
+  // still say "Loading…" — which is what its spinner and `checksLoading` are
+  // for, and what the header's own "Loading checks…" verdict refers to.
+  // Drawing nothing until a fetch lands made the column pop in on first open
+  // (and hid it entirely for a repo with no CI, whose fetch is empty but
+  // settled). Only a merged/closed PR loses the column, since nothing
+  // refetches its checks and nothing there is actionable. The expanded list
+  // below says "Loading checks…" rather than "No checks reported yet." until
+  // `checksKnown`, or an unfetched list would claim the repo has no CI.
+  const showChecks = checksKnown || (!!prInfo && isLivePr(prInfo));
+
   // The Comments column's detail. `comments.length` counts a *known* answer
   // only: before this PR's details land, or when their fetch failed, an empty
-  // list is not "0 comments" — say which it is instead.
-  const commentsCount =
-    detailsState === "ready"
-      ? `${comments.length} comment${comments.length === 1 ? "" : "s"}`
+  // list is not "0 comments" — say which it is instead. A merged/closed PR's
+  // details are never fetched or shown (`resolvePr` withholds them), so there
+  // is no answer coming and no failure to blame: the column is simply absent.
+  //
+  // Not derived from `detailsState`: that also reports `none` for a live PR
+  // whose version was *already* answered with nothing (`PrEntry.pendingFor`),
+  // and the pane has no way to tell that apart from "nothing owed" here —
+  // while for a reopened PR whose mark was dropped it would read `missing`
+  // and say "Loading…" under a poll that has stopped asking. `prDetailsMissing`
+  // is the one rule for "is a details fetch owed", and `details` on a live PR
+  // is a real answer for this PR whose count is worth showing whether or not
+  // it's current.
+  const commentsCount = details
+    ? `${comments.length} comment${comments.length === 1 ? "" : "s"}`
+    : !isLivePr(prInfo)
+      ? null
       : detailsState === "failed"
         ? "Couldn't load"
-        : "Loading…";
+        : prDetailsMissing(wt, prByWtId)
+          ? "Loading…"
+          : null;
+  // Whether to draw a Comments column at all: one for a known count, one whose
+  // fetch is on its way or failed, none when nothing is owed. Named separately
+  // from "is there a PR" because the Approvals column decides on its own.
+  const showComments = commentsCount !== null;
+  const columnCount =
+    Number(showChecks) + Number(showComments) + Number(showApprovals);
 
   // Unknown checks count too: the coarse poll knows the PR before the live
   // fetch settles, and a verdict banner with no Checks column under it reads
@@ -837,9 +930,11 @@ export function PrPane({
             // A PR that exists, whose title hasn't arrived. Never "Loading…"
             // unconditionally: the number and status are already known, and
             // when the details fetch failed that is the recoverable state the
-            // caption below describes.
+            // caption below describes — and a merged/closed PR has no title
+            // coming at all (`resolvePr` withholds it), so it isn't loading
+            // either.
             <h2 className="min-w-0 text-xl font-semibold leading-tight">
-              {detailsState === "failed" ? "Pull request" : "Loading…"}
+              {detailsState === "missing" ? "Loading…" : "Pull request"}
               <span className="font-normal text-muted"> #{prInfo.number}</span>
             </h2>
           ) : (
@@ -931,70 +1026,88 @@ export function PrPane({
               )}
             </div>
 
-            <div
-              className={clsx(
-                "grid grid-cols-1 divide-y divide-border border-t border-border sm:divide-x sm:divide-y-0",
-                showApprovals ? "sm:grid-cols-3" : "sm:grid-cols-2",
-              )}
-            >
-              <SummarySegment
-                label="Checks"
-                detail={checksColumn}
-                ariaLabel="Checks"
-                icon={
-                  checksLoading ? (
-                    <LassoSpinner className="size-4" />
-                  ) : checksOpen ? (
-                    <ChevronDown size={16} />
-                  ) : (
-                    <ChevronRight size={16} />
-                  )
-                }
-                onClick={() => setChecksOpen((open) => !open)}
+            {/* Only the columns this PR has anything to say in: a merged or
+                closed PR's details are withheld, so a Comments column would
+                sit on "Loading…" (or "Couldn't load") forever with no fetch
+                behind it. A PR with neither — a poll-only record, say — gets
+                no column row at all rather than an empty one. */}
+            {(showChecks || showComments || showApprovals) && (
+              <div
+                className={clsx(
+                  "grid grid-cols-1 divide-y divide-border border-t border-border sm:divide-x sm:divide-y-0",
+                  columnCount === 3
+                    ? "sm:grid-cols-3"
+                    : columnCount === 2
+                      ? "sm:grid-cols-2"
+                      : "",
+                )}
               >
-                <Bar>
-                  <BarFill pct={passedPct} tone="success" />
-                  <BarFill pct={failedPct} tone="danger" />
-                </Bar>
-              </SummarySegment>
+                {showChecks && (
+                  <SummarySegment
+                    label="Checks"
+                    detail={checksColumn}
+                    ariaLabel="Checks"
+                    icon={
+                      checksLoading ? (
+                        <LassoSpinner className="size-4" />
+                      ) : checksOpen ? (
+                        <ChevronDown size={16} />
+                      ) : (
+                        <ChevronRight size={16} />
+                      )
+                    }
+                    onClick={() => setChecksOpen((open) => !open)}
+                  >
+                    <Bar>
+                      <BarFill pct={passedPct} tone="success" />
+                      <BarFill pct={failedPct} tone="danger" />
+                    </Bar>
+                  </SummarySegment>
+                )}
 
-              <SummarySegment
-                label="Comments"
-                detail={commentsCount}
-                ariaLabel="Comments"
-                icon={<ArrowUpRight size={16} />}
-                onClick={() =>
-                  commentsRef.current?.scrollIntoView({
-                    behavior: "smooth",
-                    block: "start",
-                  })
-                }
-              >
-                <Bar>
-                  <BarFill pct={comments.length > 0 ? 100 : 0} tone="success" />
-                </Bar>
-              </SummarySegment>
+                {showComments && (
+                  <SummarySegment
+                    label="Comments"
+                    detail={commentsCount}
+                    ariaLabel="Comments"
+                    icon={<ArrowUpRight size={16} />}
+                    onClick={() =>
+                      commentsRef.current?.scrollIntoView({
+                        behavior: "smooth",
+                        block: "start",
+                      })
+                    }
+                  >
+                    <Bar>
+                      <BarFill
+                        pct={comments.length > 0 ? 100 : 0}
+                        tone="success"
+                      />
+                    </Bar>
+                  </SummarySegment>
+                )}
 
-              {showApprovals && (
-                <SummarySegment
-                  label="Approvals"
-                  detail={approvalLabel}
-                  ariaLabel="Approvals"
-                  icon={
-                    approvalsOpen ? (
-                      <ChevronDown size={16} />
-                    ) : (
-                      <ChevronRight size={16} />
-                    )
-                  }
-                  onClick={() => setApprovalsOpen((open) => !open)}
-                >
-                  <Bar>
-                    <BarFill pct={approvalPct} tone={approvalTone} />
-                  </Bar>
-                </SummarySegment>
-              )}
-            </div>
+                {showApprovals && (
+                  <SummarySegment
+                    label="Approvals"
+                    detail={approvalLabel}
+                    ariaLabel="Approvals"
+                    icon={
+                      approvalsOpen ? (
+                        <ChevronDown size={16} />
+                      ) : (
+                        <ChevronRight size={16} />
+                      )
+                    }
+                    onClick={() => setApprovalsOpen((open) => !open)}
+                  >
+                    <Bar>
+                      <BarFill pct={approvalPct} tone={approvalTone} />
+                    </Bar>
+                  </SummarySegment>
+                )}
+              </div>
+            )}
 
             {checksOpen && (
               <div className="max-h-96 overflow-y-auto border-t border-border px-2 py-2">
@@ -1008,9 +1121,15 @@ export function PrPane({
                     )}
                   />
                 ))}
-                {total === 0 && (
+                {checksKnown ? (
+                  total === 0 && (
+                    <p className="px-4 py-6 text-center text-sub text-muted">
+                      No checks reported yet.
+                    </p>
+                  )
+                ) : (
                   <p className="px-4 py-6 text-center text-sub text-muted">
-                    No checks reported yet.
+                    Loading checks…
                   </p>
                 )}
               </div>
@@ -1046,15 +1165,15 @@ export function PrPane({
             scrollBody
           />
         ) : (
-          <p className="text-sub text-muted">
-            {/* No description card to show: say why, rather than draw an
-                empty one. Only captioned once a PR exists — with none, the
-                pane's empty-summary below is the whole story. */}
-            {prInfo &&
-              (detailsState === "failed"
-                ? detailsCaption
-                : "Loading the description…")}
-          </p>
+          // No description card to show: say why, rather than draw an empty
+          // one. Only the two states with something to report get a line —
+          // a live PR whose details fetch failed, or one still on its way.
+          // With no PR, a confirmed "no PR", a merged/closed one, or a
+          // settled "nothing" answer (`detailsCaption` is null for those),
+          // there is nothing owed and the summary above is the whole story.
+          detailsCaption && (
+            <p className="text-sub text-muted">{descriptionCaption}</p>
+          )
         )}
 
         <section
@@ -1085,8 +1204,9 @@ export function PrPane({
           {/* Only a known answer can be called empty. Until the details land
               (or once their fetch failed) an empty list is "not heard yet",
               and "No comments yet." over a PR that has some is a lie. With no
-              PR at all there is no answer owed, so this stays silent. */}
-          {detailsState === "ready" ? (
+              PR at all, a merged/closed one, or a settled "nothing" answer,
+              there is nothing owed, so this stays silent. */}
+          {details ? (
             comments.length === 0 ? (
               <p className="text-sub text-muted">No comments yet.</p>
             ) : (
@@ -1104,7 +1224,7 @@ export function PrPane({
                 />
               ))
             )
-          ) : detailsState === "missing" || detailsState === "failed" ? (
+          ) : detailsCaption ? (
             <p className="text-sub text-muted">{detailsCaption}</p>
           ) : null}
         </section>

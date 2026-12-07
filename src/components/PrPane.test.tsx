@@ -979,9 +979,12 @@ describe("PrPane", () => {
     expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
   });
 
-  it("warns that a confirmed 'no PR' couldn't be re-confirmed", async () => {
-    // Nothing is rendered for a confirmed "no PR", but that record is a claim
-    // this refresh just failed to re-check: the PR may have been opened since.
+  it("stays quiet when a confirmed 'no PR' couldn't be re-confirmed", async () => {
+    // Nothing is rendered for a confirmed "no PR", so there is nothing on
+    // screen that could be stale. This is also the routine path for a remote
+    // branch with no PR yet (`syncPr` writes `info: null` on every successful
+    // status), so a failed re-check here is not worth an error tone — the
+    // worktree's own next selection/session event re-reads it.
     useStore.setState({
       prByWtId: new Map([["corral/hulling", { info: null, details: null }]]),
     });
@@ -991,7 +994,8 @@ describe("PrPane", () => {
       stored: false,
     });
     render(<PrPane wt={wt} />);
-    expect(await screen.findByText(/Couldn't refresh/)).toBeInTheDocument();
+    await vi.waitFor(() => expect(pr.syncPr).toHaveBeenCalled());
+    expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
   });
 
   it("shows an inline error banner when a refresh fails for a worktree with a known PR", async () => {
@@ -1277,6 +1281,115 @@ describe("PrPane loading vs failed vs none", () => {
     expect(screen.queryByText(/No comments yet/)).not.toBeInTheDocument();
   });
 
+  it("keeps the Checks column while the first fetch is still in flight", () => {
+    // Before `gh pr checks` answers there is no count to show, only
+    // "Loading…" — the column's own spinner is the signal that this is "not
+    // fetched yet" rather than "no CI configured". Dropping the column until
+    // the fetch lands made it pop in on first open.
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            info: {
+              number: 1,
+              url: "https://x/pr/1",
+              state: "open",
+              is_draft: false,
+            },
+            details,
+          },
+        ],
+      ]),
+    });
+    vi.mocked(pr.syncPr).mockReturnValue(new Promise<PrSyncResult>(() => {}));
+    render(<PrPane wt={wt} />);
+    expect(screen.getByRole("button", { name: "Checks" })).toBeInTheDocument();
+    // The header's own "Loading checks…" verdict, not the column's detail.
+    expect(screen.getByText("Loading checks…")).toBeInTheDocument();
+
+    // Expanding the column must not claim "No checks reported yet." from a
+    // list no fetch has answered for — that's a verdict about the repo's CI
+    // made from nothing.
+    fireEvent.click(screen.getByRole("button", { name: "Checks" }));
+    expect(
+      screen.queryByText("No checks reported yet."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says nothing about CI from a Checks list no fetch has answered for", () => {
+    // A live PR whose `pr_checks` fetch is still in flight: the column exists
+    // (so it can't pop in later), but the expanded list must wait, not claim
+    // the repo has no CI.
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details }]]),
+    });
+    vi.mocked(pr.syncPr).mockReturnValue(new Promise<PrSyncResult>(() => {}));
+    render(<PrPane wt={wt} />);
+    fireEvent.click(screen.getByRole("button", { name: "Checks" }));
+    expect(screen.getByText("Loading checks…")).toBeInTheDocument();
+    expect(
+      screen.queryByText("No checks reported yet."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says No checks reported yet only once the fetch has settled empty", () => {
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details }]]),
+      checksByWtId: new Map([["corral/hulling", []]]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+    });
+    vi.mocked(pr.syncPr).mockReturnValue(new Promise<PrSyncResult>(() => {}));
+    render(<PrPane wt={wt} />);
+    fireEvent.click(screen.getByRole("button", { name: "Checks" }));
+    expect(screen.getByText("No checks reported yet.")).toBeInTheDocument();
+  });
+
+  it("lays out only the columns it actually draws", () => {
+    // No CI on this repo, but a known count of comments: the grid must not
+    // reserve a third for the (absent) Checks column.
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            info: PR_INFO,
+            details: { ...details, review_decision: "", reviews: [] },
+          },
+        ],
+      ]),
+      checksByWtId: new Map([["corral/hulling", []]]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+    });
+    render(<PrPane wt={wt} />);
+    const comments = screen.getByRole("button", { name: "Comments" });
+    const grid = comments.parentElement;
+    expect(grid?.className).toContain("sm:grid-cols-2");
+    expect(grid?.className).not.toContain("sm:grid-cols-3");
+  });
+
+  it("keeps the Comments count when the details are a retained earlier answer", async () => {
+    // The mark belongs to an *earlier version* of this PR (a draft), so the
+    // details on record are current but the version is not: `syncPr` still
+    // owes a fetch, yet the count they carry is a real answer worth showing.
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            info: PR_INFO,
+            details,
+            pendingFor: "7:open:draft",
+          },
+        ],
+      ]),
+    });
+    render(<PrPane wt={wt} />);
+    const commentsColumn = screen.getByRole("button", { name: "Comments" });
+    expect(commentsColumn.textContent).toContain("1 comment");
+    expect(screen.getByText("Add feature")).toBeInTheDocument();
+  });
+
   it("says the comment count is loading, not 0 comments, before details land", async () => {
     // A status that arrives with no details: the record knows the PR exists
     // (`info` set, `details: null`) and the refresh is still in flight.
@@ -1303,6 +1416,49 @@ describe("PrPane loading vs failed vs none", () => {
     unmount();
   });
 
+  it("drops the Comments column for a merged PR instead of loading it forever", async () => {
+    // Regression: a merged PR's details are withheld by `resolvePr` and never
+    // fetched (`syncPr` skips them), so the column had no answer to wait for
+    // and sat on "Loading…" indefinitely.
+    const mergedInfo = { ...PR_INFO, state: "merged" as const };
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: mergedInfo, details }]]),
+    });
+    vi.mocked(pr.syncPr).mockResolvedValue({
+      info: mergedInfo,
+      details: false,
+      stored: true,
+    });
+    render(<PrPane wt={wt} />);
+    await vi.waitFor(() => expect(pr.syncPr).toHaveBeenCalled());
+    expect(screen.getAllByText("Merged").length).toBeGreaterThan(0);
+    expect(
+      screen.queryByRole("button", { name: "Comments" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+    // The whole comments section says nothing: nothing is owed, so no
+    // "Couldn't load" and no "No comments yet." either.
+    expect(screen.queryByText(/Couldn't load/)).not.toBeInTheDocument();
+    expect(screen.queryByText("No comments yet.")).not.toBeInTheDocument();
+  });
+
+  it("does not blame a failed refresh for details a merged PR never wanted", async () => {
+    // The merged PR's status answered; only its (never-requested) details are
+    // absent. That is not a refresh failure.
+    const mergedInfo = { ...PR_INFO, state: "merged" as const };
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: mergedInfo, details }]]),
+    });
+    vi.mocked(pr.syncPr).mockResolvedValue({
+      info: mergedInfo,
+      details: false,
+      stored: true,
+    });
+    render(<PrPane wt={wt} />);
+    await vi.waitFor(() => expect(pr.syncPr).toHaveBeenCalled());
+    expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
+  });
+
   it("still renders stale-but-present details", () => {
     // A push since the details were read doesn't make them wrong about
     // *which* PR this is, so they render beside the current status.
@@ -1317,30 +1473,71 @@ describe("PrPane loading vs failed vs none", () => {
 
 describe("prDetailsState", () => {
   const known = { known: true, details: null };
+  /** A settled refresh whose `pr_status` and `pr_details` both answered. */
+  const settled = {
+    statusFailed: false,
+    detailsFailed: false,
+    answeredNull: false,
+  };
 
   it("reads a present details record as ready, however the refresh went", () => {
     expect(
       prDetailsState(
         { ...known, info: PR_INFO, details },
-        { statusFailed: true, noDetails: true },
+        { ...settled, statusFailed: true, detailsFailed: true },
       ),
     ).toBe("ready");
   });
 
-  it("separates a still-loading PR from one whose details fetch failed", () => {
+  it("says Loading while a live PR's details are still on their way", () => {
     expect(prDetailsState({ ...known, info: PR_INFO }, null)).toBe("missing");
+  });
+
+  it("reads a failed status or details fetch as failed", () => {
     expect(
       prDetailsState(
         { ...known, info: PR_INFO },
-        { statusFailed: false, noDetails: true },
+        {
+          ...settled,
+          statusFailed: true,
+        },
       ),
     ).toBe("failed");
     expect(
       prDetailsState(
         { ...known, info: PR_INFO },
-        { statusFailed: true, noDetails: false },
+        {
+          ...settled,
+          detailsFailed: true,
+        },
       ),
     ).toBe("failed");
+  });
+
+  it("reads a settled refresh that answered no details as none, not failed", () => {
+    // `syncPr` reports `pr_details`'s `null` as a success, so a refresh that
+    // answered "nothing" for a PR `pr_status` names has no answer left to
+    // wait for — it's the same nothing-owed state as a confirmed "no PR", and
+    // must not spin on "Loading…" or claim a failure to retry.
+    expect(
+      prDetailsState(
+        { ...known, info: PR_INFO },
+        {
+          ...settled,
+          answeredNull: true,
+        },
+      ),
+    ).toBe("none");
+  });
+
+  it("reads a merged or closed PR as none: its details are withheld by design", () => {
+    // `resolvePr` never exposes details for a resolved PR, so without this a
+    // PR merged while its tab was open would say "Loading…" indefinitely.
+    for (const state of ["merged", "closed"] as const) {
+      expect(
+        prDetailsState({ ...known, info: { ...PR_INFO, state } }, null),
+      ).toBe("none");
+    }
   });
 
   it("reads a confirmed no-PR as none, not as unfinished work", () => {
@@ -1348,7 +1545,7 @@ describe("prDetailsState", () => {
     expect(
       prDetailsState(
         { ...known, info: null },
-        { statusFailed: true, noDetails: false },
+        { ...settled, statusFailed: true },
       ),
     ).toBe("none");
   });

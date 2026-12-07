@@ -175,8 +175,13 @@ describe("Detail", () => {
     expect(screen.getByText("Merged into main.")).toBeInTheDocument();
   });
 
-  it("shows the merged state from the poll's pr_state before a live fetch has run", () => {
-    const mergedViaPoll: Worktree = {
+  it("still offers Remove for a poll-only merged PR when no record answers", () => {
+    // DEV-81: the poll's `pr_state` can be minutes stale, so it never decides
+    // whether there's work left — except for removal, which is safe either
+    // way (`git branch -d` refuses an unmerged branch). A `gh` that keeps
+    // failing must not leave a finished worktree stuck on "No agent in this
+    // pen." for the whole app-run.
+    const mergedPollOnly: Worktree = {
       ...wt,
       pr_state: {
         number: 3,
@@ -184,6 +189,101 @@ describe("Detail", () => {
         state: "merged",
         is_draft: false,
       },
+      status: {
+        branch: "feat/hulling",
+        ahead: 0,
+        behind: 0,
+        staged: 0,
+        modified: 0,
+        untracked: 0,
+        added: 0,
+        removed: 0,
+        conflicts: 0,
+        commits_ahead_of_base: 3,
+        merged_into_base: false,
+        conflicts_with_base: false,
+        has_remote: true,
+        last_commit_message: "",
+        last_commit_time: 0,
+        base_added: 0,
+        base_removed: 0,
+      },
+    };
+    render(<Detail wt={mergedPollOnly} />);
+    expect(screen.getByText("Merged into main.")).toBeInTheDocument();
+    expect(screen.queryByText("No agent in this pen.")).not.toBeInTheDocument();
+  });
+
+  it("does not read a merged verdict from the poll's pr_state once a record says it's open", () => {
+    // The inverse of the test above: once `syncPr` has answered, the live
+    // record wins over the poll — a PR reopened since the poll said "merged"
+    // still has work in it, so the remove affordance goes away again.
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            info: {
+              number: 3,
+              url: "https://x",
+              state: "open",
+              is_draft: false,
+            },
+            details: null,
+          },
+        ],
+      ]),
+    });
+    const reopenedWt: Worktree = {
+      ...wt,
+      pr_state: {
+        number: 3,
+        url: "https://x",
+        state: "merged",
+        is_draft: false,
+      },
+      status: {
+        branch: "feat/hulling",
+        ahead: 0,
+        behind: 0,
+        staged: 0,
+        modified: 0,
+        untracked: 0,
+        added: 0,
+        removed: 0,
+        conflicts: 0,
+        commits_ahead_of_base: 3,
+        merged_into_base: false,
+        conflicts_with_base: false,
+        has_remote: true,
+        last_commit_message: "",
+        last_commit_time: 0,
+        base_added: 0,
+        base_removed: 0,
+      },
+    };
+    render(<Detail wt={reopenedWt} />);
+    expect(screen.queryByText("Merged into main.")).not.toBeInTheDocument();
+    expect(screen.getByText("No agent in this pen.")).toBeInTheDocument();
+  });
+
+  it("shows the merged state from the poll's pr_state once the live record confirms it", () => {
+    // What the poll contributes is the earlier paint; once the record
+    // `syncPr` wrote says merged, this view follows it.
+    const mergedViaPoll = {
+      number: 3,
+      url: "https://x",
+      state: "merged" as const,
+      is_draft: false,
+    };
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { info: mergedViaPoll, details: null }],
+      ]),
+    });
+    const mergedWt: Worktree = {
+      ...wt,
+      pr_state: mergedViaPoll,
       status: {
         branch: "feat/hulling",
         ahead: 0,
@@ -205,7 +305,7 @@ describe("Detail", () => {
         base_removed: 0,
       },
     };
-    render(<Detail wt={mergedViaPoll} />);
+    render(<Detail wt={mergedWt} />);
     expect(screen.getByText("Merged into main.")).toBeInTheDocument();
   });
 

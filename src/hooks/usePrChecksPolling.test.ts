@@ -68,11 +68,14 @@ function syncReturning(details: boolean) {
     // A PR number, so the fake's answer is a real PR — the hook must not park
     // the retry just because no record was written.
     const info = prInfo(7);
-    if (details) {
-      const prByWtId = new Map(useStore.getState().prByWtId);
-      prByWtId.set(key, { info, details: prDetails(info?.number ?? 7) });
-      useStore.setState({ prByWtId });
-    }
+    // The real `syncPr` stores the status it got even when the details fetch
+    // failed (`stored: true`), which is exactly what the hook's park keys on.
+    const prByWtId = new Map(useStore.getState().prByWtId);
+    prByWtId.set(key, {
+      info,
+      details: details ? prDetails(info?.number ?? 7) : null,
+    });
+    useStore.setState({ prByWtId });
     return Promise.resolve({ info, details, stored: true });
   });
 }
@@ -202,6 +205,32 @@ describe("usePrChecksPolling", () => {
     expect(pr.syncPr).toHaveBeenCalledTimes(1);
   });
 
+  it("stops asking for details once GitHub has answered 'nothing' for the PR", async () => {
+    // DEV-80: `pr_status` names the PR, `pr_details` keeps succeeding with
+    // `null`. `prDetailsMissing` stays true (there are no details to show), so
+    // the only thing that can stop this loop is the answer `syncPr` records.
+    // Unbounded, it was one `gh pr view` per tick for as long as the worktree
+    // stayed selected.
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          { info: prInfo(7), details: null, pendingFor: "7:open:ready" },
+        ],
+      ]),
+      checksByWtId: new Map([["corral/hulling", [pendingCheck]]]),
+    });
+    renderHook(() => usePrChecksPolling(wt, true));
+    // The store already says "answered", so the mount doesn't ask again.
+    expect(pr.syncPr).not.toHaveBeenCalled();
+
+    act(() => vi.advanceTimersByTime(12_000 * 4));
+    await act(async () => {});
+    expect(pr.syncPr).not.toHaveBeenCalled();
+    // Checks are still pending, so the check poll itself kept running.
+    expect(checks.fetchPrChecks).toHaveBeenCalledTimes(5);
+  });
+
   it("does not fetch details for a confirmed 'no PR'", () => {
     useStore.setState({
       prByWtId: new Map([["corral/hulling", { info: null, details: null }]]),
@@ -225,22 +254,22 @@ describe("usePrChecksPolling", () => {
     renderHook(() => usePrChecksPolling(wt, true));
     expect(pr.syncPr).toHaveBeenCalledTimes(1);
 
-    // The mount fetch's failure only lands on the next microtask, so flush it
-    // before the park can take effect on the first interval tick.
+    // The mount fetch's failure lands on the next microtask, so flush it
+    // before any interval tick. A details fetch that errored still stores the
+    // status it did get (with no details), so `stored` is true — the hook
+    // parks on that, not on a dropped write.
     await act(async () => {});
     // The failure parks the retry for five ticks; each tick decrements the
-    // park, so six ticks have to pass before it's due. The one retry inside
-    // that window is the first tick, which lands before the mount answer has
-    // settled — it isn't parked yet, and it can't be held back without
-    // stalling the very first attempt. Everything after it waits, which is
-    // the "don't storm `gh`" contract.
+    // park, so the first five ticks do nothing and the sixth is due. That is
+    // the "don't storm `gh`" contract: one failed fetch costs one retry per
+    // five intervals, not one per interval.
     act(() => vi.advanceTimersByTime(12_000 * 5));
     await act(async () => {});
-    expect(pr.syncPr).toHaveBeenCalledTimes(2);
-    // The sixth tick is due again, so it retries (and fails again).
+    expect(pr.syncPr).toHaveBeenCalledTimes(1);
+    // The sixth tick retries (and fails again).
     act(() => vi.advanceTimersByTime(12_000));
     await act(async () => {});
-    expect(pr.syncPr).toHaveBeenCalledTimes(3);
+    expect(pr.syncPr).toHaveBeenCalledTimes(2);
   });
 
   it("doesn't park the retry when the answer was dropped by a newer sync", async () => {
@@ -275,9 +304,10 @@ describe("usePrChecksPolling", () => {
       ]),
       checksByWtId: new Map([["corral/hulling", [pendingCheck]]]),
     });
-    // The mount fetch fails (no details), and the one tick before its answer
-    // settles asks again and succeeds. From then on the park is clear, so
-    // every tick retries normally although the store still has no details.
+    // The mount fetch reports `details: false` (a failure), which parks the
+    // retry; the retry it does get succeeds, which clears the park. From then
+    // on every tick asks again, so the record's details can be replaced as
+    // soon as `gh` answers.
     let attempts = 0;
     vi.mocked(pr.syncPr).mockImplementation(() => {
       attempts++;
@@ -291,15 +321,18 @@ describe("usePrChecksPolling", () => {
     expect(pr.syncPr).toHaveBeenCalledTimes(1);
     await act(async () => {});
 
+    // Parked for five ticks, so the sixth is the one that retries — and
+    // succeeds.
     act(() => vi.advanceTimersByTime(12_000 * 5));
     await act(async () => {});
+    expect(pr.syncPr).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(12_000));
+    await act(async () => {});
     expect(pr.syncPr).toHaveBeenCalledTimes(2);
+    // The success cleared the park, so the next tick asks immediately.
     act(() => vi.advanceTimersByTime(12_000));
     await act(async () => {});
     expect(pr.syncPr).toHaveBeenCalledTimes(3);
-    act(() => vi.advanceTimersByTime(12_000));
-    await act(async () => {});
-    expect(pr.syncPr).toHaveBeenCalledTimes(4);
   });
 
   it("stops polling once every check is resolved", async () => {
