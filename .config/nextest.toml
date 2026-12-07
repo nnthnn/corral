@@ -19,10 +19,10 @@
 # that from a real regression without hiding one: a genuine failure fails every
 # attempt. Anything that tests corral's own logic should never be in this list.
 #
-# Deliberately NOT retried: `kill_opencode2_children`'s marker test. On macOS 27
-# it fails deterministically because `ps -E` returns no environment for
-# processes corral spawns — which means the marker sweep itself is broken there,
-# not the test. Retrying would hide that. See the AGENTS.md note.
+# Deliberately NOT retried: `kill_opencode2_children`'s marker test needs
+# `ps -E` to expose a spawned process's environment, which a loose test binary
+# can't get on macOS (a real `.app` can). It skips itself there instead of
+# being retried; see the AGENTS.md note.
 [profile.default]
 status-level = "slow"
 slow-timeout = { period = "5s", terminate-after = 12 }

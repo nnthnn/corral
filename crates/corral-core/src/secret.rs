@@ -491,7 +491,12 @@ pub(crate) mod tests {
     /// The guard clears the injection on drop, so a panic can't leak a mock
     /// store into the next test. Drop the returned guard at the end of the
     /// test body rather than binding it to `_`.
-    pub(crate) struct MockStoreGuard(std::sync::MutexGuard<'static, ()>);
+    ///
+    /// The held mutex guard is never read — holding it *is* the point, since
+    /// it serializes every other test that also touches the store.
+    pub(crate) struct MockStoreGuard(
+        #[expect(dead_code, reason = "held for its Drop")] std::sync::MutexGuard<'static, ()>,
+    );
 
     impl Drop for MockStoreGuard {
         fn drop(&mut self) {

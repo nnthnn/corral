@@ -266,19 +266,20 @@ assumes the host will behave a certain way needs to control it, not hope for
 it.** Read the store through `secret::tests::use_mock_store`, not keyring-core's
 global.
 
-`kill_opencode2_children`'s marker test is a **known failure on macOS 27**
-(deterministic here, not flaky — verified on the commit before this note was
-written). It relies on `ps -E` exposing another process's environment, and on
-this machine that only ever answers for long-lived launchd/app-bundle processes:
-a process corral or an agent session spawns gets **no** environment back from
-`ps -E`, at any point in its lifetime, even when the marker is set explicitly
-with `Command::env`. That has a consequence beyond the test —
-`kill_opencode2_children` finds the detached `serve --stdio` by that marker, so
-on this macOS it would find nothing and leak the server after a session ends.
-The test being red is therefore accurate. Don't reach for `retries` to quiet it
-(it's deliberately *not* in the nextest retry list); either verify the sweep some
-other way or replace the discovery mechanism. Check `ps -p <pid> -E -ww` on the
-actual process before believing any hypothesis about it, including this one.
+`kill_opencode2_children`'s marker test is the second case, and the most
+instructive. It asks "can `ps -E` see a marker-bearing process?", which on
+macOS is a question about **how the querying process was launched**, not about
+corral: a normal `.app` launch can see its children (verified against a real
+dev instance — sessions end cleanly with no leaked `opencode serve`), while a
+loose `cargo test`/nextest binary gets no environment back from `ps -E` for
+anything it spawns, at any point in its lifetime. So the test is now split: a
+pure `pids_from_ps_snapshot` test covers the matching logic everywhere, and the
+end-to-end kill is skipped with an explanation when the marker isn't observable
+(`marker_discovery_works_here`). **Don't "fix" a skip like this by asserting
+the platform property instead** — that is what made it red here for a feature
+that works. Splitting it also caught a real macOS bug the old test could never
+see: matching was a plain substring, so killing session `abc` also killed
+`abcdef` and `abc-other-user`.
 
 ## Gotchas / hard-won lessons
 
