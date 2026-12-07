@@ -209,6 +209,16 @@ const openPrInfo = {
 const mergedPrInfo = { ...openPrInfo, state: "merged" as const };
 
 describe("MergeButton push+PR button (has_remote)", () => {
+  // Every case here decides between "Open PR" / "Push updates" / "Merge PR",
+  // which the button only offers once `syncPr` has answered for this worktree.
+  // A confirmed "no PR" is a real answer ("Open PR" is right); no record at
+  // all is not (see the "unknown PR record" block below).
+  beforeEach(() => {
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: null, details: null }]]),
+    });
+  });
+
   it("hides the button when there's no PR yet and nothing ahead of base", () => {
     render(<MergeButton wt={remoteNoPrNoAheadWt} />);
     expect(screen.queryByText("Open PR")).not.toBeInTheDocument();
@@ -305,16 +315,95 @@ describe("MergeButton push+PR button (has_remote)", () => {
     expect(screen.queryByText("Open PR")).not.toBeInTheDocument();
   });
 
-  it("shows Remove when only the poll's pr_state reports the PR merged", () => {
-    render(<MergeButton wt={{ ...remoteAheadWt, pr_state: mergedPrInfo }} />);
+  it("shows Remove once the live record reports the PR merged", () => {
+    const mergedByPoll: Worktree = { ...remoteAheadWt, pr_state: mergedPrInfo };
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { info: mergedPrInfo, details: null }],
+      ]),
+    });
+    render(<MergeButton wt={mergedByPoll} />);
     expect(screen.getByText("Remove")).toBeInTheDocument();
     expect(screen.queryByText("Open PR")).not.toBeInTheDocument();
   });
 
   it("offers Merge PR when only the poll's pr_state reports an open PR", () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
+    });
     render(<MergeButton wt={{ ...remoteAheadWt, pr_state: openPrInfo }} />);
     expect(screen.getByText("Merge PR")).toBeInTheDocument();
     expect(screen.queryByText("Open PR")).not.toBeInTheDocument();
+  });
+});
+
+describe("MergeButton with an unknown PR record", () => {
+  // DEV-81: no record this app-run means `pr_status` hasn't answered (yet, or
+  // ever — a failed `gh`, no GitHub remote). The poll's `wt.pr_state` is the
+  // only "evidence", and it can be minutes stale, so none of the PR actions
+  // may be offered on it: "Open PR" asks the agent to create a second PR when
+  // one may exist, and "Push updates"/"Merge PR" act on a PR that may be gone.
+
+  it("offers no PR action for an ahead branch the poll hasn't reported on", () => {
+    render(<MergeButton wt={remoteAheadWt} />);
+    expect(screen.queryByText("Open PR")).not.toBeInTheDocument();
+    expect(screen.queryByText("Push updates")).not.toBeInTheDocument();
+    expect(screen.queryByText("Merge PR")).not.toBeInTheDocument();
+    expect(screen.getByText("Checking PR…")).toBeInTheDocument();
+  });
+
+  it("does not trust the poll's stale open PR for 'Push updates'", () => {
+    const unpushedWt: Worktree = {
+      ...remoteAheadWt,
+      pr_state: openPrInfo,
+      status: { ...remoteAheadStatus, ahead: 1 },
+    };
+    render(<MergeButton wt={unpushedWt} />);
+    expect(screen.queryByText("Push updates")).not.toBeInTheDocument();
+    expect(screen.queryByText("Open PR")).not.toBeInTheDocument();
+    expect(screen.getByText("Checking PR…")).toBeInTheDocument();
+  });
+
+  it("says the PR is being checked, not 'Uncommitted changes', when both wait", () => {
+    // Dirty with nothing ahead: `prInfo` is unknown, so whether this dirty
+    // tree is "Open PR" or "Push updates" depends entirely on the PR the
+    // record is still fetching. The tree itself isn't the blocker there (a
+    // dirty tree is fine input to either), so say what is.
+    const dirtyNoAhead: Worktree = {
+      ...wt,
+      status: { ...remoteAheadStatus, commits_ahead_of_base: 0, staged: 1 },
+    };
+    render(<MergeButton wt={dirtyNoAhead} />);
+    expect(screen.queryByText("Open PR")).not.toBeInTheDocument();
+    expect(screen.queryByText("Uncommitted changes")).not.toBeInTheDocument();
+    expect(screen.getByText("Checking PR…")).toBeInTheDocument();
+  });
+
+  it("says the PR is being checked, not 'Uncommitted changes', when both wait", () => {
+    // Ahead *and* dirty with an unconfirmed "open" PR: push_updates wants a
+    // new commit, which a dirty tree can't make — the record in front of it is
+    // what decides, so say so instead of guessing from local state.
+    render(<MergeButton wt={remoteDirtyWt} />);
+    expect(screen.queryByText("Push updates")).not.toBeInTheDocument();
+    expect(screen.queryByText("Open PR")).not.toBeInTheDocument();
+    expect(screen.getByText("Checking PR…")).toBeInTheDocument();
+  });
+
+  it("still shows Remove for a PR the poll reported merged — removal is safe either way", () => {
+    render(<MergeButton wt={{ ...remoteAheadWt, pr_state: mergedPrInfo }} />);
+    expect(screen.getByText("Remove")).toBeInTheDocument();
+    expect(screen.queryByText("Checking PR…")).not.toBeInTheDocument();
+  });
+
+  it("offers Open PR again once the record confirms there's no PR", () => {
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: null, details: null }]]),
+    });
+    render(<MergeButton wt={remoteAheadWt} />);
+    expect(screen.getByText("Open PR")).toBeInTheDocument();
+    expect(screen.queryByText("Checking PR…")).not.toBeInTheDocument();
   });
 });
 

@@ -8,6 +8,22 @@ export function prKey(wt: Pick<Worktree, "project" | "feature">): string {
   return `${wt.project}/${wt.feature}`;
 }
 
+/** Whether this app-run has a live answer for `wt`'s PR — a record `syncPr`
+ * actually wrote, including a confirmed `null` ("asked, and there is no PR").
+ *
+ * Deliberately *not* `resolvePr(...).known`: that is `true` for the coarse
+ * background poll's `wt.pr_state` too, and the poll can be minutes old while
+ * `pr_status` is failing (no GitHub remote, `gh` not authenticated, offline —
+ * all indistinguishable from "no PR" to `syncPr`, which writes nothing). A
+ * surface deciding between "there is no PR" and "I don't know yet" must use
+ * this: the poll's answer is stale evidence, not a live one (DEV-81). */
+export function prRecordKnown(
+  wt: Pick<Worktree, "project" | "feature">,
+  prByWtId: Map<string, PrEntry>,
+): boolean {
+  return prByWtId.has(prKey(wt));
+}
+
 /** Whether a `PrInfo` says its PR is still current — open, draft or, failing
  * a draft flag, not resolved. Branch out of it for any reason (merged, closed),
  * and there is nothing left for a concurrent fetch to answer, the details

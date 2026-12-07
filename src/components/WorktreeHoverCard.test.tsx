@@ -414,6 +414,10 @@ describe("WorktreeHoverCard", () => {
   });
 
   it("keeps agent-driven PR actions on the selected worktree's card", () => {
+    // A known record that says there's no PR yet: "Open PR" is correct.
+    useStore.setState({
+      prByWtId: new Map([["corral/churning", { info: null, details: null }]]),
+    });
     const remoteWt = wt({
       status: status({ has_remote: true, commits_ahead_of_base: 1 }),
     });

@@ -1,7 +1,7 @@
 import { FolderGit2, FolderPlus, Loader2, Plus } from "lucide-react";
 import buckBodyFront from "../assets/buck/buck-body-front.png";
 import { agentButtonLabel, startAgent } from "../lib/agent-actions";
-import { resolvePr } from "../lib/pr";
+import { prRecordKnown, resolvePr } from "../lib/pr";
 import { addProject, openNewProjectDialog } from "../lib/projects";
 import { focusFirstProjectCreate, openDeleteDialog } from "../lib/worktrees";
 import { useStore } from "../store";
@@ -76,7 +76,15 @@ export function Detail({
     wt ? s.justMergedIds.has(wtId(wt)) : false,
   );
   const prByWtId = useStore((s) => s.prByWtId);
-  const prInfo = wt ? resolvePr(wt, prByWtId).info : null;
+  // While the PR record is unknown, `prInfo` is at best the coarse poll's
+  // stale answer, so a squash-merged PR can still look open here and make a
+  // finished worktree say "No agent in this pen." instead of offering Remove.
+  // The selected worktree's own `syncPr` is on its way; hold off until it
+  // answers (DEV-81). Deliberately no `pr_state` fallback while unknown: this
+  // view's other, gated `isFullyMerged` (`merged_into_base`) still catches a
+  // locally merged branch, and the sidebar row keeps showing the dot.
+  const known = wt ? prRecordKnown(wt, prByWtId) : false;
+  const prInfo = wt && known ? resolvePr(wt, prByWtId).info : null;
   const projects = useStore((s) => s.projects);
   const starting =
     useStore((s) => (wt ? s.startingIds.has(wtId(wt)) : false)) ||

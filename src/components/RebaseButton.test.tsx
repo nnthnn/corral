@@ -123,6 +123,11 @@ describe("rebaseButtonState", () => {
 describe("RebaseButton", () => {
   beforeEach(() => {
     useStore.setState(useStore.getInitialState());
+    // The rendered button only acts on a known PR record (DEV-81); these
+    // cases are about the rebase itself, so give it a live "no PR" answer.
+    useStore.setState({
+      prByWtId: new Map([["p/f", { info: null, details: null }]]),
+    });
     vi.mocked(worktrees.rebaseWorktree).mockReset();
     vi.mocked(worktrees.askClaudeToRebase)
       .mockReset()
@@ -211,6 +216,22 @@ describe("RebaseButton", () => {
     render(
       <RebaseButton
         wt={wtWith({ conflicts_with_base: true, merged_into_base: true })}
+      />,
+    );
+    expect(screen.queryByText("Rebase")).not.toBeInTheDocument();
+  });
+
+  it("hides the button until the PR record is known, even for a conflict", () => {
+    // DEV-81: with no record this app-run, `prInfo` is at best the coarse
+    // poll's stale answer, and a squash-merged PR it still calls "open" would
+    // invite a rebase onto the base the branch already landed in. The local
+    // merged check still works without the record (previous test); this one
+    // is a branch local ancestry can't settle.
+    useStore.setState({ prByWtId: new Map() });
+    render(
+      <RebaseButton
+        wt={wtWith({ conflicts_with_base: true, has_remote: true })}
+        mode="chat"
       />,
     );
     expect(screen.queryByText("Rebase")).not.toBeInTheDocument();

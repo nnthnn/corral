@@ -1,7 +1,7 @@
 import { Loader2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { checksAreBlocking, checksBlockedNote, mergePr } from "../lib/checks";
-import { resolvePr } from "../lib/pr";
+import { prRecordKnown, resolvePr } from "../lib/pr";
 import {
   askAgentToPreparePullRequest,
   mergeWorktree,
@@ -50,6 +50,7 @@ function mergeButtonState(
   wt: Worktree,
   justMerged: boolean,
   prInfo: PrInfo | null,
+  known: boolean,
   checks: CheckRun[] | undefined,
 ): MergeButtonState {
   const st = wt.status;
@@ -63,6 +64,12 @@ function mergeButtonState(
     const prOpen = prInfo?.state === "open";
     if (!prOpen && st.commits_ahead_of_base === 0 && dirty === 0)
       return noteOrHidden(st);
+    // No live answer for this worktree's PR this app-run: `prInfo` comes from
+    // the coarse poll at best, so "open" and "no PR" are both unconfirmed.
+    // Offering "Open PR" here asks the agent to create a second PR when one
+    // may already exist; the selected worktree's own `syncPr` is on its way,
+    // so hold the action until it answers (DEV-81).
+    if (!known) return { kind: "note", text: "Checking PR…" };
     if (prOpen) {
       if (st.ahead > 0 || dirty > 0) {
         return { kind: "push_updates" };
@@ -95,11 +102,14 @@ export function useMergeButtonContent(
   const preparingPr = useStore((s) => (id ? s.preparingPr.has(id) : false));
   const prByWtId = useStore((s) => s.prByWtId);
   const prInfo = wt ? resolvePr(wt, prByWtId).info : null;
+  // Whether `prInfo` is a live answer at all, or a guess from the coarse poll
+  // — see `prRecordKnown`.
+  const known = wt ? prRecordKnown(wt, prByWtId) : false;
   const checks = useStore((s) => (id ? s.checksByWtId.get(id) : undefined));
 
   if (!wt) return { state: { kind: "hidden" }, note: null, action: null };
 
-  const state = mergeButtonState(wt, justMerged, prInfo, checks);
+  const state = mergeButtonState(wt, justMerged, prInfo, known, checks);
   const note =
     state.kind === "note"
       ? state.text
