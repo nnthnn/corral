@@ -567,6 +567,9 @@ exposing another process's environment, which does work for corral's own
     `generate_handler![...]` in `lib.rs`, the `commands` list in `build.rs`,
     and `allow-<command>` in `capabilities/default.json` — otherwise it fails
     with "not allowed. Plugin not found" in *both* dev and bundled builds.
+    `scripts/check-command-registrations.sh` (`just command-registrations`,
+    part of `just lint`) now enforces that cross-file check, which Tauri itself
+    never does; it names every missing registration and the file it belongs in.
   - `devtools` Cargo feature is kept on permanently (not just for this
     debugging session) since bundled-build issues need Inspect Element to
     diagnose, and `right-click → Inspect` requires it compiled in ahead of time.
@@ -636,6 +639,28 @@ exposing another process's environment, which does work for corral's own
   rules: no string-concat `className` (above), and no gating
   `sendNotification()` behind `isPermissionGranted()` (see the notification
   gotcha above) — `biome-plugins/no-gated-notification.grit`.
+- **Rust/TS invariants that clippy and Biome can't express are ast-grep rules**
+  in `rules/`, configured by `sgconfig.yml`, run by `just conventions` /
+  `conventions-test` / `conventions-check` and folded into `just lint`. Each
+  rule encodes one gotcha above (the keyring thread hop, no credentials in
+  `Settings`, `xterm-fit` needs `content-box`) and each guards a failure that
+  is silent — the build is green and the bug is platform- or layout-specific.
+  Two anti-vacuity checks matter as much as the rules: `conventions-test`
+  asserts ast-grep reports *exactly* the `// BAD` lines in
+  `rules/__fixtures__/` (no more, no fewer), and `conventions-check` asserts
+  each rule's `SG-COVERS` anchor still exists in the tree — because ast-grep
+  exits 0 both for "clean" and for "matched nothing", so a rule that drifted
+  off the code looks identical to a passing one. `rules/README.md` has the
+  exit-code table and the rule-language quirks each rule was shaped by. All
+  three skip cleanly (not fail) when ast-grep is missing, since CI doesn't
+  install it — a contributor without it loses the automation, not the rule.
+- **The hop onto a fresh keyring thread is internal to
+  `corral-core::secret`.** Every public `secret::*` call does its own
+  `on_keyring_thread` hop, which is why calling one from an `async` command
+  body is safe and why "wrap it in `spawn_blocking`" now applies to *new*
+  keyring code rather than to every call site. What stays load-bearing is that
+  the hop itself can't be reached from a thread with an ambient runtime —
+  `rs-keyring-hop-on-runtime` pins that, and `secret::tests` pins the panic.
 - **Biome auto-enables React-specific lint rules** (`useExhaustiveDependencies`,
   `useHookAtTopLevel`, `noArrayIndexKey`) because it detects `react`/`react-dom`
   in `package.json` — no config needed, don't re-enable manually.

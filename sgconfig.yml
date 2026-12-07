@@ -1,0 +1,27 @@
+# ast-grep project config for corral's convention rules.
+#
+# These are project-specific invariants from AGENTS.md that neither clippy nor
+# Biome can express: they're about *shape* (which call sits inside which
+# closure, which utility class sits next to which) rather than types or
+# formatting. Each rule file names the AGENTS.md note it enforces and why the
+# failure would be silent.
+#
+# Surfaced by `just conventions` (so also by `just lint`), not by `cargo check`:
+# a convention rule should never be the thing that stops you mid-edit.
+#
+# `scripts/check-command-registrations.sh` inlines its own rule rather than
+# adding it here — that check is cross-file and wants JSON output, not
+# diagnostics.
+#
+# Requires ast-grep (`brew install ast-grep` / `cargo install ast-grep`);
+# `just lint` skips this when the binary is missing, so CI needs nothing.
+ruleDirs:
+  - rules
+
+# `files` is a *global* filter, not a per-directory one: without it, `scan`
+# reported every deliberate violation in rules/__fixtures__/ as if it were
+# real code. The fixtures are inputs for `scripts/test-conventions.sh`, which
+# runs the rules over them directly and asserts both that each `BAD:` line is
+# reported and that no `GOOD:` line is.
+files:
+  - "!rules/__fixtures__/**"

@@ -1,0 +1,3 @@
+# Deliberate violations, run only by scripts/test-conventions.sh.
+# ast-grep scan honors .ignore files, so the project scan skips this directory.
+*
