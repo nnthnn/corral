@@ -83,6 +83,12 @@ export function Detail({
   // worktree's own `syncPr` is on its way; the merged arm is the only thing
   // that doesn't have to wait for it, because a `gh` that keeps failing
   // (unauthenticated, offline) or a local-only worktree never sends one.
+  //
+  // Unlike `MergeButton`, this deliberately doesn't gate on `has_remote`:
+  // `syncSelectedWorktree` (lib/actions.ts) never asks `gh` without one, so a
+  // local-only worktree simply never has a `pr_state` or a record to settle —
+  // the gate would only hide the "Remove"-style decision from a worktree whose
+  // merge it was already decided elsewhere.
   const prInfo = wt ? settledPrInfo(wt, prByWtId) : null;
   const projects = useStore((s) => s.projects);
   const starting =

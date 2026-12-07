@@ -61,14 +61,31 @@ struct GhPrView {
     /// PR). `None` when GitHub didn't report one.
     #[serde(rename = "headRefOid", default)]
     head_ref_oid: Option<String>,
+    // The details half, absent from a status-only read (`read_pr_status`).
+    // Defaulted rather than required so one wire shape serves both field
+    // lists: the details then parse as the same empty placeholder the
+    // frontend's `statusOnlyRead` builds.
+    #[serde(default)]
     title: String,
+    #[serde(default)]
     body: String,
+    #[serde(default = "default_author")]
     author: GhAuthor,
     #[serde(rename = "reviewDecision", default)]
     review_decision: String,
+    #[serde(default)]
     comments: Vec<GhComment>,
     #[serde(default)]
     reviews: Vec<GhReview>,
+}
+
+/// `author`'s stand-in when a status-only read didn't ask for it. `login` is
+/// the only field the details mapping reads, and it maps onto
+/// `PrDetails.author` — so this is the empty author, not a fake one.
+fn default_author() -> GhAuthor {
+    GhAuthor {
+        login: String::new(),
+    }
 }
 
 impl GhPrView {
@@ -134,13 +151,35 @@ fn same_lineage(dir: &Path, head: &str) -> bool {
 /// One request, one answer: either both halves describe the same PR or there
 /// is no PR.
 pub fn read_pr(dir: &Path) -> Result<Option<PrRead>> {
+    read_pr_impl(dir, true)
+}
+
+/// `read_pr`, but for callers that only need the status (`pr_poll`'s sidebar
+/// badge): skips the details fields in the `--json` field list, so `gh` doesn't
+/// serialise a PR's title/body/comments/reviews over the pipe for an answer
+/// that gets discarded. Same parsing, same lineage check, same `Ok(None)`
+/// convention — the `details` in the result are blank (empty title/body, no
+/// comments), the same placeholder the frontend's `statusOnlyRead` builds,
+/// because nothing asked for them. Callers must not render them.
+pub fn read_pr_status(dir: &Path) -> Result<Option<PrRead>> {
+    read_pr_impl(dir, false)
+}
+
+/// The one `gh pr view` both readers issue. `with_details` picks the field
+/// list; nothing else differs, so the status-only read can't drift from the
+/// full one.
+fn read_pr_impl(dir: &Path, with_details: bool) -> Result<Option<PrRead>> {
+    // The status fields every caller needs, plus the details block only a
+    // details-capable caller asked for (see `read_pr_status`'s doc comment).
+    const STATUS_FIELDS: &str = "number,url,state,isDraft,headRefOid";
+    const DETAILS_FIELDS: &str = "title,body,author,reviewDecision,comments,reviews";
+    let fields = if with_details {
+        format!("{STATUS_FIELDS},{DETAILS_FIELDS}")
+    } else {
+        STATUS_FIELDS.to_string()
+    };
     let output = Command::new("gh")
-        .args([
-            "pr",
-            "view",
-            "--json",
-            "number,url,state,isDraft,headRefOid,title,body,author,reviewDecision,comments,reviews",
-        ])
+        .args(["pr", "view", "--json", &fields])
         .current_dir(dir)
         .output()?;
     if !output.status.success() {
@@ -267,6 +306,25 @@ mod tests {
         let (_, head, details) = pr_view_from_json(json).unwrap();
         assert_eq!(head, None);
         assert_eq!(details.review_decision, "");
+        assert!(details.reviews.is_empty());
+    }
+
+    #[test]
+    fn pr_view_from_json_parses_a_status_only_answer() {
+        // What `read_pr_status`'s field list gets back: no title/body/author/
+        // comments/reviews at all. The status half has to be intact; the
+        // details half is the empty placeholder `statusOnlyRead` builds.
+        let json = r#"{"number":9,"url":"https://x","state":"OPEN","isDraft":false}"#;
+        let (info, head, details) = pr_view_from_json(json).unwrap();
+        assert_eq!(info.number, 9);
+        assert_eq!(info.state, PrState::Open);
+        assert_eq!(head, None);
+        assert_eq!(details.number, 9);
+        assert_eq!(details.title, "");
+        assert_eq!(details.body, "");
+        assert_eq!(details.author, "");
+        assert_eq!(details.review_decision, "");
+        assert!(details.comments.is_empty());
         assert!(details.reviews.is_empty());
     }
 
