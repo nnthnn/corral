@@ -23,7 +23,13 @@ import {
   fetchPrChecks,
   markPrReady,
 } from "../lib/checks";
-import { isLivePr, type ResolvedPr, resolvePr, syncPr } from "../lib/pr";
+import {
+  isLivePr,
+  prDetailsMissing,
+  type ResolvedPr,
+  resolvePr,
+  syncPr,
+} from "../lib/pr";
 import { useStore } from "../store";
 import type {
   CheckRun,
@@ -596,30 +602,35 @@ export function PrPane({
     { info: prInfo, details, known: prKnown },
     last,
   );
-  // Why there's no details card or comment list, in place of one. `failed`
-  // says so plainly (and points at the recoveries: Refresh, `gh` auth); the
-  // other cases are a fetch still on its way.
+  // Why there's no details card or comment list, in place of one — `null`
+  // when there is nothing to say (nothing owed yet heard, a merged/closed PR
+  // whose details are withheld by design, a confirmed "no PR", or a settled
+  // "nothing" answer). `failed` names the recovery (Refresh, `gh` auth);
+  // `missing` is a fetch still on its way.
   const detailsCaption =
     detailsState === "failed"
       ? "Couldn't load the description and comments. Check your connection and `gh` auth, then use Refresh."
-      : "Loading the description and comments…";
-  // "Couldn't refresh" in the banner only when something known is on screen
-  // to be stale: a PR to show (whether its status or its details failed to
-  // arrive), a `pr_checks` failure, or a confirmed "no PR" a failed status
-  // fetch can't re-confirm. A failure with nothing heard of yet is the normal
+      : detailsState === "missing"
+        ? "Loading the description and comments…"
+        : null;
+  // The description's own, shorter line for the same two states — "and
+  // comments" belongs beside the comment list, not under an empty body.
+  const descriptionCaption =
+    detailsState === "failed" ? detailsCaption : "Loading the description…";
+  // "Couldn't refresh" in the banner only when something on screen is stale or
+  // in doubt: a PR to show whose status or details failed to arrive, or a
+  // `pr_checks` failure. A failure with nothing heard of yet is the normal
   // state of a worktree nobody has pushed — the header's own caption covers
   // it without an error tone.
   //
-  // The confirmed-"no PR" case is deliberately included even though nothing
-  // is rendered for it: the record's claim ("asked, and there is no PR") may
-  // be out of date (the PR could have been opened since) and this refresh
-  // just failed to re-confirm it. A settle that *answered* "nothing" is not a
-  // failure, though — it's an answer, and one the poll won't re-ask for — and
-  // neither is a merged/closed PR's missing details, which were never wanted.
+  // Two things it deliberately doesn't claim: a settled "nothing" answer (not
+  // a failure — the poll won't re-ask, and the pane says so), and a
+  // merged/closed PR's missing details, which `resolvePr` withholds and
+  // `syncPr` never asks for. Only a PR that is actually rendered can be
+  // stale, so `prInfo` is the whole test.
   const refreshError =
     !!last &&
-    ((prKnown &&
-      (last.statusFailed || (last.detailsFailed && isLivePr(prInfo)))) ||
+    ((!!prInfo && (last.statusFailed || last.detailsFailed)) ||
       last.checksFailed);
 
   const failed = checkList.filter(
@@ -849,17 +860,37 @@ export function PrPane({
   // gate merges) still earn the column, since there's a reviewer to list.
   const showApprovals = reviewDecision !== "" || reviewers.size > 0;
 
+  // Whether to draw a Checks column. `checksKnown` is the honest evidence for
+  // a *count* ("3/3 passed"), but before any fetch answers the column can
+  // still say "Loading…" — which is what its spinner and `checksLoading` are
+  // for, and what the header's own "Loading checks…" verdict refers to.
+  // Drawing nothing until a fetch lands made the column pop in on first open
+  // (and hid it entirely for a repo with no CI, whose fetch is empty but
+  // settled). Only a merged/closed PR loses the column, since nothing
+  // refetches its checks and nothing there is actionable.
+  const showChecks = checksKnown || (!!prInfo && isLivePr(prInfo));
+
   // The Comments column's detail. `comments.length` counts a *known* answer
   // only: before this PR's details land, or when their fetch failed, an empty
   // list is not "0 comments" — say which it is instead. A merged/closed PR's
   // details are never fetched or shown (`resolvePr` withholds them), so there
   // is no answer coming and no failure to blame: the column is simply absent.
-  const commentsCount =
-    detailsState === "ready"
-      ? `${comments.length} comment${comments.length === 1 ? "" : "s"}`
+  //
+  // Not derived from `detailsState`: that also reports `none` for a live PR
+  // whose version was *already* answered with nothing (`PrEntry.pendingFor`),
+  // and the pane has no way to tell that apart from "nothing owed" here —
+  // while for a reopened PR whose mark was dropped it would read `missing`
+  // and say "Loading…" under a poll that has stopped asking. `prDetailsMissing`
+  // is the one rule for "is a details fetch owed", and `details` on a live PR
+  // is a real answer for this PR whose count is worth showing whether or not
+  // it's current.
+  const commentsCount = details
+    ? `${comments.length} comment${comments.length === 1 ? "" : "s"}`
+    : !isLivePr(prInfo)
+      ? null
       : detailsState === "failed"
         ? "Couldn't load"
-        : detailsState === "missing"
+        : prDetailsMissing(wt, prByWtId)
           ? "Loading…"
           : null;
   // Whether to draw a Comments column at all: one for a known count, one whose
@@ -867,7 +898,7 @@ export function PrPane({
   // from "is there a PR" because the Approvals column decides on its own.
   const showComments = commentsCount !== null;
   const columnCount =
-    Number(checksKnown) + Number(showComments) + Number(showApprovals);
+    Number(showChecks) + Number(showComments) + Number(showApprovals);
 
   // Unknown checks count too: the coarse poll knows the PR before the live
   // fetch settles, and a verdict banner with no Checks column under it reads
@@ -993,7 +1024,7 @@ export function PrPane({
                 sit on "Loading…" (or "Couldn't load") forever with no fetch
                 behind it. A PR with neither — a poll-only record, say — gets
                 no column row at all rather than an empty one. */}
-            {(checksKnown || showComments || showApprovals) && (
+            {(showChecks || showComments || showApprovals) && (
               <div
                 className={clsx(
                   "grid grid-cols-1 divide-y divide-border border-t border-border sm:divide-x sm:divide-y-0",
@@ -1004,7 +1035,7 @@ export function PrPane({
                       : "",
                 )}
               >
-                {checksKnown && (
+                {showChecks && (
                   <SummarySegment
                     label="Checks"
                     detail={checksColumn}
@@ -1121,18 +1152,15 @@ export function PrPane({
             scrollBody
           />
         ) : (
-          <p className="text-sub text-muted">
-            {/* No description card to show: say why, rather than draw an
-                empty one. Only captioned for a live PR whose details are on
-                their way or failed — with no PR, a confirmed "no PR", or a
-                merged/closed one, there is nothing owed and the summary above
-                is the whole story. */}
-            {prInfo &&
-              isLivePr(prInfo) &&
-              (detailsState === "failed"
-                ? detailsCaption
-                : "Loading the description…")}
-          </p>
+          // No description card to show: say why, rather than draw an empty
+          // one. Only the two states with something to report get a line —
+          // a live PR whose details fetch failed, or one still on its way.
+          // With no PR, a confirmed "no PR", a merged/closed one, or a
+          // settled "nothing" answer (`detailsCaption` is null for those),
+          // there is nothing owed and the summary above is the whole story.
+          detailsCaption && (
+            <p className="text-sub text-muted">{descriptionCaption}</p>
+          )
         )}
 
         <section
@@ -1163,8 +1191,9 @@ export function PrPane({
           {/* Only a known answer can be called empty. Until the details land
               (or once their fetch failed) an empty list is "not heard yet",
               and "No comments yet." over a PR that has some is a lie. With no
-              PR at all there is no answer owed, so this stays silent. */}
-          {detailsState === "ready" ? (
+              PR at all, a merged/closed one, or a settled "nothing" answer,
+              there is nothing owed, so this stays silent. */}
+          {details ? (
             comments.length === 0 ? (
               <p className="text-sub text-muted">No comments yet.</p>
             ) : (
@@ -1182,7 +1211,7 @@ export function PrPane({
                 />
               ))
             )
-          ) : detailsState === "missing" || detailsState === "failed" ? (
+          ) : detailsCaption ? (
             <p className="text-sub text-muted">{detailsCaption}</p>
           ) : null}
         </section>

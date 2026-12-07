@@ -979,9 +979,12 @@ describe("PrPane", () => {
     expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
   });
 
-  it("warns that a confirmed 'no PR' couldn't be re-confirmed", async () => {
-    // Nothing is rendered for a confirmed "no PR", but that record is a claim
-    // this refresh just failed to re-check: the PR may have been opened since.
+  it("stays quiet when a confirmed 'no PR' couldn't be re-confirmed", async () => {
+    // Nothing is rendered for a confirmed "no PR", so there is nothing on
+    // screen that could be stale. This is also the routine path for a remote
+    // branch with no PR yet (`syncPr` writes `info: null` on every successful
+    // status), so a failed re-check here is not worth an error tone — the
+    // worktree's own next selection/session event re-reads it.
     useStore.setState({
       prByWtId: new Map([["corral/hulling", { info: null, details: null }]]),
     });
@@ -991,7 +994,8 @@ describe("PrPane", () => {
       stored: false,
     });
     render(<PrPane wt={wt} />);
-    expect(await screen.findByText(/Couldn't refresh/)).toBeInTheDocument();
+    await vi.waitFor(() => expect(pr.syncPr).toHaveBeenCalled());
+    expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
   });
 
   it("shows an inline error banner when a refresh fails for a worktree with a known PR", async () => {
@@ -1275,6 +1279,78 @@ describe("PrPane loading vs failed vs none", () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByText(/Loading comments/)).not.toBeInTheDocument();
     expect(screen.queryByText(/No comments yet/)).not.toBeInTheDocument();
+  });
+
+  it("keeps the Checks column while the first fetch is still in flight", () => {
+    // Before `gh pr checks` answers there is no count to show, only
+    // "Loading…" — the column's own spinner is the signal that this is "not
+    // fetched yet" rather than "no CI configured". Dropping the column until
+    // the fetch lands made it pop in on first open.
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            info: {
+              number: 1,
+              url: "https://x/pr/1",
+              state: "open",
+              is_draft: false,
+            },
+            details,
+          },
+        ],
+      ]),
+    });
+    vi.mocked(pr.syncPr).mockReturnValue(new Promise<PrSyncResult>(() => {}));
+    render(<PrPane wt={wt} />);
+    expect(screen.getByRole("button", { name: "Checks" })).toBeInTheDocument();
+    expect(screen.getByText("Loading checks…")).toBeInTheDocument();
+  });
+
+  it("lays out only the columns it actually draws", () => {
+    // No CI on this repo, but a known count of comments: the grid must not
+    // reserve a third for the (absent) Checks column.
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            info: PR_INFO,
+            details: { ...details, review_decision: "", reviews: [] },
+          },
+        ],
+      ]),
+      checksByWtId: new Map([["corral/hulling", []]]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+    });
+    render(<PrPane wt={wt} />);
+    const comments = screen.getByRole("button", { name: "Comments" });
+    const grid = comments.parentElement;
+    expect(grid?.className).toContain("sm:grid-cols-2");
+    expect(grid?.className).not.toContain("sm:grid-cols-3");
+  });
+
+  it("keeps the Comments count when the details are a retained earlier answer", async () => {
+    // The mark's `pendingFor` stops the poll asking for this version, so
+    // `detailsState` is `none` — but the details on record are a real answer
+    // for this PR and their count is worth showing.
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            info: PR_INFO,
+            details,
+            pendingFor: "7:open:ready",
+          },
+        ],
+      ]),
+    });
+    render(<PrPane wt={wt} />);
+    const commentsColumn = screen.getByRole("button", { name: "Comments" });
+    expect(commentsColumn.textContent).toContain("1 comment");
+    expect(screen.getByText("Add feature")).toBeInTheDocument();
   });
 
   it("says the comment count is loading, not 0 comments, before details land", async () => {
