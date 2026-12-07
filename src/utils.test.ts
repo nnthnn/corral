@@ -14,7 +14,6 @@ import {
   orderProjects,
   relativeTime,
   reorderProjects,
-  resolvePrInfo,
   rightSlotIndicator,
   sessionId,
   shortenPath,
@@ -306,22 +305,6 @@ describe("isFullyMerged", () => {
   it("is false for an open or closed PR", () => {
     expect(isFullyMerged(status(), pr({ state: "open" }), false)).toBe(false);
     expect(isFullyMerged(status(), pr({ state: "closed" }), false)).toBe(false);
-  });
-});
-
-describe("resolvePrInfo", () => {
-  it("prefers the live per-worktree fetch, including a confirmed 'no PR'", () => {
-    const wt = { ...worktree(status()), pr_state: pr({ number: 7 }) };
-    expect(resolvePrInfo(wt, new Map([["corral/churning", null]]))).toBeNull();
-    expect(
-      resolvePrInfo(wt, new Map([["corral/churning", pr({ number: 9 })]])),
-    ).toEqual(pr({ number: 9 }));
-  });
-
-  it("falls back to the coarse poll's pr_state when the live fetch hasn't run", () => {
-    const wt = { ...worktree(status()), pr_state: pr({ number: 7 }) };
-    expect(resolvePrInfo(wt, new Map())).toEqual(pr({ number: 7 }));
-    expect(resolvePrInfo(worktree(status()), new Map())).toBeNull();
   });
 });
 

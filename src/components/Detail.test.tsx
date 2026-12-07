@@ -133,10 +133,18 @@ describe("Detail", () => {
 
   it("shows the merged state when GitHub reports the PR merged, even with local commits still ahead", async () => {
     useStore.setState({
-      prInfoByWtId: new Map([
+      prByWtId: new Map([
         [
           "corral/hulling",
-          { number: 3, url: "https://x", state: "merged", is_draft: false },
+          {
+            info: {
+              number: 3,
+              url: "https://x",
+              state: "merged",
+              is_draft: false,
+            },
+            details: null,
+          },
         ],
       ]),
     });
@@ -203,7 +211,7 @@ describe("Detail", () => {
 
   it("prefers a confirmed no-PR from the live store over a stale truthy wt.pr_state", () => {
     useStore.setState({
-      prInfoByWtId: new Map([["corral/hulling", null]]),
+      prByWtId: new Map([["corral/hulling", { info: null, details: null }]]),
     });
     const mergedLocallyStalePrState: Worktree = {
       ...wt,

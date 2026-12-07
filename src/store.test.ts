@@ -99,7 +99,7 @@ describe("worktreeTabIds", () => {
       ...useStore.getState(),
       worktrees: [wt],
       selectedId: "corral/hulling",
-      prInfoByWtId: new Map([["corral/hulling", null]]),
+      prByWtId: new Map([["corral/hulling", { info: null, details: null }]]),
     };
     expect(worktreeTabIds(state)).not.toContain("pr");
   });

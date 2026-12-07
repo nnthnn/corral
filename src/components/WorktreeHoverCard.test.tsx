@@ -91,14 +91,17 @@ describe("WorktreeHoverCard", () => {
     // A merged squash-merged PR can still "conflict" with the base it landed
     // in; by then the only action left is Remove, so the advice is noise.
     useStore.setState({
-      prInfoByWtId: new Map([
+      prByWtId: new Map([
         [
           "corral/churning",
           {
-            number: 1,
-            url: "https://github.com/x/y/pull/1",
-            state: "merged",
-            is_draft: false,
+            info: {
+              number: 1,
+              url: "https://github.com/x/y/pull/1",
+              state: "merged",
+              is_draft: false,
+            },
+            details: null,
           },
         ],
       ]),
@@ -113,14 +116,17 @@ describe("WorktreeHoverCard", () => {
     const store = useStore.getInitialState();
     useStore.setState({
       ...store,
-      prInfoByWtId: new Map([
+      prByWtId: new Map([
         [
           "corral/churning",
           {
-            number: 1,
-            url: "https://github.com/x/y/pull/1",
-            state: "merged",
-            is_draft: false,
+            info: {
+              number: 1,
+              url: "https://github.com/x/y/pull/1",
+              state: "merged",
+              is_draft: false,
+            },
+            details: null,
           },
         ],
       ]),
@@ -194,14 +200,17 @@ describe("WorktreeHoverCard", () => {
   it("shows a PR badge linking out when PR info is present", () => {
     const target = wt();
     useStore.setState({
-      prInfoByWtId: new Map([
+      prByWtId: new Map([
         [
           "corral/churning",
           {
-            number: 42,
-            url: "https://example.com/pr/42",
-            state: "open",
-            is_draft: false,
+            info: {
+              number: 42,
+              url: "https://example.com/pr/42",
+              state: "open",
+              is_draft: false,
+            },
+            details: null,
           },
         ],
       ]),

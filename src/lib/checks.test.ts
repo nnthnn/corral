@@ -148,8 +148,15 @@ describe("fetchPrChecks", () => {
 });
 
 describe("fetchPrDetails", () => {
+  beforeEach(() => {
+    // Like `fetchPrStatus`, a live fetch only records a result for a worktree
+    // that still exists.
+    useStore.setState({ worktrees: [wt] });
+  });
+
   it("fetches and caches PR details by wtId, returning an awaitable promise resolving true on success", async () => {
     const details = {
+      number: 7,
       title: "t",
       body: "b",
       author: "octocat",
@@ -160,18 +167,36 @@ describe("fetchPrDetails", () => {
     const result = fetchPrDetails(wt);
     expect(result).toBeInstanceOf(Promise);
     expect(await result).toBe(true);
-    expect(useStore.getState().prDetailsByWtId.get("corral/hulling")).toEqual(
+    expect(useStore.getState().prByWtId.get("corral/hulling")?.details).toEqual(
       details,
     );
+  });
+
+  it("drops the result for a worktree that no longer exists, so a reused id can't inherit it", async () => {
+    // `removeWorktree`'s `finishRowExit` sweeps `prByWtId`; a fetch still in
+    // flight for the removed id must not write its entry back. Same invariant
+    // `fetchPrStatus` documents.
+    vi.mocked(invoke).mockResolvedValueOnce({
+      number: 7,
+      title: "old branch's PR",
+      body: "",
+      author: "octocat",
+      review_decision: "",
+      comments: [],
+      reviews: [],
+    });
+    useStore.setState({ worktrees: [] });
+    expect(await fetchPrDetails(wt)).toBe(true);
+    expect(useStore.getState().prByWtId.has("corral/hulling")).toBe(false);
   });
 
   it("treats a null result (no PR yet) as success without caching anything", async () => {
     vi.mocked(invoke).mockResolvedValueOnce(null);
     const result = fetchPrDetails(wt);
     expect(await result).toBe(true);
-    expect(useStore.getState().prDetailsByWtId.get("corral/hulling")).toBe(
-      undefined,
-    );
+    expect(
+      useStore.getState().prByWtId.get("corral/hulling")?.details,
+    ).toBeUndefined();
   });
 
   it("does not show an error toast when the fetch fails — this runs automatically, not from a user action", async () => {

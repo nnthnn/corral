@@ -1,8 +1,9 @@
 import { Loader2 } from "lucide-react";
+import { resolvePr } from "../lib/pr";
 import { askClaudeToRebase, rebaseWorktree } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { PrInfo, Worktree } from "../types";
-import { isMergeComplete, resolvePrInfo, wtId } from "../utils";
+import { isMergeComplete, wtId } from "../utils";
 import { Button } from "./Button";
 
 type RebaseButtonState =
@@ -63,7 +64,8 @@ export function RebaseButton({
   const id = wtId(wt);
   const rebasing = useStore((s) => s.rebasingIds.has(id));
   const justMerged = useStore((s) => s.justMergedIds.has(id));
-  const prInfo = useStore((s) => resolvePrInfo(wt, s.prInfoByWtId));
+  const prByWtId = useStore((s) => s.prByWtId);
+  const prInfo = resolvePr(wt, prByWtId).info;
   const state = rebaseButtonState(wt, prInfo, justMerged);
 
   if (state.kind === "hidden") return null;

@@ -52,10 +52,26 @@ export function fetchPrDetails(wt: Worktree): Promise<boolean> {
   const id = wtId(wt);
   return invoke("pr_details", { project: wt.project, feature: wt.feature })
     .then((details: PrDetails | null) => {
-      if (details) {
-        const prDetailsByWtId = new Map(useStore.getState().prDetailsByWtId);
-        prDetailsByWtId.set(id, details);
-        useStore.setState({ prDetailsByWtId });
+      // Only record a result for a worktree that still exists, same as
+      // `fetchPrStatus`: a removal sweeps this record cache (`removeWorktree`'s
+      // `finishRowExit`), and a details fetch still in flight for the removed
+      // id would otherwise write its half straight back — where a worktree
+      // later reusing this `project/feature` would inherit another branch's
+      // title/body/comments, matched to its own PR number if they happen to
+      // collide.
+      if (
+        details &&
+        useStore.getState().worktrees.some((w) => wtId(w) === id)
+      ) {
+        const prByWtId = new Map(useStore.getState().prByWtId);
+        // One record per worktree: the PR's own number travels on `details`
+        // itself, so `resolvePr` can tell whether it matches the status
+        // without this writer knowing anything about the status.
+        prByWtId.set(id, {
+          info: prByWtId.get(id)?.info ?? null,
+          details,
+        });
+        useStore.setState({ prByWtId });
       }
       return true;
     })

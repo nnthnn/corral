@@ -170,7 +170,9 @@ describe("RebaseButton", () => {
       state: "merged",
       is_draft: false,
     };
-    useStore.setState({ prInfoByWtId: new Map([["p/f", prInfo]]) });
+    useStore.setState({
+      prByWtId: new Map([["p/f", { info: prInfo, details: null }]]),
+    });
     render(
       <RebaseButton
         wt={wtWith({
@@ -192,7 +194,9 @@ describe("RebaseButton", () => {
       state: "open",
       is_draft: false,
     };
-    useStore.setState({ prInfoByWtId: new Map([["p/f", prInfo]]) });
+    useStore.setState({
+      prByWtId: new Map([["p/f", { info: prInfo, details: null }]]),
+    });
     render(
       <RebaseButton
         wt={wtWith({ conflicts_with_base: true, has_remote: true })}

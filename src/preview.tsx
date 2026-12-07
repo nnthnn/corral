@@ -401,6 +401,7 @@ const PR_PREVIEW_INFO: PrInfo = {
 };
 
 const PR_PREVIEW_DETAILS: PrDetails = {
+  number: PR_PREVIEW_INFO.number,
   title: "Add keyboard-driven worktree switching",
   author: "nnthnn",
   review_decision: "APPROVED",
@@ -485,8 +486,12 @@ const PR_PREVIEW_CHECKS: CheckRun[] = [
 ];
 
 useStore.setState({
-  prInfoByWtId: new Map([[wtId(PR_PREVIEW_WT), PR_PREVIEW_INFO]]),
-  prDetailsByWtId: new Map([[wtId(PR_PREVIEW_WT), PR_PREVIEW_DETAILS]]),
+  prByWtId: new Map([
+    [
+      wtId(PR_PREVIEW_WT),
+      { info: PR_PREVIEW_INFO, details: PR_PREVIEW_DETAILS },
+    ],
+  ]),
   checksByWtId: new Map([[wtId(PR_PREVIEW_WT), PR_PREVIEW_CHECKS]]),
 });
 

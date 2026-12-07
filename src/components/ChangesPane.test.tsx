@@ -324,14 +324,17 @@ describe("ChangesPane", () => {
         },
       ],
       selectedId: "corral/hulling",
-      prInfoByWtId: new Map([
+      prByWtId: new Map([
         [
           "corral/hulling",
           {
-            number: 102,
-            url: "https://example.com/pr/102",
-            state: "merged",
-            is_draft: false,
+            info: {
+              number: 102,
+              url: "https://example.com/pr/102",
+              state: "merged",
+              is_draft: false,
+            },
+            details: null,
           },
         ],
       ]),
@@ -390,14 +393,17 @@ describe("ChangesPane", () => {
         },
       ],
       selectedId: "corral/hulling",
-      prInfoByWtId: new Map([
+      prByWtId: new Map([
         [
           "corral/hulling",
           {
-            number: 102,
-            url: "https://example.com/pr/102",
-            state: "merged",
-            is_draft: false,
+            info: {
+              number: 102,
+              url: "https://example.com/pr/102",
+              state: "merged",
+              is_draft: false,
+            },
+            details: null,
           },
         ],
       ]),
@@ -472,14 +478,17 @@ describe("ChangesPane", () => {
 
     act(() =>
       useStore.setState({
-        prInfoByWtId: new Map([
+        prByWtId: new Map([
           [
             "corral/hulling",
             {
-              number: 102,
-              url: "https://example.com/pr/102",
-              state: "merged",
-              is_draft: false,
+              info: {
+                number: 102,
+                url: "https://example.com/pr/102",
+                state: "merged",
+                is_draft: false,
+              },
+              details: null,
             },
           ],
         ]),
@@ -702,7 +711,9 @@ describe("ChangesPane PR button", () => {
       worktrees: [wt],
       selectedId: "corral/hulling",
       changes: { base: "main", files: [] },
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
     });
     render(<ChangesPane />);
     expect(screen.getByText("PR #7")).toBeInTheDocument();
@@ -714,7 +725,9 @@ describe("ChangesPane PR button", () => {
       selectedId: "corral/hulling",
       activeTab: "agent",
       changes: { base: "main", files: [] },
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
     });
     render(<ChangesPane />);
     fireEvent.click(screen.getByText("PR #7"));
@@ -726,7 +739,9 @@ describe("ChangesPane PR button", () => {
       worktrees: [wt],
       selectedId: "corral/hulling",
       changes: { base: "main", files: [] },
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
     });
     render(<ChangesPane />);
     expect(screen.getByTitle("Open PR in browser")).toBeInTheDocument();
@@ -737,7 +752,9 @@ describe("ChangesPane PR button", () => {
       worktrees: [wt],
       selectedId: "corral/hulling",
       changes: { base: "main", files: [] },
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
     });
     render(<ChangesPane />);
     fireEvent.click(screen.getByTitle("Open PR in browser"));
@@ -781,7 +798,9 @@ describe("ChangesPane PR button", () => {
       worktrees: [remoteWt],
       selectedId: "corral/hulling",
       changes: { base: "main", files: [] },
-      prInfoByWtId: new Map([["corral/hulling", openPrInfo]]),
+      prByWtId: new Map([
+        ["corral/hulling", { info: openPrInfo, details: null }],
+      ]),
       checksByWtId: new Map([
         [
           "corral/hulling",

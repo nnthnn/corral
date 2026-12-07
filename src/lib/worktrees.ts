@@ -1,9 +1,10 @@
 import { useStore } from "../store";
 import type { PrInfo, Worktree } from "../types";
-import { orderProjects, resolvePrInfo, wtId } from "../utils";
+import { orderProjects, wtId } from "../utils";
 import { selectWorktree } from "./actions";
 import { startAgent } from "./agent-actions";
 import { loadAll } from "./data";
+import { resolvePr } from "./pr";
 import { toggleSetting } from "./settings";
 import { invoke } from "./tauri";
 import { showError, showSuccess } from "./toasts";
@@ -316,7 +317,7 @@ export async function askAgentToPreparePullRequest(
   preparingPr.set(id, {
     token,
     kind:
-      resolvePrInfo(wt, initial.prInfoByWtId)?.state === "open"
+      resolvePr(wt, initial.prByWtId).info?.state === "open"
         ? "update"
         : "create",
     initialAhead: wt.status?.ahead ?? 0,
@@ -360,15 +361,17 @@ export function fetchPrStatus(
   const id = wtId(wt);
   return invoke("pr_status", { project: wt.project, feature: wt.feature })
     .then((info: PrInfo | null) => {
-      const prInfoByWtId = new Map(useStore.getState().prInfoByWtId);
+      const prByWtId = new Map(useStore.getState().prByWtId);
       // Only record a *live* result for a worktree that still exists: a
-      // removal sweeps this cache (`removeWorktree`'s `finishRowExit`), and a
-      // fetch still in flight for the removed id would otherwise write its
-      // entry straight back — where a worktree later reusing this same
+      // removal sweeps this record cache (`removeWorktree`'s `finishRowExit`),
+      // and a fetch still in flight for the removed id would otherwise write
+      // its entry straight back — where a worktree later reusing this same
       // `project/feature` would inherit it.
       if (useStore.getState().worktrees.some((w) => wtId(w) === id)) {
-        prInfoByWtId.set(id, info);
-        useStore.setState({ prInfoByWtId });
+        // Status is `pr_status`'s answer; any cached details stay alongside it
+        // and `resolvePr` decides whether they still describe this PR.
+        prByWtId.set(id, { info, details: prByWtId.get(id)?.details ?? null });
+        useStore.setState({ prByWtId });
       }
       return info;
     })

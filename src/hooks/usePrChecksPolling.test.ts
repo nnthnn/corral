@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as checks from "../lib/checks";
 import { useStore } from "../store";
-import type { CheckRun, Worktree } from "../types";
+import type { CheckRun, PrDetails, PrInfo, Worktree } from "../types";
 import { usePrChecksPolling } from "./usePrChecksPolling";
 
 vi.mock("../lib/checks", async () => {
@@ -30,10 +30,27 @@ const pendingCheck: CheckRun = {
 };
 const passCheck: CheckRun = { ...pendingCheck, bucket: "pass" };
 
+const prInfo = (number: number): PrInfo => ({
+  number,
+  url: `https://x/pr/${number}`,
+  state: "open",
+  is_draft: false,
+});
+
+const prDetails = (number: number): PrDetails => ({
+  number,
+  title: "t",
+  body: "b",
+  author: "octocat",
+  review_decision: "REVIEW_REQUIRED",
+  comments: [],
+  reviews: [],
+});
+
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
   vi.mocked(checks.fetchPrChecks).mockReset();
-  vi.mocked(checks.fetchPrDetails).mockReset();
+  vi.mocked(checks.fetchPrDetails).mockReset().mockResolvedValue(true);
   vi.useFakeTimers();
 });
 
@@ -72,7 +89,12 @@ describe("usePrChecksPolling", () => {
     expect(checks.fetchPrChecks).toHaveBeenCalledTimes(2);
   });
 
-  it("retries PR details while they're missing, then stops once loaded", () => {
+  it("retries PR details for an open PR while they're missing, then stops once they match", () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { info: prInfo(7), details: null }],
+      ]),
+    });
     renderHook(() => usePrChecksPolling(wt, true));
     expect(checks.fetchPrDetails).toHaveBeenCalledTimes(1);
 
@@ -84,23 +106,108 @@ describe("usePrChecksPolling", () => {
     expect(checks.fetchPrDetails).toHaveBeenCalledTimes(2);
 
     useStore.setState({
-      prDetailsByWtId: new Map([
-        [
-          "corral/hulling",
-          {
-            title: "t",
-            body: "b",
-            author: "octocat",
-            review_decision: "REVIEW_REQUIRED",
-            comments: [],
-            reviews: [],
-          },
-        ],
+      prByWtId: new Map([
+        ["corral/hulling", { info: prInfo(7), details: prDetails(7) }],
       ]),
     });
     act(() => vi.advanceTimersByTime(12_000));
     // Details are now loaded, so the poll stops refreshing them.
     expect(checks.fetchPrDetails).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps retrying details that belong to a different PR than the one open", () => {
+    // `prByWtId` retains details fetched for a PR the branch has since closed
+    // and replaced (see `PrEntry`). The raw record's `details` is truthy, but
+    // `resolvePr` withholds it — gating the retry on the raw field froze the
+    // PR pane on "Loading…" for exactly the case the record exists to handle.
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { info: prInfo(9), details: prDetails(7) }],
+      ]),
+    });
+    renderHook(() => usePrChecksPolling(wt, true));
+    // Mount refetched them despite a truthy `.details`.
+    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(1);
+
+    useStore.setState({
+      checksByWtId: new Map([["corral/hulling", [pendingCheck]]]),
+    });
+    act(() => vi.advanceTimersByTime(12_000));
+    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(2);
+
+    // Once the details describe the open PR, the retry stops.
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { info: prInfo(9), details: prDetails(9) }],
+      ]),
+    });
+    act(() => vi.advanceTimersByTime(12_000));
+    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries details the poll knows about before any live status has landed", () => {
+    // No live record yet, but `wt.pr_state` says there's a PR — the pane has
+    // something to render, so its details are worth fetching.
+    renderHook(() => usePrChecksPolling({ ...wt, pr_state: prInfo(9) }, true));
+    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not fetch details for a confirmed 'no PR'", () => {
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: null, details: null }]]),
+    });
+    renderHook(() => usePrChecksPolling(wt, true));
+    expect(checks.fetchPrChecks).toHaveBeenCalledTimes(1);
+    expect(checks.fetchPrDetails).not.toHaveBeenCalled();
+  });
+
+  it("backs off details fetches that keep failing instead of one per tick", async () => {
+    // `prDetailsMissing` keeps saying "missing" for a PR whose fetch errors, so
+    // without the backoff a `gh` auth failure would cost a `gh pr view` every
+    // poll tick — for the whole two-minute empty-grace window and beyond.
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { info: prInfo(7), details: null }],
+      ]),
+      checksByWtId: new Map([["corral/hulling", [pendingCheck]]]),
+    });
+    vi.mocked(checks.fetchPrDetails).mockResolvedValue(false);
+    renderHook(() => usePrChecksPolling(wt, true));
+    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(1);
+
+    // The mount fetch's failure only lands on the next microtask, so flush it
+    // before the park can take effect on the first interval tick.
+    await act(async () => {});
+    // Five ticks are parked; the sixth tries again (and fails again).
+    act(() => vi.advanceTimersByTime(12_000 * 5));
+    await act(async () => {});
+    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(12_000));
+    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears the details backoff once a fetch succeeds", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { info: prInfo(7), details: null }],
+      ]),
+      checksByWtId: new Map([["corral/hulling", [pendingCheck]]]),
+    });
+    vi.mocked(checks.fetchPrDetails)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true);
+    renderHook(() => usePrChecksPolling(wt, true));
+    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(1);
+    await act(async () => {});
+
+    // Five ticks parked, the sixth retries and succeeds (returns `true`).
+    act(() => vi.advanceTimersByTime(12_000 * 6));
+    await act(async () => {});
+    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(2);
+    // The success cleared the park, so the next tick is due normally again
+    // even though the store still has no details.
+    act(() => vi.advanceTimersByTime(12_000));
+    expect(checks.fetchPrDetails).toHaveBeenCalledTimes(3);
   });
 
   it("stops polling once every check is resolved", () => {
