@@ -614,10 +614,12 @@ export function PrPane({
   // is rendered for it: the record's claim ("asked, and there is no PR") may
   // be out of date (the PR could have been opened since) and this refresh
   // just failed to re-confirm it. A settle that *answered* "nothing" is not a
-  // failure, though — it's an answer, and one the poll won't re-ask for.
+  // failure, though — it's an answer, and one the poll won't re-ask for — and
+  // neither is a merged/closed PR's missing details, which were never wanted.
   const refreshError =
     !!last &&
-    ((prKnown && (last.statusFailed || last.detailsFailed)) ||
+    ((prKnown &&
+      (last.statusFailed || (last.detailsFailed && isLivePr(prInfo)))) ||
       last.checksFailed);
 
   const failed = checkList.filter(
@@ -849,13 +851,23 @@ export function PrPane({
 
   // The Comments column's detail. `comments.length` counts a *known* answer
   // only: before this PR's details land, or when their fetch failed, an empty
-  // list is not "0 comments" — say which it is instead.
+  // list is not "0 comments" — say which it is instead. A merged/closed PR's
+  // details are never fetched or shown (`resolvePr` withholds them), so there
+  // is no answer coming and no failure to blame: the column is simply absent.
   const commentsCount =
     detailsState === "ready"
       ? `${comments.length} comment${comments.length === 1 ? "" : "s"}`
       : detailsState === "failed"
         ? "Couldn't load"
-        : "Loading…";
+        : detailsState === "missing"
+          ? "Loading…"
+          : null;
+  // Whether to draw a Comments column at all: one for a known count, one whose
+  // fetch is on its way or failed, none when nothing is owed. Named separately
+  // from "is there a PR" because the Approvals column decides on its own.
+  const showComments = commentsCount !== null;
+  const columnCount =
+    Number(checksKnown) + Number(showComments) + Number(showApprovals);
 
   // Unknown checks count too: the coarse poll knows the PR before the live
   // fetch settles, and a verdict banner with no Checks column under it reads
@@ -976,70 +988,88 @@ export function PrPane({
               )}
             </div>
 
-            <div
-              className={clsx(
-                "grid grid-cols-1 divide-y divide-border border-t border-border sm:divide-x sm:divide-y-0",
-                showApprovals ? "sm:grid-cols-3" : "sm:grid-cols-2",
-              )}
-            >
-              <SummarySegment
-                label="Checks"
-                detail={checksColumn}
-                ariaLabel="Checks"
-                icon={
-                  checksLoading ? (
-                    <LassoSpinner className="size-4" />
-                  ) : checksOpen ? (
-                    <ChevronDown size={16} />
-                  ) : (
-                    <ChevronRight size={16} />
-                  )
-                }
-                onClick={() => setChecksOpen((open) => !open)}
+            {/* Only the columns this PR has anything to say in: a merged or
+                closed PR's details are withheld, so a Comments column would
+                sit on "Loading…" (or "Couldn't load") forever with no fetch
+                behind it. A PR with neither — a poll-only record, say — gets
+                no column row at all rather than an empty one. */}
+            {(checksKnown || showComments || showApprovals) && (
+              <div
+                className={clsx(
+                  "grid grid-cols-1 divide-y divide-border border-t border-border sm:divide-x sm:divide-y-0",
+                  columnCount === 3
+                    ? "sm:grid-cols-3"
+                    : columnCount === 2
+                      ? "sm:grid-cols-2"
+                      : "",
+                )}
               >
-                <Bar>
-                  <BarFill pct={passedPct} tone="success" />
-                  <BarFill pct={failedPct} tone="danger" />
-                </Bar>
-              </SummarySegment>
+                {checksKnown && (
+                  <SummarySegment
+                    label="Checks"
+                    detail={checksColumn}
+                    ariaLabel="Checks"
+                    icon={
+                      checksLoading ? (
+                        <LassoSpinner className="size-4" />
+                      ) : checksOpen ? (
+                        <ChevronDown size={16} />
+                      ) : (
+                        <ChevronRight size={16} />
+                      )
+                    }
+                    onClick={() => setChecksOpen((open) => !open)}
+                  >
+                    <Bar>
+                      <BarFill pct={passedPct} tone="success" />
+                      <BarFill pct={failedPct} tone="danger" />
+                    </Bar>
+                  </SummarySegment>
+                )}
 
-              <SummarySegment
-                label="Comments"
-                detail={commentsCount}
-                ariaLabel="Comments"
-                icon={<ArrowUpRight size={16} />}
-                onClick={() =>
-                  commentsRef.current?.scrollIntoView({
-                    behavior: "smooth",
-                    block: "start",
-                  })
-                }
-              >
-                <Bar>
-                  <BarFill pct={comments.length > 0 ? 100 : 0} tone="success" />
-                </Bar>
-              </SummarySegment>
+                {showComments && (
+                  <SummarySegment
+                    label="Comments"
+                    detail={commentsCount}
+                    ariaLabel="Comments"
+                    icon={<ArrowUpRight size={16} />}
+                    onClick={() =>
+                      commentsRef.current?.scrollIntoView({
+                        behavior: "smooth",
+                        block: "start",
+                      })
+                    }
+                  >
+                    <Bar>
+                      <BarFill
+                        pct={comments.length > 0 ? 100 : 0}
+                        tone="success"
+                      />
+                    </Bar>
+                  </SummarySegment>
+                )}
 
-              {showApprovals && (
-                <SummarySegment
-                  label="Approvals"
-                  detail={approvalLabel}
-                  ariaLabel="Approvals"
-                  icon={
-                    approvalsOpen ? (
-                      <ChevronDown size={16} />
-                    ) : (
-                      <ChevronRight size={16} />
-                    )
-                  }
-                  onClick={() => setApprovalsOpen((open) => !open)}
-                >
-                  <Bar>
-                    <BarFill pct={approvalPct} tone={approvalTone} />
-                  </Bar>
-                </SummarySegment>
-              )}
-            </div>
+                {showApprovals && (
+                  <SummarySegment
+                    label="Approvals"
+                    detail={approvalLabel}
+                    ariaLabel="Approvals"
+                    icon={
+                      approvalsOpen ? (
+                        <ChevronDown size={16} />
+                      ) : (
+                        <ChevronRight size={16} />
+                      )
+                    }
+                    onClick={() => setApprovalsOpen((open) => !open)}
+                  >
+                    <Bar>
+                      <BarFill pct={approvalPct} tone={approvalTone} />
+                    </Bar>
+                  </SummarySegment>
+                )}
+              </div>
+            )}
 
             {checksOpen && (
               <div className="max-h-96 overflow-y-auto border-t border-border px-2 py-2">

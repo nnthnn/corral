@@ -1303,6 +1303,49 @@ describe("PrPane loading vs failed vs none", () => {
     unmount();
   });
 
+  it("drops the Comments column for a merged PR instead of loading it forever", async () => {
+    // Regression: a merged PR's details are withheld by `resolvePr` and never
+    // fetched (`syncPr` skips them), so the column had no answer to wait for
+    // and sat on "Loading…" indefinitely.
+    const mergedInfo = { ...PR_INFO, state: "merged" as const };
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: mergedInfo, details }]]),
+    });
+    vi.mocked(pr.syncPr).mockResolvedValue({
+      info: mergedInfo,
+      details: false,
+      stored: true,
+    });
+    render(<PrPane wt={wt} />);
+    await vi.waitFor(() => expect(pr.syncPr).toHaveBeenCalled());
+    expect(screen.getAllByText("Merged").length).toBeGreaterThan(0);
+    expect(
+      screen.queryByRole("button", { name: "Comments" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+    // The whole comments section says nothing: nothing is owed, so no
+    // "Couldn't load" and no "No comments yet." either.
+    expect(screen.queryByText(/Couldn't load/)).not.toBeInTheDocument();
+    expect(screen.queryByText("No comments yet.")).not.toBeInTheDocument();
+  });
+
+  it("does not blame a failed refresh for details a merged PR never wanted", async () => {
+    // The merged PR's status answered; only its (never-requested) details are
+    // absent. That is not a refresh failure.
+    const mergedInfo = { ...PR_INFO, state: "merged" as const };
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: mergedInfo, details }]]),
+    });
+    vi.mocked(pr.syncPr).mockResolvedValue({
+      info: mergedInfo,
+      details: false,
+      stored: true,
+    });
+    render(<PrPane wt={wt} />);
+    await vi.waitFor(() => expect(pr.syncPr).toHaveBeenCalled());
+    expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
+  });
+
   it("still renders stale-but-present details", () => {
     // A push since the details were read doesn't make them wrong about
     // *which* PR this is, so they render beside the current status.
