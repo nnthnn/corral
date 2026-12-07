@@ -182,7 +182,7 @@ describe("fetchPrDetails", () => {
       info: prInfo,
       details,
       // Which version of the PR these details answered for.
-      pendingFor: "7:open",
+      pendingFor: "7:open:ready",
     });
   });
 

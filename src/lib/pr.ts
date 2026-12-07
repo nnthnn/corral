@@ -32,13 +32,22 @@ export function isLivePr(info: PrInfo | null): info is PrInfo {
   return !!info && info.state !== "merged" && info.state !== "closed";
 }
 
-/** The `number:state` key `PrEntry.pendingFor` records — the identity of one
- * *version* of a PR, so a status change (`open` → `merged`, a reopen) makes
- * the last details answer stop counting. Withheld for a resolved PR: there
- * is nothing left to fetch for it, so a later sync must not read it as a
- * cached answer worth keeping. */
+/** The key `PrEntry.pendingFor` records — the identity of one *version* of a
+ * PR: its number, its state, and whether it's a draft.
+ *
+ * Every `PrInfo` field that a details answer depends on has to be in here, or
+ * the answer outlives the version it described: a reopen keeps the number but
+ * resets the review decision and review list, and "mark ready for review"
+ * (`gh pr ready`) keeps both number and state (`open`) while flipping
+ * `is_draft` — the `PrInfo` fields are exactly as sparse as `detailsMatch`'s
+ * comment (DEV-84) says, so this is as precise as the version check can get.
+ *
+ * Withheld for a resolved (merged/closed) PR: there is nothing left to fetch
+ * for it, so a later sync must not read it as a cached answer worth keeping. */
 function detailsKey(info: PrInfo): string | undefined {
-  return isLivePr(info) ? `${info.number}:${info.state}` : undefined;
+  return isLivePr(info)
+    ? `${info.number}:${info.state}:${info.is_draft ? "draft" : "ready"}`
+    : undefined;
 }
 
 /** Everything this app-run knows about one worktree's PR, keyed like `wtId`
@@ -62,8 +71,8 @@ export interface PrEntry {
    * doesn't lose its title; `resolvePr` is what withholds a mismatched one,
    * and `syncPr` is what decides when it's worth paying for a new one. */
   details: PrDetails | null;
-  /** Which version of `info` the *last* details fetch answered for, as its
-   * `number:state` — `undefined` until one has answered for this record.
+  /** Which version of `info` the *last* details fetch answered for, as
+   * `detailsKey` — `undefined` until one has answered for this record.
    *
    * `details` can't say this in the cases that matter. A `null` answer
    * (GitHub's transient "no pull requests found" right after a PR is
@@ -72,10 +81,11 @@ export interface PrEntry {
    * version of it (`detailsMatch` withholds a closed-then-reopened PR's old
    * review decision but cannot tell it apart from a current one). This is
    * what `syncPr` compares against before paying for another `gh pr view`:
-   * same PR, same state, already answered — the answer stands, `null`
-   * included, until the PR changes. `state` is in the key because a
-   * reopened PR keeps its number but resets its review decision and review
-   * list; see `detailsMatch` and DEV-84. */
+   * same version of the PR, already answered — the answer stands, `null`
+   * included, until the PR changes. `force` never consults it. The key names
+   * number, state and draft flag because every one of them can change what
+   * `gh pr view` would answer without changing the others; see
+   * `detailsKey`. */
   pendingFor?: string;
 }
 
@@ -166,9 +176,10 @@ export function prDetailsMissing(
   if (entry) {
     const info = entry.info;
     if (!isLivePr(info)) return false;
-    // Already asked, and the answer was "nothing": asking again can only
-    // cost another `gh pr view` for the same nothing (DEV-80). The mark is
-    // cleared the moment the PR's version changes (`syncPr`).
+    // Already asked for this version of the PR, and the answer was
+    // "nothing": asking again can only cost another `gh pr view` for the
+    // same nothing (DEV-80). The mark is dropped the moment the PR's version
+    // changes (`syncPr`) — a new number, a new state, or draft ↔ ready.
     if (entry.pendingFor === detailsKey(info)) return false;
     return !detailsMatch(info, entry.details);
   }
@@ -224,16 +235,18 @@ export interface PrSyncResult {
   /** `pr_status`'s answer (`null` = confirmed no PR), or `undefined` when
    * that call failed — in which case nothing at all was written. */
   info: PrInfo | null | undefined;
-  /** Whether this sync ended up with usable details for `info` (fetched just
-   * now, or reused from a cache that still matched). `false` for "no PR", a
-   * failed details fetch, and a dropped write — which is what callers that
-   * retry (`usePrChecksPolling`) point at the store afterwards instead.
+  /** Whether there is nothing left for a retrying caller (`usePrChecksPolling`)
+   * to do: usable details for `info` (fetched just now, or reused from a
+   * cache that matched), or an answer of "nothing" (`null` for a live PR —
+   * the question was asked and answered, and the record's `pendingFor` says
+   * not to ask again until the PR changes).
    *
-   * A `null` answer (GitHub's "no pull requests found" for a PR `pr_status`
-   * names) is a *success*, so this is `true` for it: the question was asked
-   * and answered, and the record's `pendingFor` says not to ask again until
-   * the PR changes. Reporting `false` would read as a failure and turn a
-   * transient disagreement into a `gh pr view` on every poll tick. */
+   * `false` for "no PR", a resolved PR, a *failed* details fetch, and a
+   * dropped write — which is what callers that retry point at the store
+   * afterwards instead. A failed fetch is deliberately not "answered": it
+   * must stay retriable, or a `gh` hiccup would be indistinguishable from a
+   * PR with no description and the poll would park on a title that never
+   * arrives. */
   details: boolean;
   /** Whether this sync's answer reached the store. `false` when the worktree
    * is gone or a newer sync (or a forced refresh) started first — see the
@@ -410,22 +423,21 @@ export function syncPr(
         const key = info ? detailsKey(info) : undefined;
         // An earlier answer for this same version of the PR — a `null` one
         // included — stands; asking again would only pay for the same answer.
-        // A forced read and a changed PR (a new number, or a new state like
-        // `open` → `merged` or a reopen) both miss this and go to `gh`. A
-        // status-only call owns neither half, so it neither asks nor moves
-        // the mark; it carries the record's as it is.
-        const cached = cachedEntry();
-        let answered =
-          wantDetails &&
-          !!key &&
-          cached?.pendingFor === key &&
-          cached.info !== null &&
-          detailsKey(cached.info) === key;
+        // The mark names the version it answered for (`detailsKey`), so a
+        // changed PR (a new number, a new state like `open` → `merged` or a
+        // reopen, or draft ↔ ready) misses it and goes to `gh`. A *forced*
+        // read never consults it either: Refresh and the post-mutation
+        // refreshes exist precisely to replace what's on record, and a `null`
+        // answer may be GitHub's transient "no pull requests found" for a PR
+        // that exists. A status-only call owns neither half, so it neither
+        // asks nor moves the mark; it carries the record's as it is.
+        const answered = !force && !!key && cachedEntry()?.pendingFor === key;
         // Nothing to fetch for a confirmed "no PR" or a resolved one — `key`
         // is `undefined` there, `detailsMatch` says the same, so there's no
         // second rule here. A status-only call leaves the retained details
         // alone (mismatched or not: `resolvePr` withholds a mismatched one,
         // and the next details-capable sync replaces it).
+        let fetched = false;
         if (wantDetails && key && (force || (!details && !answered))) {
           try {
             const fresh: PrDetails | null = await invoke("pr_details", {
@@ -434,14 +446,14 @@ export function syncPr(
             });
             // A `null` answer ("no PR yet") is a success, not a failure: keep
             // the retained details rather than dropping a title we already
-            // had, and let `detailsMatch` decide whether they're usable. It
-            // also counts as this version answered, so the poll stops asking
-            // rather than paying for the same "nothing" on every tick.
+            // had, and let `detailsMatch` decide whether they're usable.
             if (fresh) details = fresh;
-            answered = true;
+            fetched = true;
           } catch (err) {
             // Left unanswered on purpose: a failed fetch is what the caller's
-            // backoff (`usePrChecksPolling`) exists to retry.
+            // backoff (`usePrChecksPolling`) exists to retry, and it is *not*
+            // reported as `details: true` below even when earlier details
+            // happened to be retained for a different PR.
             console.error("syncPr details failed:", err);
           }
         }
@@ -449,22 +461,25 @@ export function syncPr(
         // (possibly fetched by a sync that has already landed) instead of a
         // copy read before that write.
         const retained = wantDetails ? details : cachedDetails();
-        // A details-capable sync that fetched nothing usable leaves no mark:
-        // a failed fetch must stay retriable rather than read as "answered"
-        // because some earlier version of the PR once was.
+        const usable = detailsMatch(info, retained);
+        // This version of the PR has an answer when this sync asked and GitHub
+        // replied — a `null` one included — or when an earlier sync already
+        // answered it (the mark matches and this one didn't go to `gh`). A
+        // failed fetch is neither, so it leaves no mark and stays retriable
+        // rather than reading as "answered" because some earlier version of
+        // the PR once was.
+        const answeredFor = !!key && (fetched || answered);
         const pendingFor = wantDetails
-          ? answered && key
+          ? answeredFor
             ? key
             : undefined
           : cachedEntry()?.pendingFor;
         const stored = store({ info, details: retained, pendingFor });
-        // Usable details, or an answer that says there are none to show
+        // Usable details, or this version already answered as having none
         // (`null` for a live PR): both mean the retry has nothing left to do.
-        return {
-          info,
-          details: detailsMatch(info, retained) || answered,
-          stored,
-        };
+        // A failed fetch is neither, so it reports `false` and the caller
+        // backs off and asks again.
+        return { info, details: usable || answeredFor, stored };
       },
       (err) => {
         // A failed `pr_status` says nothing about the PR, so the record is

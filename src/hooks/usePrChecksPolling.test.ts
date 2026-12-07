@@ -215,7 +215,7 @@ describe("usePrChecksPolling", () => {
       prByWtId: new Map([
         [
           "corral/hulling",
-          { info: prInfo(7), details: null, pendingFor: "7:open" },
+          { info: prInfo(7), details: null, pendingFor: "7:open:ready" },
         ],
       ]),
       checksByWtId: new Map([["corral/hulling", [pendingCheck]]]),
