@@ -1,9 +1,35 @@
+# Pass recipe arguments through to a shebang (`#!/usr/bin/env bash`) body as
+# real argv, so `format` can read them as `"$@"` instead of a `{{files}}`
+# interpolation that splits on whitespace — a path with a space in it then
+# formats instead of being silently skipped. `{{param}}` interpolation still
+# works everywhere else; this only adds `$@` for recipe-parameter names.
+set positional-arguments
+
 default:
     @just --list
+
+# One-time bootstrap: install JS deps — including the `@tauri-apps/cli` Tauri
+# CLI that `just bundle`/`bundle-check` call (the Rust toolchain is separate).
+install:
+    pnpm install
 
 # Type-check + bundle the frontend only (tsc + vite build)
 frontend:
     pnpm build
+
+# The biome halves of `fmt-check` (check = format + assist) and `lint` (lint
+# rules), split out so CI's frontend job — which installs no Rust toolchain —
+# runs them without `cargo fmt`/`cargo clippy`, and `fmt-check`/`lint` call the
+# same recipes instead of repeating the commands. Keeping the commands in one
+# place is what stops ci.yml and this file drifting.
+biome-check:
+    pnpm exec biome check .
+
+biome-lint:
+    pnpm exec biome lint .
+
+# Both biome passes — what CI's frontend job's Lint step runs.
+frontend-lint: biome-check biome-lint
 
 # The `corral` CLI ships as a Tauri sidecar. `tauri-build` resolves
 # `bundle.externalBin` while *compiling* the app, and fails when the file is
@@ -31,10 +57,56 @@ fmt:
     cargo fmt --all
     pnpm exec biome check --write .
 
+# Format only the given files, in place (what the pre-commit hook runs).
+#
+# Runs from the repo root, so pass repo-relative paths. Paths arrive as real
+# argv (`set positional-arguments`, read as `"$@"`), never through a
+# `{{files}}` interpolation that would split on whitespace, so a name
+# containing a space is formatted rather than silently skipped.
+#
+# The formatter setup lives here rather than in the hook: Rust goes through
+# `rustfmt` (not `cargo fmt`, which formats every target rather than the files
+# named) with the workspace edition read from Cargo.toml, because rustfmt
+# invoked directly doesn't read it; frontend goes through `biome check --write`,
+# which also applies assist actions (e.g. organizeImports) where plain
+# `biome format --write` wouldn't.
+#
+# Formatters run per file so one unparseable file doesn't stop the rest from
+# being formatted (and thus re-staged); the recipe still exits nonzero if any
+# file failed.
+#
+# `biome.json`'s `files.includes` excludes `src-tauri`, and biome exits nonzero
+# when every path it's given is ignored by its own config — so src-tauri files
+# are dropped here rather than passed on to fail the commit.
+format *files:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    edition=""
+    failed=0
+    for f in "$@"; do
+        [[ -f "$f" ]] || continue
+        case "$f" in
+            *.rs)
+                if [[ -z "$edition" ]]; then
+                    edition="$(sed -n 's/^edition = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+                    if [[ -z "$edition" ]]; then
+                        echo "just format: could not read 'edition' from Cargo.toml" >&2
+                        exit 1
+                    fi
+                fi
+                rustfmt --edition "$edition" "$f" || failed=1
+                ;;
+            src-tauri/*) ;;
+            *.ts | *.tsx | *.js | *.jsx | *.json | *.css)
+                pnpm exec biome check --write "$f" >/dev/null || failed=1
+                ;;
+        esac
+    done
+    exit "$failed"
+
 # Check formatting + assist actions (e.g. import order) without writing (CI)
-fmt-check:
+fmt-check: biome-check
     cargo fmt --all -- --check
-    pnpm exec biome check .
 
 # Lint Rust (clippy) + frontend (biome) + the convention checks, warnings as
 # errors.
@@ -44,9 +116,8 @@ fmt-check:
 # a faithful superset of what CI runs. Every invariant they check is also in
 # AGENTS.md, so a contributor without ast-grep loses the *automation*, not the
 # convention.
-lint:
+lint: biome-lint
     cargo clippy --workspace --all-targets --all-features -- -D warnings
-    pnpm exec biome lint .
     just conventions
     just conventions-test
     just command-registrations
@@ -150,13 +221,26 @@ coverage:
 test-ui:
     pnpm test:ui
 
-# Component preview gallery — opens preview.html on the Vite dev server,
-# without the Tauri shell (no bootstrap()/invoke() calls)
+# Component gallery on the Vite dev server — preview.html, no Tauri shell.
+# Dev-only and not yet trustworthy for PR markup (Linear DEV-82): the
+# loading-skeleton example writes over the live `PrPane` store slice, so the
+# real PR section degrades into skeletons too. A rough look, not a render.
 preview:
     pnpm exec vite --open /preview.html
 
 # Everything CI runs: formatting, lints, type-check, tests
 ci: fmt-check lint check frontend test
+
+# Gate for a frontend-only change: biome + tsc/vite + vitest, no Rust compile.
+#
+# This is the same frontend half of `just ci` minus compiling Rust, which is
+# what makes it quick enough to run on every edit. Its steps are the same
+# recipes `just ci` uses, so the two can't drift.
+frontend-check: frontend-lint frontend
+    pnpm test
+
+# What the pre-push hook runs. Tests and the frontend build are left to CI.
+verify-fast: fmt-check lint check
 
 # One-time: point git at the tracked .githooks/ dir (pre-commit auto-formats
 # staged files and folds the changes into the commit, pre-push runs the full

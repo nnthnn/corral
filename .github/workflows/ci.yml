@@ -42,15 +42,12 @@ jobs:
 
       - uses: extractions/setup-just@v4
 
-      # `just fmt-check lint` are `cargo fmt --check` + `biome check .` and
-      # `cargo clippy` + `biome lint .` — the cargo halves are no-ops here
-      # (same as on a developer's machine) and the real cargo lint runs in the
-      # rust job, so this is the biome half of both, which also checks
-      # formatting/assist (e.g. import order).
+      # `just frontend-lint` is `biome-check` + `biome-lint` — the frontend
+      # half of `just fmt-check lint`, without the `cargo fmt`/`cargo clippy`
+      # halves that would be no-ops here (the real cargo lint runs in the rust
+      # job). It also checks formatting/assist (e.g. import order).
       - name: Lint
-        run: |
-          pnpm exec biome check .
-          pnpm exec biome lint .
+        run: just frontend-lint
 
       # `tsc && vite build` — also the type check. The bundle job rebuilds the
       # frontend as part of `beforeBuildCommand`; it's a few seconds there.

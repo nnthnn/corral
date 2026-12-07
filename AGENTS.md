@@ -126,17 +126,49 @@ corral/
 
 ## Build & run
 
-There's a `justfile` — `just --list` for the full set. Highlights:
+The `justfile` is the command surface. `just --list` is authoritative; if a
+command isn't worth a recipe, it probably isn't part of the workflow. Grouped
+by intent — use these, not the `cargo`/`pnpm` commands underneath them:
 
 ```fish
-pnpm install     # frontend deps + Tauri CLI (uses pnpm, not npm), one-time
-just run         # build the frontend once, then run the desktop app
-just check       # cargo check --workspace
-just build       # fast standalone binary, real cfg(not(dev)) path — see note below
-just bundle      # full pnpm tauri build (release + .deb/.rpm/.AppImage), slow
-just bundle-check # the same sidecar stage/compile/package/verify path, debug profile
-just cli list    # exercise the CLI
+# verify
+just ci              # everything CI runs, sequentially: fmt-check + lint + check + frontend + test
+just check           # fastest compile signal: cargo check --workspace, no binary
+just fmt-check       # formatting + assist (cargo fmt --check + biome check), no writes
+just fmt             # same, writing the fixes
+just verify-fast     # fmt-check + lint + check — what the pre-push hook runs
+just lint            # cargo clippy -D warnings + biome lint + the ast-grep convention checks
+just test            # Rust (nextest, else cargo test) + vitest
+just frontend        # tsc type check + vite build
+just frontend-check  # frontend-only loop: biome + tsc/vite + vitest, no Rust compile
+just bundle-check    # the real sidecar stage/compile/package/verify path, debug profile
+just verify-bundle   # re-check artifacts already in a bundle dir
+
+# run
+just run             # build the frontend once, then run the desktop app
+just run-dev         # same, against an isolated config/data profile
+just preview         # component gallery on the Vite dev server (dev-only, SEE WARNING)
+just test-ui         # vitest UI: watch mode, click-to-rerun
+just coverage        # vitest coverage report + coverage/index.html
+
+# release
+just bundle          # full release build + platform bundling, slow
+just universal       # arm64 + x86_64 macOS .dmg
+just bump patch      # version bump + local commit + tag
+
+# one-off
+just install         # pnpm install — ONCE, then use the recipes above
+just install-hooks   # point git at .githooks/ — ONCE per repo, shared by all worktrees
+just format …        # format just the files named (what pre-commit runs)
+just cli list        # exercise the corral CLI (any args)
+just icons           # regenerate app icons (needs ImageMagick 7)
 ```
+
+`just ci` is the local equivalent of the CI workflow, not a second, different
+gate: `.github/workflows/ci.yml` runs its commands as three parallel jobs
+(`frontend`, `rust`, `bundle` — see Working agreements). `just bundle-check`
+is the `bundle` job. `just frontend-lint` is the frontend job's lint step, and
+`just ci` folds it into `fmt-check` + `lint`.
 
 > **Prefer `just run` over `pnpm tauri dev`.** A child process of the Vite dev
 > server leaves the terminal in the DEC line-drawing charset on exit, so typing
@@ -159,6 +191,14 @@ just cli list    # exercise the CLI
 > config (unlike redirecting `XDG_CONFIG_HOME`/`XDG_DATA_HOME`, which would
 > also hide opencode's config from the dev instance).
 
+> **`just preview` is a dev-only gallery and its PR section is currently
+> wrong.** `preview.html` renders components without the Tauri shell (no
+> `bootstrap()`/`invoke()`), so a component that talks to the backend can only
+> look right there, not work. And the loading-skeleton example writes over the
+> live `PrPane` store slice, degrading the real PR section into skeletons too
+> (Linear DEV-82) — don't trust its PR output until that's fixed. Markup
+> elsewhere in it is still the quickest way to check a component's layout.
+
 > **`cargo build`/`cargo build --release` alone do NOT produce a real bundled
 > build — use `just build`/`just build-release`/`just bundle` instead.**
 > Tauri's `cfg(dev)` vs `cfg(not(dev))` split is driven by the `tauri` crate's
@@ -171,6 +211,12 @@ just cli list    # exercise the CLI
 > `--features tauri/custom-protocol` for fast iteration on the real
 > production code path without the full bundler; `just bundle` runs the real
 > `pnpm tauri build` release artifact.
+
+Bootstrap: `just install` (once — it's `pnpm install`; re-run only after
+`package.json`/`pnpm-lock.yaml` change), then `just install-hooks` (once per
+repo — shared git config, so every worktree gets it). The hooks are recipes
+too: pre-commit runs `just format` on the staged files, pre-push runs
+`just verify-fast`. Everything after that is a recipe from the list above.
 
 ## Releasing
 
@@ -223,8 +269,7 @@ takes the whole run down to `cancelled` and stops Linux publishing, since
 `publish` needs it. There is no free tier to wait for. To ship a `.dmg`:
 
 ```fish
-# On a Mac, from the tagged checkout:
-pnpm install
+# On a Mac, from the tagged checkout (fresh one? `just install` first):
 just bundle                      # host arch — arm64 on Apple Silicon
 just universal                   # arm64 + x86_64 (app *and* bundled CLI)
 gh release upload vX.Y.Z target/release/bundle/dmg/*.dmg
@@ -370,7 +415,8 @@ see: matching was a plain substring, so killing session `abc` also killed
   boot document is missing or its pin doesn't match, which is how the v0.7.0
   Release run died while local installs still passed (a locally self-managed
   pnpm considers its own version already resolved). Regenerate with
-  `pnpm install --lockfile-only` and commit the two-document result; do not
+  `pnpm install --lockfile-only` (one of the few commands with no `just`
+  recipe — it isn't a habitual step) and commit the two-document result; do not
   "fix" it with `pmOnFail: ignore` / `manage-package-manager-versions=false`,
   which only silences the check by making pnpm stop enforcing the pin.
 - **Every Tauri command must be registered** in `generate_handler![...]` in
@@ -721,7 +767,9 @@ see: matching was a plain substring, so killing session `abc` also killed
   `.deb`/`.rpm`/`.AppImage` packaging, slow. `just build` compiles the
   frontend once then does a real (non-cfg(dev)) debug `cargo build` without
   the bundler; `just check` is fastest when you just need compile signal, no
-  binary.
+  binary. For a frontend-only change, `just frontend-check` is the quickest
+  loop and `just ci` is still the gate — don't hand-assemble a subset out of
+  `cargo …` / `pnpm exec …`.
 - **Focusing a specific window (e.g. to screenshot one of several running
   corral instances) needs Hyprland's new Lua dispatch API** — all `hyprctl
   dispatch` calls on this system must use it, not the legacy string syntax:
@@ -759,7 +807,17 @@ see: matching was a plain substring, so killing session `abc` also killed
   allowed — never any other co-author.
 - One feature per branch: `feat/<name>`; fast-forward merge into `main`; delete
   the merged branch. Small housekeeping can go straight to `main`.
-- Verify before declaring done: `cargo check --workspace` + `pnpm build`.
+- **Verify before declaring done, with the recipe that matches the work** —
+  never a hand-picked `cargo check` + `pnpm build` pair, which is weaker than
+  what CI gates on:
+  - any change touching Rust or spanning both sides: `just ci` (the whole CI
+    loop: `fmt-check` + `lint` + `check` + `frontend` + `test`).
+  - frontend-only change: `just frontend-check` (biome, tsc/vite, vitest).
+  - anything that touches the sidecar, bundling, or `tauri.conf.json` /
+    `bundle.conf.json`: also `just bundle-check` for the bundled/`--config`
+    path (the slowest check; CI runs it as its own job).
+  Don't narrow this to "the files I changed" — a recipe runs what it runs, and
+  the full `just ci` is what a green CI means.
 - **The user tests and visually inspects UI-touching work themselves before
   it merges or goes to a PR** — don't offer/execute a merge or PR for such
   work until they've had a chance to click around a running instance first.
@@ -768,14 +826,22 @@ see: matching was a plain substring, so killing session `abc` also killed
   before offering the finishing-a-development-branch options. Automated
   tests passing isn't a substitute for this.
 - GitHub remote: `github.com/nnthnn/corral`, with CI (`.github/workflows/ci.yml`)
-  on push to `main` and on PRs. It runs the same commands as `just ci` /
-  `just bundle-check`, but as three parallel jobs (`frontend`, `rust`,
-  `bundle`) instead of one sequential job, and the rust job skips the
-  `cargo check` that clippy already covers — a second webkit2gtk apt install
-  is cheaper than serializing everything behind one. The checks are renamed
-  from `CI / ci`: required status checks in branch protection must list the
-  new job names (`ci / frontend`, `ci / rust`, `ci / bundle`, or delete the
-  old `ci / ci` rule to require every check).
+  on push to `main` and on PRs. Locally the whole gate is `just ci` (plus
+  `just bundle-check` for the bundle job); CI runs those commands as three
+  parallel jobs (`frontend`, `rust`, `bundle`) instead of one sequential run,
+  because one job made CI pay the *sum* of the sides. `frontend` runs
+  `just frontend-lint` (the two biome recipes `fmt-check`/`lint` also call),
+  `just frontend` and `pnpm test`; `rust` runs
+  `cargo fmt --all -- --check`, `cargo clippy … -D warnings` and
+  `cargo test --workspace` — it deliberately drops the `cargo check` that
+  clippy already covers (a second webkit2gtk apt install is cheaper than
+  serializing everything behind one) and the ast-grep convention checks
+  (`just conventions*`, `command-registrations`), which skip cleanly when
+  ast-grep isn't installed — so a green CI does not mean they ran, and
+  `just ci` locally is their only gate; `bundle` runs `just bundle-check`.
+  The checks are named `ci / frontend`, `ci / rust`, `ci / bundle` — required
+  status checks in branch protection must list those (or delete the old
+  `ci / ci` rule to require every check).
 
 ## Status
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Fast verification before code leaves the machine: formatting, lints, and a
-# compile check. Full `just ci` (tests + frontend build) already reruns
-# remotely via GitHub Actions on push/PR — duplicating the slow parts here
-# just makes every push silently block for minutes. Installed via
-# `just install-hooks`.
+# compile check — `just verify-fast`, the same subset without the slow parts.
+# Full `just ci` (tests + frontend build) already reruns remotely via GitHub
+# Actions on push/PR — duplicating those here just makes every push silently
+# block for minutes. Installed via `just install-hooks`.
 #
 # `git push` sets GIT_DIR (and friends) in this hook's environment so *it*
 # can operate on the right repo/worktree. Left alone, that leaks into every
@@ -16,4 +16,4 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_OBJECT_DIRECTORY \
     GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-just fmt-check lint check
+just verify-fast
