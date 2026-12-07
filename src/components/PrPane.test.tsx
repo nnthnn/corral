@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as checks from "../lib/checks";
 import type { PrSyncResult } from "../lib/pr";
@@ -6,7 +6,7 @@ import * as pr from "../lib/pr";
 import { invoke } from "../lib/tauri";
 import { useStore } from "../store";
 import type { CheckRun, PrDetails, PrInfo, Worktree } from "../types";
-import { PrPane } from "./PrPane";
+import { PrPane, prDetailsState } from "./PrPane";
 
 // The checks mock's `fetchPrChecks` runs this; an unmocked Tauri `invoke`
 // throws outside a Tauri host.
@@ -43,6 +43,30 @@ vi.mock("../lib/checks", async () => {
 // The pane reads and refreshes the one PR record through `syncPr`, so this is
 // what stands in for its `pr_details` fetch. Only `syncPr` is stubbed: the
 // pane also resolves the record with `resolvePr`, which must stay real.
+/**
+ * Makes `syncPr` answer the way the real one does for a *successful* refresh:
+ * it writes the record it learned and resolves with it. A stub that only
+ * resolves a happy `PrSyncResult` without storing anything leaves the pane
+ * looking at the old record, so "the banner clears after a success" could
+ * never hold.
+ */
+function syncStores(info: PrInfo | null, fetchedDetails?: PrDetails | null) {
+  vi.mocked(pr.syncPr).mockImplementation((worktree) => {
+    useStore.setState((s) => {
+      const prByWtId = new Map(s.prByWtId);
+      prByWtId.set(`${worktree.project}/${worktree.feature}`, {
+        info,
+        details: info ? (fetchedDetails ?? null) : null,
+      });
+      return { prByWtId };
+    });
+    return Promise.resolve({
+      info,
+      details: !!info && !!fetchedDetails,
+      stored: true,
+    });
+  });
+}
 vi.mock("../lib/pr", async () => {
   const actual = await vi.importActual<typeof import("../lib/pr")>("../lib/pr");
   return { ...actual, syncPr: vi.fn() };
@@ -936,6 +960,25 @@ describe("PrPane", () => {
     expect(await screen.findByText(/Couldn't refresh/)).toBeInTheDocument();
   });
 
+  it("shows an inline error banner when a refresh's details fetch fails for a known PR", async () => {
+    // `pr_status` answered (the PR is real), but this refresh ended without
+    // usable details — the one state that would otherwise read as "still
+    // loading" forever.
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details: null }]]),
+    });
+    vi.mocked(pr.syncPr).mockResolvedValueOnce({
+      info: PR_INFO,
+      details: false,
+      stored: true,
+    });
+    render(<PrPane wt={wt} />);
+    expect(await screen.findByText(/Couldn't refresh/)).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/Couldn't load the description/).length,
+    ).toBeGreaterThan(0);
+  });
+
   it("clears the error banner once a later refresh succeeds", async () => {
     useStore.setState({
       prByWtId: new Map([
@@ -961,15 +1004,81 @@ describe("PrPane", () => {
     render(<PrPane wt={wt} />);
     await screen.findByText(/Couldn't refresh/);
 
-    vi.mocked(pr.syncPr).mockResolvedValueOnce({
-      info: PR_INFO,
-      details: true,
-      stored: true,
+    // A successful sync *stores* its answer (that's what `syncPr` does; this
+    // test stubs it, so the write is spelled out). The banner describes the
+    // refresh, the body and comment list describe the record — each fails
+    // for its own reason, so each needs its own reason to stop.
+    syncStores(PR_INFO, details);
+    await act(async () => {
+      fireEvent.click(screen.getByTitle("Refresh"));
     });
-    fireEvent.click(screen.getByTitle("Refresh"));
+
     await vi.waitFor(() =>
       expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument(),
     );
+    expect(screen.getByText("Add feature")).toBeInTheDocument();
+    expect(screen.queryAllByText(/Couldn't load the description/)).toHaveLength(
+      0,
+    );
+  });
+
+  it("clears a failed details caption once a later refresh succeeds", async () => {
+    // The status answers, but the details fetch failed: the header keeps the
+    // number/status it knows and captions the body instead of saying
+    // "Loading…" forever.
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details: null }]]),
+    });
+    vi.mocked(pr.syncPr).mockResolvedValueOnce({
+      info: PR_INFO,
+      details: false,
+      stored: true,
+    });
+    render(<PrPane wt={wt} />);
+    await vi.waitFor(() =>
+      expect(
+        screen.queryAllByText(/Couldn't load the description/).length,
+      ).toBeGreaterThan(0),
+    );
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toContain(
+      "#7",
+    );
+    expect(screen.getByRole("heading", { level: 2 }).textContent).not.toContain(
+      "Loading…",
+    );
+
+    syncStores(PR_INFO, details);
+    fireEvent.click(screen.getByTitle("Refresh"));
+    await vi.waitFor(() =>
+      expect(
+        screen.queryAllByText(/Couldn't load the description/),
+      ).toHaveLength(0),
+    );
+    expect(screen.getByText("Add feature")).toBeInTheDocument();
+  });
+
+  it("clears a failed refresh as soon as the tab is re-activated", async () => {
+    // The failure belongs to the activation that ran it. Re-entering the tab
+    // starts a fresh `refresh({ force: false })`, and until that answers
+    // nothing is known about *this* activation — so the previous failure must
+    // not still be on screen claiming to describe it.
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details: null }]]),
+    });
+    vi.mocked(pr.syncPr).mockResolvedValueOnce({
+      info: PR_INFO,
+      details: false,
+      stored: true,
+    });
+    const { rerender } = render(<PrPane wt={wt} />);
+    await screen.findByText(/Couldn't refresh/);
+
+    // The re-activation's own fetch is still in flight.
+    vi.mocked(pr.syncPr).mockReturnValue(new Promise<PrSyncResult>(() => {}));
+    rerender(<PrPane wt={wt} active={false} />);
+    rerender(<PrPane wt={wt} active={true} />);
+    expect(screen.queryByText(/Couldn't refresh/)).toBeNull();
+    expect(pr.syncPr).toHaveBeenLastCalledWith(wt, { force: false });
   });
 
   it("doesn't call a live list of in-flight runs green when the poll saw the previous push pass", () => {
@@ -1073,5 +1182,120 @@ describe("PrPane", () => {
     render(<PrPane wt={wt} />);
     await vi.waitFor(() => expect(pr.syncPr).toHaveBeenCalled());
     expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
+  });
+});
+
+describe("PrPane loading vs failed vs none", () => {
+  const heading = () => screen.getByRole("heading", { level: 2 });
+
+  it("shows a neutral header, not Loading…, for a confirmed 'no PR'", async () => {
+    // A live record with `info: null` is "asked, and there is no PR". The tab
+    // isn't offered in that state (`worktreeTabIds`), but one can be open
+    // because the PR just disappeared.
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: null, details: null }]]),
+    });
+    vi.mocked(pr.syncPr).mockResolvedValue({
+      info: null,
+      details: false,
+      stored: true,
+    });
+    render(<PrPane wt={wt} />);
+    await vi.waitFor(() => expect(pr.syncPr).toHaveBeenCalled());
+    expect(heading().textContent).toBe("Pull request");
+    // No "Loading…" anywhere in the header — the PR number, status badge and
+    // title live there. (The verdict card's Checks column has its own
+    // "Loading…" while `pr_checks` is in flight, so the assertion is scoped.)
+    const header = heading().closest("header");
+    expect(header?.textContent).not.toContain("Loading…");
+    // And no claim about a description or comments either — there is no PR to
+    // describe, so the sections say nothing rather than "Loading…".
+    expect(
+      screen.queryByText(/Loading the description and comments/),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Loading comments/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/No comments yet/)).not.toBeInTheDocument();
+  });
+
+  it("says the comment count is loading, not 0 comments, before details land", async () => {
+    // A status that arrives with no details: the record knows the PR exists
+    // (`info` set, `details: null`) and the refresh is still in flight.
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details: null }]]),
+    });
+    let settle!: (r: PrSyncResult) => void;
+    vi.mocked(pr.syncPr).mockReturnValue(
+      new Promise<PrSyncResult>((resolve) => {
+        settle = resolve;
+      }),
+    );
+    const { unmount } = render(<PrPane wt={wt} />);
+
+    const commentsColumn = screen.getByRole("button", { name: "Comments" });
+    expect(commentsColumn.textContent).toContain("Loading…");
+    expect(commentsColumn.textContent).not.toContain("0 comments");
+    expect(screen.queryByText("No comments yet.")).not.toBeInTheDocument();
+    expect(screen.queryByText("0 comments")).not.toBeInTheDocument();
+
+    settle({ info: PR_INFO, details: true, stored: true });
+    // Unmounted before the in-flight refresh can record its outcome: leaving
+    // it to land is React state on a component that's already gone.
+    unmount();
+  });
+
+  it("still renders stale-but-present details", () => {
+    // A push since the details were read doesn't make them wrong about
+    // *which* PR this is, so they render beside the current status.
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details }]]),
+    });
+    render(<PrPane wt={wt} />);
+    expect(screen.getByText("Add feature")).toBeInTheDocument();
+    expect(screen.getAllByText("1 comment").length).toBeGreaterThan(0);
+  });
+});
+
+describe("prDetailsState", () => {
+  const known = { known: true, details: null };
+
+  it("reads a present details record as ready, however the refresh went", () => {
+    expect(
+      prDetailsState(
+        { ...known, info: PR_INFO, details },
+        { statusFailed: true, noDetails: true },
+      ),
+    ).toBe("ready");
+  });
+
+  it("separates a still-loading PR from one whose details fetch failed", () => {
+    expect(prDetailsState({ ...known, info: PR_INFO }, null)).toBe("missing");
+    expect(
+      prDetailsState(
+        { ...known, info: PR_INFO },
+        { statusFailed: false, noDetails: true },
+      ),
+    ).toBe("failed");
+    expect(
+      prDetailsState(
+        { ...known, info: PR_INFO },
+        { statusFailed: true, noDetails: false },
+      ),
+    ).toBe("failed");
+  });
+
+  it("reads a confirmed no-PR as none, not as unfinished work", () => {
+    expect(prDetailsState({ ...known, info: null }, null)).toBe("none");
+    expect(
+      prDetailsState(
+        { ...known, info: null },
+        { statusFailed: true, noDetails: false },
+      ),
+    ).toBe("none");
+  });
+
+  it("reads nothing-heard-yet as unknown", () => {
+    expect(
+      prDetailsState({ known: false, info: null, details: null }, null),
+    ).toBe("unknown");
   });
 });
