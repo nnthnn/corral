@@ -549,8 +549,7 @@ mod tests {
 
     #[test]
     fn pr_details_from_json_handles_no_comments() {
-        let json =
-            r#"{"number":3,"title":"t","body":"b","author":{"login":"a"},"comments":[]}"#;
+        let json = r#"{"number":3,"title":"t","body":"b","author":{"login":"a"},"comments":[]}"#;
         let details = pr_details_from_json(json).unwrap();
         assert!(details.comments.is_empty());
         assert!(details.reviews.is_empty());
