@@ -506,8 +506,8 @@ export function PrPane({
   function refresh({ force = false }: { force?: boolean } = {}) {
     const seq = ++refreshSeq.current;
     setRefreshing(true);
-    Promise.all([syncPr(wt, { force }), fetchPrChecks(wt)])
-      .then(([pr, checksOk]) => {
+    Promise.all([syncPr(wt, { force }), fetchPrChecks(wt)]).then(
+      ([pr, checksOk]) => {
         // A refresh superseded by a newer one says nothing about the pane's
         // current state: recording it would show an old activation's failure
         // over a newer success (and vice versa), and the spinner belongs to
@@ -526,7 +526,8 @@ export function PrPane({
           checksFailed: !checksOk,
         });
         setRefreshing(false);
-      });
+      },
+    );
   }
 
   // `active` (not just `id`): the pane stays mounted while its tab is hidden,
