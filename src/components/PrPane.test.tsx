@@ -934,6 +934,66 @@ describe("PrPane", () => {
     ).toBeInTheDocument();
   });
 
+  it("doesn't let a superseded refresh's failure overwrite the latest one's success", async () => {
+    // Two refreshes for the same worktree: an activation, then a quick
+    // deactivate/reactivate (or a Refresh press). The second answers first
+    // with a good result; the first then settles as a failure. The pane's
+    // current state is the newest refresh's, so the old failure must not
+    // re-raise the banner over it.
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: PR_INFO, details: null }]]),
+    });
+    let settleSlow!: (r: PrSyncResult) => void;
+    let settleNew!: (r: PrSyncResult) => void;
+    vi.mocked(pr.syncPr)
+      .mockImplementationOnce(
+        () =>
+          new Promise<PrSyncResult>((resolve) => {
+            settleSlow = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<PrSyncResult>((resolve) => {
+            settleNew = resolve;
+          }),
+      );
+    const { rerender } = render(<PrPane wt={wt} />);
+    expect(pr.syncPr).toHaveBeenCalledTimes(1);
+    // Re-activation supersedes the still-in-flight mount fetch (the Refresh
+    // button is disabled while that one runs).
+    rerender(<PrPane wt={wt} active={false} />);
+    rerender(<PrPane wt={wt} active={true} />);
+    expect(pr.syncPr).toHaveBeenCalledTimes(2);
+
+    // The newer refresh answers first, with a fully loaded PR…
+    await act(async () => {
+      settleNew({ info: PR_INFO, details: true, stored: true });
+    });
+    expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
+    // …then the superseded one settles as a failure. It must not describe
+    // the pane's current state.
+    await act(async () => {
+      settleSlow({ info: undefined, details: false, stored: false });
+    });
+    expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
+  });
+
+  it("warns that a confirmed 'no PR' couldn't be re-confirmed", async () => {
+    // Nothing is rendered for a confirmed "no PR", but that record is a claim
+    // this refresh just failed to re-check: the PR may have been opened since.
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { info: null, details: null }]]),
+    });
+    vi.mocked(pr.syncPr).mockResolvedValueOnce({
+      info: undefined,
+      details: false,
+      stored: false,
+    });
+    render(<PrPane wt={wt} />);
+    expect(await screen.findByText(/Couldn't refresh/)).toBeInTheDocument();
+  });
+
   it("shows an inline error banner when a refresh fails for a worktree with a known PR", async () => {
     useStore.setState({
       prByWtId: new Map([

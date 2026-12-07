@@ -386,7 +386,10 @@ interface LastSync {
    * say), so nothing about the PR was learned or re-confirmed. */
   statusFailed: boolean;
   /** `pr_status` answered, but this refresh ended without usable details —
-   * a failed `pr_details`, or a dropped write. */
+   * a failed `pr_details`, or a confirmed "no PR". This is `PrSyncResult.details`,
+   * *not* "the record went unwritten": a dropped write whose fetch succeeded
+   * leaves `details: true`, and the store's own record already says whatever
+   * landed instead, so it isn't a failure of *this* refresh to report. */
   noDetails: boolean;
   /** `fetchPrChecks` failed. */
   checksFailed: boolean;
@@ -475,6 +478,14 @@ export function PrPane({
   // with the status still answering) is a "couldn't load" for the body and
   // comments, not for the status the pane is still showing.
   const [lastSync, setLastSync] = useState<LastSync | null>(null);
+  // Which refresh owns the pane. Only the newest one may record its outcome:
+  // an earlier fetch still in flight — a tab deactivated and reactivated, or
+  // a Refresh button pressed over a slow one — settles *after* its successor,
+  // and its answer is no longer the pane's latest word. `id` alone can't tell
+  // those apart (same worktree, different activation), so this is a fresh
+  // counter rather than a fact about the worktree. `syncPr`'s generation guard
+  // does the same job one layer down, for the store.
+  const refreshSeq = useRef(0);
   const commentsRef = useRef<HTMLElement>(null);
 
   /** The pane's only refresh path — mount/tab-activation and the Refresh
@@ -493,9 +504,15 @@ export function PrPane({
    * `info: undefined` for a failed `pr_status`, `details: false` for a failed
    * details fetch. */
   function refresh({ force = false }: { force?: boolean } = {}) {
+    const seq = ++refreshSeq.current;
     setRefreshing(true);
     Promise.all([syncPr(wt, { force }), fetchPrChecks(wt)])
       .then(([pr, checksOk]) => {
+        // A refresh superseded by a newer one says nothing about the pane's
+        // current state: recording it would show an old activation's failure
+        // over a newer success (and vice versa), and the spinner belongs to
+        // whichever refresh is newest too.
+        if (seq !== refreshSeq.current) return;
         // Read the result into plain booleans *here*, not in render: this
         // closure can run after the next render has begun (a fetch settling
         // while the tab is still mounted), and reading `pr`'s fields later —
@@ -508,8 +525,8 @@ export function PrPane({
           noDetails: !pr.details,
           checksFailed: !checksOk,
         });
-      })
-      .finally(() => setRefreshing(false));
+        setRefreshing(false);
+      });
   }
 
   // `active` (not just `id`): the pane stays mounted while its tab is hidden,
@@ -550,11 +567,14 @@ export function PrPane({
   // fetch can't re-confirm. A failure with nothing heard of yet is the normal
   // state of a worktree nobody has pushed — the header's own caption covers
   // it without an error tone.
+  //
+  // The confirmed-"no PR" case is deliberately included even though nothing
+  // is rendered for it: the record's claim ("asked, and there is no PR") may
+  // be out of date (the PR could have been opened since) and this refresh
+  // just failed to re-confirm it.
   const refreshError =
     !!last &&
     ((prKnown && (last.statusFailed || last.noDetails)) || last.checksFailed);
-  // A failed fetch before a PR exists is normal, not a user-facing error.
-  const prExists = !!prInfo;
 
   const failed = checkList.filter(
     (c) => c.bucket === "fail" || c.bucket === "cancel",
@@ -873,7 +893,7 @@ export function PrPane({
           </div>
         </header>
 
-        {refreshError && prExists && (
+        {refreshError && (
           <p className="warn text-base">
             Couldn't refresh — check your connection or `gh` auth and try again.
           </p>
