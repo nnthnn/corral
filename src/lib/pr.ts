@@ -24,15 +24,37 @@ export function prRecordKnown(
   return prByWtId.has(prKey(wt));
 }
 
-/** The `PrInfo` a "finished worktree" decision may use for `wt`.
+/** Whether a merge verdict may be taken from the coarse poll: no PR record
+ * this app-run (none at all, or one that names no PR — a `pr_status` that
+ * answered `null` or whose details failed leaves a gap about *which* PR, not
+ * evidence against a merge) and `wt.pr_state` reporting a merge. One-way and
+ * non-destructive — `git branch -d` refuses an unmerged branch — and often the
+ * only evidence there is: `syncSelectedWorktree` never asks `gh` without a
+ * remote, and one whose `pr_status` keeps failing (unauthenticated, offline)
+ * never gets a useful record either.
  *
- * A live record wins outright (`resolvePr`). With none, the coarse poll's
- * `wt.pr_state` is still enough to say a PR was **merged** — one-way and
- * non-destructive, and often the only evidence available: `syncSelectedWorktree`
- * never asks `gh` without a remote, so a local-only worktree has no record to
- * wait for at all, and one whose `pr_status` keeps failing (unauthenticated,
- * offline) never gets one either. So a poll-reported merge keeps a finished
- * worktree showing "Remove" rather than inviting an agent to start on it again.
+ * The second half of `settledPrInfo`, named so a caller that must *not* wait
+ * for a record (removable-but-not-yet-confirmed) can ask the poll question
+ * without restating the state string. A poll-reported *open* PR is not this:
+ * it can hide a merge that already happened. */
+export function pollSaysMerged(
+  wt: Pick<Worktree, "project" | "feature" | "pr_state">,
+  prByWtId: Map<string, PrEntry>,
+): boolean {
+  // A record that *names* a PR is the live answer and outranks the poll. A
+  // record that names none (`null`) is a gap, so the poll still gets a say.
+  const entry = prByWtId.get(prKey(wt));
+  if (entry?.info) return false;
+  return wt.pr_state?.state === "merged";
+}
+
+/** The `PrInfo` a "finished worktree" decision may use for `wt` — the one rule
+ * `Detail`, `MergeButton`'s remove arm and `RebaseButton` share, so they can't
+ * disagree about whether a worktree is done.
+ *
+ * A PR the record names wins outright. Otherwise the poll's merge, if it
+ * reports one (`pollSaysMerged`), keeps a finished worktree showing "Remove"
+ * rather than inviting an agent to start on it again.
  *
  * Every other action needs a live record (`prRecordKnown`): a poll-reported
  * *open* PR can hide a merge that already happened, so it is not evidence to
@@ -42,9 +64,9 @@ export function settledPrInfo(
   wt: Pick<Worktree, "project" | "feature" | "pr_state">,
   prByWtId: Map<string, PrEntry>,
 ): PrInfo | null {
-  const info = resolvePr(wt, prByWtId).info;
-  if (prRecordKnown(wt, prByWtId)) return info;
-  return info?.state === "merged" ? info : null;
+  const live = prByWtId.get(prKey(wt))?.info ?? null;
+  if (live) return live;
+  return pollSaysMerged(wt, prByWtId) ? (wt.pr_state ?? null) : null;
 }
 
 /** Whether a `PrInfo` says its PR is still current — true unless the PR is

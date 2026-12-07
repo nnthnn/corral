@@ -46,6 +46,21 @@ function noteOrHidden(st: NonNullable<Worktree["status"]>): MergeButtonState {
   return { kind: "hidden" };
 }
 
+/** Picks the one action the worktree header offers. Two PR inputs, on purpose:
+ *
+ * - `prInfo` (`resolvePr`) is what the *acting* arms may use — "Merge PR",
+ *   "Push updates", "Open PR". A poll-reported PR is not evidence for those
+ *   (it can be minutes old, and a poll-reported open PR can hide a merge), so
+ *   they also wait on `known` (`prRecordKnown`).
+ * - `settledInfo` (`settledPrInfo`) is what the *finished* arms use — only the
+ *   "Remove" decision. It additionally honours a poll-reported merge, which is
+ *   the one stale answer that costs nothing: `git branch -d` refuses an
+ *   unmerged branch.
+ *
+ * `known` (`prRecordKnown`) is whether this app-run has a live answer for the
+ * worktree's PR at all, not a PR's contents. Keep the inputs sharp: the acting
+ * arms must not read `settledInfo`'s poll fallback, and the remove arm must not
+ * be gated on `known` — each is deliberately blind to the other. */
 function mergeButtonState(
   wt: Worktree,
   justMerged: boolean,

@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { PrDetails, PrInfo, Worktree } from "../types";
-import { prDetailsMissing, resolvePr, settledPrInfo, syncPr } from "./pr";
+import {
+  pollSaysMerged,
+  prDetailsMissing,
+  resolvePr,
+  settledPrInfo,
+  syncPr,
+} from "./pr";
 import { invoke } from "./tauri";
 
 vi.mock("./tauri", () => ({ invoke: vi.fn() }));
@@ -109,6 +115,52 @@ describe("resolvePr", () => {
   });
 });
 
+describe("pollSaysMerged", () => {
+  const merged = pr({ state: "merged" });
+
+  it("is true when there is no record and the poll reports a merge", () => {
+    // The local-only / `gh`-keeps-failing case: nothing else can say the
+    // worktree is done, so this is the only way it stays removable.
+    expect(pollSaysMerged(worktree({ pr_state: merged }), new Map())).toBe(
+      true,
+    );
+  });
+
+  it("is true when the record exists but names no PR", () => {
+    // A record whose `info` is null is a gap about *which* PR, not evidence
+    // against a merge the poll reported.
+    expect(
+      pollSaysMerged(
+        worktree({ pr_state: merged }),
+        new Map([["corral/churning", { info: null, details: null }]]),
+      ),
+    ).toBe(true);
+  });
+
+  it("is false once the record names a PR, even a merged one", () => {
+    // The record is the live answer; the poll doesn't get to second-guess it
+    // (a reopened PR the poll still calls merged is not "poll-says-merged").
+    expect(
+      pollSaysMerged(
+        worktree({ pr_state: merged }),
+        new Map([["corral/churning", { info: pr(), details: null }]]),
+      ),
+    ).toBe(false);
+  });
+
+  it("is false for a poll-reported open or closed PR", () => {
+    // Only a merge is one-way enough to trust without a record.
+    expect(pollSaysMerged(worktree({ pr_state: pr() }), new Map())).toBe(false);
+    expect(
+      pollSaysMerged(
+        worktree({ pr_state: pr({ state: "closed" }) }),
+        new Map(),
+      ),
+    ).toBe(false);
+    expect(pollSaysMerged(worktree(), new Map())).toBe(false);
+  });
+});
+
 describe("settledPrInfo", () => {
   const wt = worktree();
 
@@ -140,6 +192,20 @@ describe("settledPrInfo", () => {
     expect(settledPrInfo(worktree({ pr_state: merged }), new Map())).toBe(
       merged,
     );
+  });
+
+  it("honours a poll-reported merge even when a record names no PR", () => {
+    // A record that exists but doesn't name a PR — a `pr_status` that answered
+    // `null`, or one whose details failed — is a gap about *which* PR, not
+    // evidence against a merge the poll reported. Treating presence alone as
+    // "an answer" sent the finished worktree back to "No agent in this pen."
+    const merged = pr({ state: "merged" });
+    expect(
+      settledPrInfo(
+        worktree({ pr_state: merged }),
+        new Map([["corral/churning", { info: null, details: null }]]),
+      ),
+    ).toBe(merged);
   });
 
   it("does not honour a poll-reported open or closed PR without a record", () => {
