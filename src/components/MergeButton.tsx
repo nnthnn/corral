@@ -1,7 +1,7 @@
 import { Loader2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { checksAreBlocking, checksBlockedNote, mergePr } from "../lib/checks";
-import { prRecordKnown, resolvePr } from "../lib/pr";
+import { prRecordKnown, resolvePr, settledPrInfo } from "../lib/pr";
 import {
   askAgentToPreparePullRequest,
   mergeWorktree,
@@ -50,6 +50,7 @@ function mergeButtonState(
   wt: Worktree,
   justMerged: boolean,
   prInfo: PrInfo | null,
+  settledInfo: PrInfo | null,
   known: boolean,
   checks: CheckRun[] | undefined,
 ): MergeButtonState {
@@ -60,7 +61,13 @@ function mergeButtonState(
   if (st.has_remote) {
     // Shared with `RebaseButton`: a merged PR means "Remove", even while the
     // local branch still looks ahead/conflicted after a squash merge.
-    if (isMergeComplete(st, prInfo, justMerged)) return { kind: "remove" };
+    // Deliberately before the `known` gate below, and read off `settledInfo`:
+    // removal is the one decision a poll-reported merge may settle, since
+    // `git branch -d` refuses an unmerged branch, so a stale "merged" costs
+    // nothing but a refusal — while leaving a finished worktree with no
+    // action at all costs the user a dead end (`prRecordKnown` is often never
+    // true for a local-only worktree or a `gh` that keeps failing).
+    if (isMergeComplete(st, settledInfo, justMerged)) return { kind: "remove" };
     const prOpen = prInfo?.state === "open";
     if (!prOpen && st.commits_ahead_of_base === 0 && dirty === 0)
       return noteOrHidden(st);
@@ -101,7 +108,12 @@ export function useMergeButtonContent(
   const mergingPr = useStore((s) => (id ? s.mergingPrIds.has(id) : false));
   const preparingPr = useStore((s) => (id ? s.preparingPr.has(id) : false));
   const prByWtId = useStore((s) => s.prByWtId);
-  const prInfo = wt ? resolvePr(wt, prByWtId).info : null;
+  // The status a *pure* decision would see, and the one the "finished" arms
+  // get: the latter also honours a poll-reported merge when there's no live
+  // record (`settledPrInfo`), so a squash-merged worktree stays removable even
+  // when `gh` never answers — see `mergeButtonState`'s call.
+  const livePrInfo = wt ? resolvePr(wt, prByWtId).info : null;
+  const settledInfo = wt ? settledPrInfo(wt, prByWtId) : null;
   // Whether `prInfo` is a live answer at all, or a guess from the coarse poll
   // — see `prRecordKnown`.
   const known = wt ? prRecordKnown(wt, prByWtId) : false;
@@ -109,7 +121,14 @@ export function useMergeButtonContent(
 
   if (!wt) return { state: { kind: "hidden" }, note: null, action: null };
 
-  const state = mergeButtonState(wt, justMerged, prInfo, known, checks);
+  const state = mergeButtonState(
+    wt,
+    justMerged,
+    livePrInfo,
+    settledInfo,
+    known,
+    checks,
+  );
   const note =
     state.kind === "note"
       ? state.text

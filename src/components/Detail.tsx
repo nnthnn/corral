@@ -1,7 +1,7 @@
 import { FolderGit2, FolderPlus, Loader2, Plus } from "lucide-react";
 import buckBodyFront from "../assets/buck/buck-body-front.png";
 import { agentButtonLabel, startAgent } from "../lib/agent-actions";
-import { prRecordKnown, resolvePr } from "../lib/pr";
+import { settledPrInfo } from "../lib/pr";
 import { addProject, openNewProjectDialog } from "../lib/projects";
 import { focusFirstProjectCreate, openDeleteDialog } from "../lib/worktrees";
 import { useStore } from "../store";
@@ -76,30 +76,14 @@ export function Detail({
     wt ? s.justMergedIds.has(wtId(wt)) : false,
   );
   const prByWtId = useStore((s) => s.prByWtId);
-  // While the PR record is unknown, `prInfo` is at best the coarse poll's
-  // stale answer, so a squash-merged PR can still look open here and make a
-  // finished worktree say "No agent in this pen." instead of offering Remove.
-  // The selected worktree's own `syncPr` is on its way; hold off until it
-  // answers (DEV-81).
-  //
-  // A poll-reported *merge* is the one thing still honoured without the
-  // record, and only for the remove decision: removal is safe either way
-  // (`git branch -d` refuses an unmerged branch, so even a stale "merged"
-  // costs nothing but a refusal), and without this a `gh` that keeps failing
-  // — unauthenticated, offline — left a finished worktree stuck on "No agent
-  // in this pen." for the whole app-run. The inverse (a reopened PR the poll
-  // still calls merged) only ever hides a start button; nothing is merged or
-  // deleted off it. This mirrors `mergeButtonState`, where the remove arm
-  // runs before the unknown-record gate.
-  const known = wt ? prRecordKnown(wt, prByWtId) : false;
-  const polled = wt?.pr_state ?? null;
-  const prInfo = wt
-    ? known
-      ? resolvePr(wt, prByWtId).info
-      : polled?.state === "merged"
-        ? polled
-        : null
-    : null;
+  // The PR this view may act on — the live record, or a poll-reported *merge*
+  // even without one (see `settledPrInfo`). A poll-reported open PR is still
+  // not trusted here: it could hide a merge, and this view would then say "No
+  // agent in this pen." instead of offering Remove (DEV-81). The selected
+  // worktree's own `syncPr` is on its way; the merged arm is the only thing
+  // that doesn't have to wait for it, because a `gh` that keeps failing
+  // (unauthenticated, offline) or a local-only worktree never sends one.
+  const prInfo = wt ? settledPrInfo(wt, prByWtId) : null;
   const projects = useStore((s) => s.projects);
   const starting =
     useStore((s) => (wt ? s.startingIds.has(wtId(wt)) : false)) ||

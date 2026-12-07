@@ -24,6 +24,29 @@ export function prRecordKnown(
   return prByWtId.has(prKey(wt));
 }
 
+/** The `PrInfo` a "finished worktree" decision may use for `wt`.
+ *
+ * A live record wins outright (`resolvePr`). With none, the coarse poll's
+ * `wt.pr_state` is still enough to say a PR was **merged** — one-way and
+ * non-destructive, and often the only evidence available: `syncSelectedWorktree`
+ * never asks `gh` without a remote, so a local-only worktree has no record to
+ * wait for at all, and one whose `pr_status` keeps failing (unauthenticated,
+ * offline) never gets one either. So a poll-reported merge keeps a finished
+ * worktree showing "Remove" rather than inviting an agent to start on it again.
+ *
+ * Every other action needs a live record (`prRecordKnown`): a poll-reported
+ * *open* PR can hide a merge that already happened, so it is not evidence to
+ * act on. `null` here means "no PR worth acting on", not "there is no PR" —
+ * callers still decide whether to wait (`Checking PR…`) or say nothing. */
+export function settledPrInfo(
+  wt: Pick<Worktree, "project" | "feature" | "pr_state">,
+  prByWtId: Map<string, PrEntry>,
+): PrInfo | null {
+  const info = resolvePr(wt, prByWtId).info;
+  if (prRecordKnown(wt, prByWtId)) return info;
+  return info?.state === "merged" ? info : null;
+}
+
 /** Whether a `PrInfo` says its PR is still current — true unless the PR is
  * merged or closed. `is_draft` doesn't matter here: a draft is still live, and
  * only the version check (`detailsKey`) cares whether it's a draft. There is

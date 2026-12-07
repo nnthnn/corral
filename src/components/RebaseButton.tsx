@@ -1,5 +1,5 @@
 import { Loader2 } from "lucide-react";
-import { prRecordKnown, resolvePr } from "../lib/pr";
+import { prRecordKnown, settledPrInfo } from "../lib/pr";
 import { askClaudeToRebase, rebaseWorktree } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { PrInfo, Worktree } from "../types";
@@ -65,12 +65,12 @@ export function RebaseButton({
   const rebasing = useStore((s) => s.rebasingIds.has(id));
   const justMerged = useStore((s) => s.justMergedIds.has(id));
   const prByWtId = useStore((s) => s.prByWtId);
-  const prInfo = resolvePr(wt, prByWtId).info;
-  // While the PR record is unknown, `prInfo` is at best the coarse poll's
-  // stale answer, so a merged branch could still look open here and invite a
-  // rebase onto a base it already landed in. The record's own `syncPr` is on
-  // its way; hold off until it answers (DEV-81).
-  if (!prRecordKnown(wt, prByWtId)) return null;
+  const prInfo = settledPrInfo(wt, prByWtId);
+  // While the PR record is unknown, `prInfo` is the coarse poll's answer at
+  // best — except a poll-reported *merge*, which `settledPrInfo` honours: a
+  // merged PR has nothing left to rebase, and that arm already hides the
+  // button. Everything else waits for the record's own `syncPr` (DEV-81).
+  if (!prRecordKnown(wt, prByWtId) && prInfo?.state !== "merged") return null;
   const state = rebaseButtonState(wt, prInfo, justMerged);
 
   if (state.kind === "hidden") return null;

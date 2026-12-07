@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { PrDetails, PrInfo, Worktree } from "../types";
-import { prDetailsMissing, resolvePr, syncPr } from "./pr";
+import { prDetailsMissing, resolvePr, settledPrInfo, syncPr } from "./pr";
 import { invoke } from "./tauri";
 
 vi.mock("./tauri", () => ({ invoke: vi.fn() }));
@@ -106,6 +106,61 @@ describe("resolvePr", () => {
     const wt = worktree({ pr_state: pr() });
     const map = new Map();
     expect(resolvePr(wt, map)).not.toBe(resolvePr(wt, map));
+  });
+});
+
+describe("settledPrInfo", () => {
+  const wt = worktree();
+
+  it("passes the live record through, whatever state it reports", () => {
+    for (const state of ["open", "closed", "merged"] as const) {
+      const info = pr({ state });
+      expect(
+        settledPrInfo(
+          wt,
+          new Map([["corral/churning", { info, details: null }]]),
+        ),
+      ).toBe(info);
+    }
+    // …including a confirmed "no PR", which is an answer, not a gap.
+    expect(
+      settledPrInfo(
+        wt,
+        new Map([["corral/churning", { info: null, details: null }]]),
+      ),
+    ).toBeNull();
+  });
+
+  it("honours a poll-reported merge when no record exists", () => {
+    // The case that has no other recovery: a local-only worktree never gets a
+    // record (`syncSelectedWorktree` doesn't ask `gh` without a remote), and a
+    // failing `pr_status` writes nothing. Without this the finished worktree
+    // keeps offering "Launch" for the whole app-run.
+    const merged = pr({ state: "merged" });
+    expect(settledPrInfo(worktree({ pr_state: merged }), new Map())).toBe(
+      merged,
+    );
+  });
+
+  it("does not honour a poll-reported open or closed PR without a record", () => {
+    // "open" could hide a merge that already happened; "closed" says nothing
+    // about removal. Both wait for the record (DEV-81).
+    expect(settledPrInfo(worktree({ pr_state: pr() }), new Map())).toBeNull();
+    expect(
+      settledPrInfo(worktree({ pr_state: pr({ state: "closed" }) }), new Map()),
+    ).toBeNull();
+  });
+
+  it("prefers the live record over a poll-reported merge", () => {
+    // A reopened PR the poll still calls merged: once the record answers
+    // "open", the worktree is not finished and says so.
+    const open = pr();
+    expect(
+      settledPrInfo(
+        worktree({ pr_state: pr({ state: "merged" }) }),
+        new Map([["corral/churning", { info: open, details: null }]]),
+      ),
+    ).toBe(open);
   });
 });
 

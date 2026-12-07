@@ -236,4 +236,26 @@ describe("RebaseButton", () => {
     );
     expect(screen.queryByText("Rebase")).not.toBeInTheDocument();
   });
+
+  it("hides the button for a poll-reported merge with no record", () => {
+    // Same one-way evidence `MergeButton`/`Detail` honour: a merged PR has
+    // nothing left to rebase, and a local-only worktree never gets a record.
+    // This one hides via the state rule (`isMergeComplete`), not the gate.
+    useStore.setState({ prByWtId: new Map() });
+    render(
+      <RebaseButton
+        wt={{
+          ...wtWith({ conflicts_with_base: true, has_remote: true }),
+          pr_state: {
+            number: 12,
+            url: "https://github.com/o/r/pull/12",
+            state: "merged",
+            is_draft: false,
+          },
+        }}
+        mode="chat"
+      />,
+    );
+    expect(screen.queryByText("Rebase")).not.toBeInTheDocument();
+  });
 });
