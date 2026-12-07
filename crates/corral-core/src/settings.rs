@@ -895,9 +895,11 @@ mod tests {
         // Not the file backend: this pins the read count on the *keyring*
         // path, which is the one that costs a Secret Service round trip per
         // read on the GUI's `get_settings`/`save_settings` hot path.
-        let _guard = crate::secret::tests::FILE_ONLY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        // An empty in-memory store, not the host keychain: this test reads
+        // back what it wrote, and on a machine with a real keychain a
+        // left-over `linear_api_key` from a previous run would win. Dropping
+        // the guard at the end removes the injection again.
+        let _store = crate::secret::tests::use_mock_store();
         let dir = tempfile::tempdir().unwrap();
         let path = settings_path_in(dir.path());
         std::fs::write(
@@ -905,8 +907,6 @@ mod tests {
             r#"{"editor_command":"zeditor","linear_api_key":"lin_api_legacy"}"#,
         )
         .unwrap();
-        let mock = keyring_core::mock::Store::new().unwrap();
-        keyring_core::set_default_store(mock.clone());
 
         let migrated = migrate_legacy_linear_key(dir.path());
         match migrated {
@@ -927,6 +927,5 @@ mod tests {
             migrate_legacy_linear_key(dir.path()),
             Some(Ok(Some(_)))
         ));
-        keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
     }
 }

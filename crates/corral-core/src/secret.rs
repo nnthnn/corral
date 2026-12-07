@@ -97,10 +97,30 @@ fn service_name(config_dir: &Path) -> String {
 /// keyring must never make corral unusable.
 /// The OS store, erased to its trait object so the rest of this module has one
 /// concrete type regardless of platform.
+///
+/// Tests substitute their own store through [`TEST_STORE`]. The alternative —
+/// `keyring_core::set_default_store`, which `settings::tests` used to do —
+/// doesn't work here: [`secret_store::registration`] builds the *platform*
+/// store directly rather than going through keyring-core's default builder, so
+/// a mock registered that way was never consulted, and the test quietly wrote
+/// to (and read back from) the real macOS Keychain.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn os_store() -> Option<std::sync::Arc<keyring_core::CredentialStore>> {
+    #[cfg(test)]
+    {
+        let injected = TEST_STORE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if injected.is_some() {
+            return injected;
+        }
+    }
     secret_store::registration()
 }
+
+/// The store a test has installed, if any. Only ever set by
+/// [`tests::use_mock_store`], so a release build has no such state.
+#[cfg(test)]
+static TEST_STORE: std::sync::Mutex<Option<std::sync::Arc<keyring_core::CredentialStore>>> =
+    std::sync::Mutex::new(None);
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 mod secret_store {
@@ -455,6 +475,45 @@ pub(crate) mod tests {
     /// of them can ever reach a real keychain (CI has none; a developer's
     /// machine shouldn't collect test entries).
     pub(crate) static FILE_ONLY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Install an empty in-memory store so `os_store()` answers with it
+    /// instead of the platform keychain, and hand back the guard that keeps
+    /// it installed.
+    ///
+    /// This is what a test that exercises the *keyring* path must use. The
+    /// older pattern — `keyring_core::set_default_store(mock)` — has no
+    /// effect on corral: `secret_store::registration` constructs the platform
+    /// store directly, so the mock was never consulted and the test reached
+    /// the real macOS Keychain. On a machine with one that meant reading
+    /// whatever a previous run had left behind (and writing test keys into
+    /// the user's login keychain).
+    ///
+    /// The guard clears the injection on drop, so a panic can't leak a mock
+    /// store into the next test. Drop the returned guard at the end of the
+    /// test body rather than binding it to `_`.
+    pub(crate) struct MockStoreGuard(std::sync::MutexGuard<'static, ()>);
+
+    impl Drop for MockStoreGuard {
+        fn drop(&mut self) {
+            *TEST_STORE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    /// See [`MockStoreGuard`]. Returns `None` on a platform with no OS store
+    /// at all (nothing to substitute, and nothing to leak).
+    pub(crate) fn use_mock_store() -> Option<MockStoreGuard> {
+        if cfg!(not(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "windows"
+        ))) {
+            return None;
+        }
+        let guard = FILE_ONLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let store = keyring_core::mock::Store::new().ok()?;
+        *TEST_STORE.lock().unwrap_or_else(|e| e.into_inner()) = Some(store);
+        Some(MockStoreGuard(guard))
+    }
 
     /// Tests must never touch a real keychain, so the module's logic is
     /// exercised against the file backend.

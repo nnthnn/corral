@@ -81,9 +81,23 @@ command-registrations:
     fi
     exec bash scripts/check-command-registrations.sh
 
-# Run Rust + frontend test suites
+# Run Rust + frontend test suites.
+#
+# The Rust half prefers `cargo-nextest` (`.config/nextest.toml`): it runs tests
+# per-test rather than per binary, keeps going past the first failure so one run
+# shows every broken test, and reports per-test timing. It's a drop-in for
+# discovery — the same tests — so `cargo test` remains the fallback for a
+# contributor who doesn't have it installed, and `just ci` still works either way.
 test:
-    cargo test --workspace
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if cargo nextest --version >/dev/null 2>&1; then
+        cargo nextest run --workspace
+    else
+        echo "note: cargo-nextest not installed — falling back to cargo test" >&2
+        echo "      (cargo install cargo-nextest --locked for the faster runner)" >&2
+        cargo test --workspace
+    fi
     pnpm test
 
 # Anti-vacuity check for the convention rules: each rule declares an SG-COVERS

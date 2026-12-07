@@ -1,0 +1,35 @@
+# cargo-nextest configuration for corral's Rust test suite.
+#
+# nextest replaces `cargo test --workspace` in `just test` (see the justfile).
+# It's a *runner*: it discovers the same tests, so nothing here changes what is
+# tested — only how quickly a failure is found and how legible it is.
+#
+# Why it's the default:
+#   * it runs tests in parallel *per test* rather than per binary, which is
+#     most of the wall-clock win on this suite;
+#   * `fail-fast = false` keeps going past the first failure, so one run shows
+#     every broken test instead of one per invocation;
+#   * it reports per-test timing, which matters because a few tests here are
+#     slow for environmental reasons rather than CPU ones (PTY, the keyring
+#     thread hop, process-table scans).
+#
+# Retries are scoped narrowly and deliberately. A test that depends on the host
+# answering a question — "does the OS keychain work?" — can fail because the
+# *machine* can't answer, not because corral is wrong. Retrying distinguishes
+# that from a real regression without hiding one: a genuine failure fails every
+# attempt. Anything that tests corral's own logic should never be in this list.
+#
+# Deliberately NOT retried: `kill_opencode2_children`'s marker test. On macOS 27
+# it fails deterministically because `ps -E` returns no environment for
+# processes corral spawns — which means the marker sweep itself is broken there,
+# not the test. Retrying would hide that. See the AGENTS.md note.
+[profile.default]
+status-level = "slow"
+slow-timeout = { period = "5s", terminate-after = 12 }
+fail-fast = false
+
+# The OS credential store. `CORRAL_SECRET_FILE_ONLY=1` keeps most unit tests off
+# the real keychain, but the thread-hop tests still touch the platform.
+[[profile.default.overrides]]
+filter = 'test(secret)'
+retries = 1

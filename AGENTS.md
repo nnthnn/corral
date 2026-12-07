@@ -256,13 +256,29 @@ There is deliberately **no macOS job in `ci.yml`**: it would never run, and a
 green check that silently means "macOS was never compiled" is worse than none.
 `cfg(target_os = "macos")` code is therefore only compiled when someone builds
 on a Mac — keep that in mind when touching `process.rs`, `caffeinate.rs`, or
-`shell_env.rs`. That gap has already hidden one real break: `corral-core` links
+`shell_env.rs`. That gap has already hidden two real breaks: `corral-core` links
 tokio only for Linux, so `secret::tests` failed to compile on macOS until tokio
-became a test-only dependency. `kill_opencode2_children`'s marker test can also
-fail locally for reasons that are not regressions — it depends on `ps -E`
-exposing another process's environment, which does work for corral's own
-`opencode serve` children but not for everything a shell spawns; check
-`ps -p <pid> -E -ww` directly before believing that failure.
+became a test-only dependency; and `settings::tests` used
+`keyring_core::set_default_store` to install a mock, which corral never consults
+(`secret_store::registration` builds the platform store directly) — so the test
+silently used the real login Keychain. The lesson both times: **a test that
+assumes the host will behave a certain way needs to control it, not hope for
+it.** Read the store through `secret::tests::use_mock_store`, not keyring-core's
+global.
+
+`kill_opencode2_children`'s marker test is a **known failure on macOS 27**
+(deterministic here, not flaky — verified on the commit before this note was
+written). It relies on `ps -E` exposing another process's environment, and on
+this machine that only ever answers for long-lived launchd/app-bundle processes:
+a process corral or an agent session spawns gets **no** environment back from
+`ps -E`, at any point in its lifetime, even when the marker is set explicitly
+with `Command::env`. That has a consequence beyond the test —
+`kill_opencode2_children` finds the detached `serve --stdio` by that marker, so
+on this macOS it would find nothing and leak the server after a session ends.
+The test being red is therefore accurate. Don't reach for `retries` to quiet it
+(it's deliberately *not* in the nextest retry list); either verify the sweep some
+other way or replace the discovery mechanism. Check `ps -p <pid> -E -ww` on the
+actual process before believing any hypothesis about it, including this one.
 
 ## Gotchas / hard-won lessons
 
