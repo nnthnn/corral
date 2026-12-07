@@ -193,7 +193,7 @@ describe("WorktreeRow", () => {
       base_removed: 0,
     };
     useStore.setState({
-      prByWtId: new Map([["corral/churning", { info: null, details: null }]]),
+      prByWtId: new Map([["corral/churning", { read: null }]]),
     });
     render(
       <WorktreeRow

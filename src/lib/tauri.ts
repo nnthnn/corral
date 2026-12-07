@@ -11,9 +11,8 @@ import type {
   MergePrResult,
   MergeResult,
   PlatformDefaults,
-  PrDetails,
-  PrInfo,
   ProjectSettings,
+  PrRead,
   RebaseResult,
   RunTargets,
   Settings,
@@ -85,17 +84,13 @@ interface CommandMap {
     args: { project: string; feature: string };
     result: RebaseResult;
   };
-  pr_status: {
+  pr_read: {
     args: { project: string; feature: string };
-    result: PrInfo | null;
+    result: PrRead | null;
   };
   pr_checks: {
     args: { project: string; feature: string };
     result: CheckRun[];
-  };
-  pr_details: {
-    args: { project: string; feature: string };
-    result: PrDetails | null;
   };
   check_log: {
     args: { project: string; feature: string; checkUrl: string };

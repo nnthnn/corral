@@ -3,6 +3,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { statusOnlyRead } from "../lib/pr";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { ChangesPane } from "./ChangesPane";
@@ -328,13 +329,12 @@ describe("ChangesPane", () => {
         [
           "corral/hulling",
           {
-            info: {
+            read: statusOnlyRead({
               number: 102,
               url: "https://example.com/pr/102",
               state: "merged",
               is_draft: false,
-            },
-            details: null,
+            }),
           },
         ],
       ]),
@@ -397,13 +397,12 @@ describe("ChangesPane", () => {
         [
           "corral/hulling",
           {
-            info: {
+            read: statusOnlyRead({
               number: 102,
               url: "https://example.com/pr/102",
               state: "merged",
               is_draft: false,
-            },
-            details: null,
+            }),
           },
         ],
       ]),
@@ -482,13 +481,12 @@ describe("ChangesPane", () => {
           [
             "corral/hulling",
             {
-              info: {
+              read: statusOnlyRead({
                 number: 102,
                 url: "https://example.com/pr/102",
                 state: "merged",
                 is_draft: false,
-              },
-              details: null,
+              }),
             },
           ],
         ]),
@@ -712,7 +710,7 @@ describe("ChangesPane PR button", () => {
       selectedId: "corral/hulling",
       changes: { base: "main", files: [] },
       prByWtId: new Map([
-        ["corral/hulling", { info: openPrInfo, details: null }],
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
       ]),
     });
     render(<ChangesPane />);
@@ -726,7 +724,7 @@ describe("ChangesPane PR button", () => {
       activeTab: "agent",
       changes: { base: "main", files: [] },
       prByWtId: new Map([
-        ["corral/hulling", { info: openPrInfo, details: null }],
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
       ]),
     });
     render(<ChangesPane />);
@@ -740,7 +738,7 @@ describe("ChangesPane PR button", () => {
       selectedId: "corral/hulling",
       changes: { base: "main", files: [] },
       prByWtId: new Map([
-        ["corral/hulling", { info: openPrInfo, details: null }],
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
       ]),
     });
     render(<ChangesPane />);
@@ -753,7 +751,7 @@ describe("ChangesPane PR button", () => {
       selectedId: "corral/hulling",
       changes: { base: "main", files: [] },
       prByWtId: new Map([
-        ["corral/hulling", { info: openPrInfo, details: null }],
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
       ]),
     });
     render(<ChangesPane />);
@@ -799,7 +797,7 @@ describe("ChangesPane PR button", () => {
       selectedId: "corral/hulling",
       changes: { base: "main", files: [] },
       prByWtId: new Map([
-        ["corral/hulling", { info: openPrInfo, details: null }],
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
       ]),
       checksByWtId: new Map([
         [

@@ -489,7 +489,7 @@ useStore.setState({
   prByWtId: new Map([
     [
       wtId(PR_PREVIEW_WT),
-      { info: PR_PREVIEW_INFO, details: PR_PREVIEW_DETAILS },
+      { read: { info: PR_PREVIEW_INFO, details: PR_PREVIEW_DETAILS } },
     ],
   ]),
   checksByWtId: new Map([[wtId(PR_PREVIEW_WT), PR_PREVIEW_CHECKS]]),

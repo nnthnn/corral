@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { statusOnlyRead } from "../lib/pr";
 import * as worktrees from "../lib/worktrees";
 import { useStore } from "../store";
 import type { GitStatus, PrInfo, Worktree } from "../types";
@@ -126,7 +127,7 @@ describe("RebaseButton", () => {
     // The rendered button only acts on a known PR record (DEV-81); these
     // cases are about the rebase itself, so give it a live "no PR" answer.
     useStore.setState({
-      prByWtId: new Map([["p/f", { info: null, details: null }]]),
+      prByWtId: new Map([["p/f", { read: null }]]),
     });
     vi.mocked(worktrees.rebaseWorktree).mockReset();
     vi.mocked(worktrees.askClaudeToRebase)
@@ -176,7 +177,7 @@ describe("RebaseButton", () => {
       is_draft: false,
     };
     useStore.setState({
-      prByWtId: new Map([["p/f", { info: prInfo, details: null }]]),
+      prByWtId: new Map([["p/f", { read: statusOnlyRead(prInfo) }]]),
     });
     render(
       <RebaseButton
@@ -200,7 +201,7 @@ describe("RebaseButton", () => {
       is_draft: false,
     };
     useStore.setState({
-      prByWtId: new Map([["p/f", { info: prInfo, details: null }]]),
+      prByWtId: new Map([["p/f", { read: statusOnlyRead(prInfo) }]]),
     });
     render(
       <RebaseButton

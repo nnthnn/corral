@@ -125,6 +125,16 @@ export interface PrInfo {
   is_draft: boolean;
 }
 
+/** Everything one `gh pr view` said about a worktree's PR — the status the
+ * app gates its UI on, and the details it renders. The backend reads both in
+ * one request (`corral_core::pr::read_pr`), so the two halves always describe
+ * the same PR; there is no shape here that could pair one PR's status with
+ * another's (or no) details. */
+export interface PrRead {
+  info: PrInfo;
+  details: PrDetails;
+}
+
 export type CheckBucket = "pass" | "fail" | "pending" | "skipping" | "cancel";
 
 export interface CheckRun {

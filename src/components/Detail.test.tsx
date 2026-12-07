@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { statusOnlyRead } from "../lib/pr";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { Detail } from "./Detail";
@@ -137,13 +138,12 @@ describe("Detail", () => {
         [
           "corral/hulling",
           {
-            info: {
+            read: statusOnlyRead({
               number: 3,
               url: "https://x",
               state: "merged",
               is_draft: false,
-            },
-            details: null,
+            }),
           },
         ],
       ]),
@@ -223,13 +223,12 @@ describe("Detail", () => {
         [
           "corral/hulling",
           {
-            info: {
+            read: statusOnlyRead({
               number: 3,
               url: "https://x",
               state: "open",
               is_draft: false,
-            },
-            details: null,
+            }),
           },
         ],
       ]),
@@ -278,7 +277,7 @@ describe("Detail", () => {
     };
     useStore.setState({
       prByWtId: new Map([
-        ["corral/hulling", { info: mergedViaPoll, details: null }],
+        ["corral/hulling", { read: statusOnlyRead(mergedViaPoll) }],
       ]),
     });
     const mergedWt: Worktree = {
@@ -311,7 +310,7 @@ describe("Detail", () => {
 
   it("prefers a confirmed no-PR from the live store over a stale truthy wt.pr_state", () => {
     useStore.setState({
-      prByWtId: new Map([["corral/hulling", { info: null, details: null }]]),
+      prByWtId: new Map([["corral/hulling", { read: null }]]),
     });
     const mergedLocallyStalePrState: Worktree = {
       ...wt,

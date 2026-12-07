@@ -45,13 +45,27 @@ beforeEach(() => {
 });
 
 /** An `invoke` stub that answers each command by name. Completion logic reads
- * both `pr_status` and `refresh_worktree_status`, whose answers arrive in
+ * both `pr_read` and `refresh_worktree_status`, whose answers arrive in
  * whatever order the two network calls happen to settle — so a positional
  * `mockResolvedValueOnce` chain would hand whichever call happened to land
  * first the other one's answer. */
 function byCommand(answers: { pr: PrInfo | null; status: Worktree["status"] }) {
   return ((cmd: string) => {
-    if (cmd === "pr_status") return Promise.resolve(answers.pr);
+    if (cmd === "pr_read")
+      return Promise.resolve(
+        answers.pr && {
+          info: answers.pr,
+          details: {
+            number: answers.pr.number,
+            title: "t",
+            body: "",
+            author: "octocat",
+            review_decision: "",
+            comments: [],
+            reviews: [],
+          },
+        },
+      );
     if (cmd === "refresh_worktree_status")
       return Promise.resolve(answers.status);
     if (cmd === "send_notification") return Promise.resolve(undefined);
@@ -137,10 +151,21 @@ describe("onSessionStatus", () => {
 
   it("clears PR preparation and refreshes PR state when the agent finishes", async () => {
     vi.mocked(invoke).mockResolvedValueOnce({
-      number: 7,
-      url: "https://github.com/x/y/pull/7",
-      state: "open",
-      is_draft: false,
+      info: {
+        number: 7,
+        url: "https://github.com/x/y/pull/7",
+        state: "open",
+        is_draft: false,
+      },
+      details: {
+        number: 7,
+        title: "t",
+        body: "",
+        author: "octocat",
+        review_decision: "",
+        comments: [],
+        reviews: [],
+      },
     });
     useStore.setState({
       worktrees: [
@@ -156,7 +181,7 @@ describe("onSessionStatus", () => {
     onSessionStatus("corral/hulling", true);
 
     await vi.waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("pr_status", {
+      expect(invoke).toHaveBeenCalledWith("pr_read", {
         project: "corral",
         feature: "hulling",
       }),
@@ -177,7 +202,7 @@ describe("onSessionStatus", () => {
 
     onSessionStatus("corral/hulling", true);
 
-    expect(invoke).not.toHaveBeenCalledWith("pr_status", expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("pr_read", expect.anything());
   });
 
   it("keeps update preparation active until the branch is no longer ahead", async () => {
@@ -207,14 +232,14 @@ describe("onSessionStatus", () => {
     );
 
     onSessionStatus("corral/hulling", true);
-    // pr_status + refresh_worktree_status + the waiting notification.
+    // pr_read + refresh_worktree_status + the waiting notification.
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
-    // Let the background `pr_status` land (and any notification settle)
+    // Let the background `pr_read` land (and any notification settle)
     // before the second turn, so its answer is in `prByWtId` either way.
     await vi.waitFor(() =>
-      expect(useStore.getState().prByWtId.get("corral/hulling")?.info).toEqual(
-        pr,
-      ),
+      expect(
+        useStore.getState().prByWtId.get("corral/hulling")?.read?.info,
+      ).toEqual(pr),
     );
     expect(useStore.getState().preparingPr.has("corral/hulling")).toBe(true);
 
@@ -269,10 +294,21 @@ describe("onSessionStatus", () => {
       preparingPr: new Map([["corral/hulling", { token: 7, kind: "create" }]]),
     });
     vi.mocked(invoke).mockResolvedValueOnce({
-      number: 7,
-      url: "https://github.com/x/y/pull/7",
-      state: "open",
-      is_draft: false,
+      info: {
+        number: 7,
+        url: "https://github.com/x/y/pull/7",
+        state: "open",
+        is_draft: false,
+      },
+      details: {
+        number: 7,
+        title: "t",
+        body: "",
+        author: "octocat",
+        review_decision: "",
+        comments: [],
+        reviews: [],
+      },
     });
 
     onSessionStatus("corral/hulling", true);
@@ -315,11 +351,11 @@ describe("onSessionStatus", () => {
         1,
       ),
     );
-    // The turn's own `pr_status` has landed by the time the completion logic
+    // The turn's own `pr_read` has landed by the time the completion logic
     // ran; make sure the store agrees before the second turn refreshes it.
     await vi.waitFor(() =>
       expect(
-        useStore.getState().prByWtId.get("corral/hulling")?.info?.number,
+        useStore.getState().prByWtId.get("corral/hulling")?.read?.info?.number,
       ).toBe(7),
     );
 

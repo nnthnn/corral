@@ -1,15 +1,18 @@
-//! Query a worktree's PR status from GitHub via the `gh` CLI.
+//! Query a worktree's PR from GitHub via the `gh` CLI.
 //!
 //! Reads the current state (`open`, `merged`, or `closed`) and metadata (number, URL,
-//! draft status) of the PR associated with the worktree's branch. Shells out to `gh pr view`
-//! the same way `git.rs` shells out to `git` — `gh` owns auth (`gh auth login`),
-//! corral just drives it.
+//! draft status) of the PR associated with the worktree's branch, together with
+//! that same PR's title/body/review decision/comments, in **one** `gh pr view`
+//! round trip — see [`read_pr`]. Shells out to `gh` the same way `git.rs`
+//! shells out to `git` — `gh` owns auth (`gh auth login`), corral just drives
+//! it.
 
 use std::path::Path;
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
+use crate::checks::{self, GhAuthor, GhComment, GhPrDetailsWithComments, GhReview, PrDetails};
 use crate::error::{Error, Result};
 
 /// A PR's lifecycle state as GitHub reports it. Authoritative for "was this
@@ -32,7 +35,19 @@ pub struct PrInfo {
     pub is_draft: bool,
 }
 
-/// Shape of `gh pr view --json number,url,state,isDraft,headRefOid`'s stdout.
+/// Everything one `gh pr view` said about a worktree's PR: the status the app
+/// gates its UI on, and the details it renders. Produced together by
+/// [`read_pr`] and stored together, so "the status says there's a PR but the
+/// details say there isn't" isn't a state this crate can express.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrRead {
+    pub info: PrInfo,
+    pub details: PrDetails,
+}
+
+/// Shape of `gh pr view --json
+/// number,url,state,isDraft,headRefOid,title,body,author,reviewDecision,comments,reviews`'s
+/// stdout — the status and details field lists merged into one request.
 #[derive(Deserialize)]
 struct GhPrView {
     number: u32,
@@ -46,27 +61,69 @@ struct GhPrView {
     /// PR). `None` when GitHub didn't report one.
     #[serde(rename = "headRefOid", default)]
     head_ref_oid: Option<String>,
+    // The details half, absent from a status-only read (`read_pr_status`).
+    // Defaulted rather than required so one wire shape serves both field
+    // lists: the details then parse as the same empty placeholder the
+    // frontend's `statusOnlyRead` builds.
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default = "default_author")]
+    author: GhAuthor,
+    #[serde(rename = "reviewDecision", default)]
+    review_decision: String,
+    #[serde(default)]
+    comments: Vec<GhComment>,
+    #[serde(default)]
+    reviews: Vec<GhReview>,
 }
 
-/// Parse `gh pr view` output into [`PrInfo`] plus the head ref oid, so
-/// [`pr_status`] can check whether the PR actually belongs to the current
-/// branch's history.
-fn pr_info_from_json(json: &str) -> Result<(PrInfo, Option<String>)> {
-    let raw: GhPrView = serde_json::from_str(json)?;
-    let state = match raw.state.as_str() {
-        "MERGED" => PrState::Merged,
-        "CLOSED" => PrState::Closed,
-        _ => PrState::Open,
-    };
-    Ok((
-        PrInfo {
-            number: raw.number,
-            url: raw.url,
+/// `author`'s stand-in when a status-only read didn't ask for it. `login` is
+/// the only field the details mapping reads, and it maps onto
+/// `PrDetails.author` — so this is the empty author, not a fake one.
+fn default_author() -> GhAuthor {
+    GhAuthor {
+        login: String::new(),
+    }
+}
+
+impl GhPrView {
+    /// Splits one parsed answer into the status and the details. The details
+    /// half is handed to `checks.rs` as-is (its comment/review folding, and
+    /// the wire shapes it reads, live there) — both halves come from the same
+    /// JSON, which is the whole point of the single-request read.
+    fn into_parts(self) -> (PrInfo, Option<String>, PrDetails) {
+        let state = match self.state.as_str() {
+            "MERGED" => PrState::Merged,
+            "CLOSED" => PrState::Closed,
+            _ => PrState::Open,
+        };
+        let info = PrInfo {
+            number: self.number,
+            url: self.url,
             state,
-            is_draft: raw.is_draft,
-        },
-        raw.head_ref_oid,
-    ))
+            is_draft: self.is_draft,
+        };
+        let details = checks::pr_details_from_view(GhPrDetailsWithComments {
+            number: self.number as u64,
+            title: self.title,
+            body: self.body,
+            author: self.author,
+            review_decision: self.review_decision,
+            comments: self.comments,
+            reviews: self.reviews,
+        });
+        (info, self.head_ref_oid, details)
+    }
+}
+
+/// Parse `gh pr view` output into [`PrInfo`], the head ref oid, and the
+/// [`PrDetails`]. The head oid is returned separately so [`read_pr`] can check
+/// whether the PR actually belongs to the current branch's history.
+pub(crate) fn pr_view_from_json(json: &str) -> Result<(PrInfo, Option<String>, PrDetails)> {
+    let raw: GhPrView = serde_json::from_str(json)?;
+    Ok(raw.into_parts())
 }
 
 /// Whether `head` and the current `HEAD` sit on the same commit lineage (one
@@ -81,23 +138,53 @@ fn same_lineage(dir: &Path, head: &str) -> bool {
 }
 
 /// The current branch's PR in `dir`, if one has ever been opened for it —
-/// `gh pr view --json ...`. `Ok(None)` means either "no PR exists yet" or
-/// "the PR GitHub has for this branch name belongs to a *different* branch"
-/// — a reused branch name would otherwise inherit a long-merged PR's state
-/// (see [`same_lineage`]).
-pub fn pr_status(dir: &Path) -> Result<Option<PrInfo>> {
+/// status and details from **one** `gh pr view`. `Ok(None)` means either "no
+/// PR exists yet" or "the PR GitHub has for this branch name belongs to a
+/// *different* branch" — a reused branch name would otherwise inherit a
+/// long-merged PR's state (see [`same_lineage`]).
+///
+/// This replaced two separate calls (`pr_status`, then `pr_details`). GitHub
+/// is eventually consistent — a push or a fresh PR can make one call answer
+/// "no pull requests found" for a moment — so two calls could contradict
+/// each other: the status named PR #42 while the details said there was none,
+/// and nothing in the frontend could ever reconcile that pair (see DEV-80).
+/// One request, one answer: either both halves describe the same PR or there
+/// is no PR.
+pub fn read_pr(dir: &Path) -> Result<Option<PrRead>> {
+    read_pr_impl(dir, true)
+}
+
+/// `read_pr`, but for callers that only need the status (`pr_poll`'s sidebar
+/// badge): skips the details fields in the `--json` field list, so `gh` doesn't
+/// serialise a PR's title/body/comments/reviews over the pipe for an answer
+/// that gets discarded. Same parsing, same lineage check, same `Ok(None)`
+/// convention — the `details` in the result are blank (empty title/body, no
+/// comments), the same placeholder the frontend's `statusOnlyRead` builds,
+/// because nothing asked for them. Callers must not render them.
+pub fn read_pr_status(dir: &Path) -> Result<Option<PrRead>> {
+    read_pr_impl(dir, false)
+}
+
+/// The one `gh pr view` both readers issue. `with_details` picks the field
+/// list; nothing else differs, so the status-only read can't drift from the
+/// full one.
+fn read_pr_impl(dir: &Path, with_details: bool) -> Result<Option<PrRead>> {
+    // The status fields every caller needs, plus the details block only a
+    // details-capable caller asked for (see `read_pr_status`'s doc comment).
+    const STATUS_FIELDS: &str = "number,url,state,isDraft,headRefOid";
+    const DETAILS_FIELDS: &str = "title,body,author,reviewDecision,comments,reviews";
+    let fields = if with_details {
+        format!("{STATUS_FIELDS},{DETAILS_FIELDS}")
+    } else {
+        STATUS_FIELDS.to_string()
+    };
     let output = Command::new("gh")
-        .args([
-            "pr",
-            "view",
-            "--json",
-            "number,url,state,isDraft,headRefOid",
-        ])
+        .args(["pr", "view", "--json", &fields])
         .current_dir(dir)
         .output()?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("no pull requests found") {
+        if checks::is_no_pr_yet(&stderr) {
             return Ok(None);
         }
         return Err(Error::Gh {
@@ -106,27 +193,37 @@ pub fn pr_status(dir: &Path) -> Result<Option<PrInfo>> {
         });
     }
     let stdout = String::from_utf8(output.stdout)?;
-    let (info, head_ref_oid) = pr_info_from_json(&stdout)?;
+    let (info, head_ref_oid, details) = pr_view_from_json(&stdout)?;
     if let Some(head) = head_ref_oid.as_deref()
         && !same_lineage(dir, head)
     {
         tracing::debug!(
-            "pr_status: PR #{} head {head} is not on the current branch's lineage; treating as no PR",
+            "read_pr: PR #{} head {head} is not on the current branch's lineage; treating as no PR",
             info.number
         );
         return Ok(None);
     }
-    Ok(Some(info))
+    Ok(Some(PrRead { info, details }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The full field set `read_pr` asks for; `state`/`isDraft`/etc. are the
+    /// same names `gh` prints.
+    fn full_json(state: &str, is_draft: bool, head: Option<&str>) -> String {
+        let head = head
+            .map(|h| format!(r#","headRefOid":"{h}""#))
+            .unwrap_or_default();
+        format!(
+            r###"{{"number":42,"url":"https://github.com/x/y/pull/42","state":"{state}","isDraft":{is_draft}{head},"title":"Add feature","body":"## Summary","author":{{"login":"octocat"}},"reviewDecision":"APPROVED","comments":[],"reviews":[]}}"###
+        )
+    }
+
     #[test]
-    fn pr_info_from_json_maps_open_state() {
-        let json = r#"{"number":42,"url":"https://github.com/x/y/pull/42","state":"OPEN","isDraft":false}"#;
-        let (info, head) = pr_info_from_json(json).unwrap();
+    fn pr_view_from_json_maps_open_state() {
+        let (info, head, _) = pr_view_from_json(&full_json("OPEN", false, None)).unwrap();
         assert_eq!(info.number, 42);
         assert_eq!(info.url, "https://github.com/x/y/pull/42");
         assert_eq!(info.state, PrState::Open);
@@ -135,27 +232,31 @@ mod tests {
     }
 
     #[test]
-    fn pr_info_from_json_maps_merged_state() {
-        let json = r#"{"number":1,"url":"https://x","state":"MERGED","isDraft":false}"#;
-        assert_eq!(pr_info_from_json(json).unwrap().0.state, PrState::Merged);
+    fn pr_view_from_json_maps_merged_state() {
+        let (info, _, _) = pr_view_from_json(&full_json("MERGED", false, None)).unwrap();
+        assert_eq!(info.state, PrState::Merged);
     }
 
     #[test]
-    fn pr_info_from_json_maps_closed_state() {
-        let json = r#"{"number":1,"url":"https://x","state":"CLOSED","isDraft":false}"#;
-        assert_eq!(pr_info_from_json(json).unwrap().0.state, PrState::Closed);
+    fn pr_view_from_json_maps_closed_state() {
+        let (info, _, _) = pr_view_from_json(&full_json("CLOSED", false, None)).unwrap();
+        assert_eq!(info.state, PrState::Closed);
     }
 
     #[test]
-    fn pr_info_from_json_reads_draft_flag() {
-        let json = r#"{"number":1,"url":"https://x","state":"OPEN","isDraft":true}"#;
-        assert!(pr_info_from_json(json).unwrap().0.is_draft);
+    fn pr_view_from_json_reads_draft_flag() {
+        let (info, _, _) = pr_view_from_json(&full_json("OPEN", true, None)).unwrap();
+        assert!(info.is_draft);
     }
 
     #[test]
-    fn pr_info_from_json_reads_head_ref_oid() {
-        let json = r#"{"number":1,"url":"https://x","state":"MERGED","isDraft":false,"headRefOid":"799cfd6903dfadd3aaef1effb3e6327db8379692"}"#;
-        let (info, head) = pr_info_from_json(json).unwrap();
+    fn pr_view_from_json_reads_head_ref_oid() {
+        let (info, head, _) = pr_view_from_json(&full_json(
+            "MERGED",
+            false,
+            Some("799cfd6903dfadd3aaef1effb3e6327db8379692"),
+        ))
+        .unwrap();
         assert_eq!(info.state, PrState::Merged);
         assert_eq!(
             head.as_deref(),
@@ -164,7 +265,71 @@ mod tests {
     }
 
     #[test]
-    fn pr_info_from_json_errors_on_garbage() {
-        assert!(pr_info_from_json("not json").is_err());
+    fn pr_view_from_json_reads_the_details_from_the_same_answer() {
+        let json = r#"{
+            "number":7,
+            "url":"https://github.com/x/y/pull/7",
+            "state":"OPEN",
+            "isDraft":false,
+            "title":"t",
+            "body":"b",
+            "author":{"login":"octocat"},
+            "reviewDecision":"CHANGES_REQUESTED",
+            "comments":[
+                {"author":{"login":"alice"},"body":"a thought","createdAt":"2026-11-18T18:00:00Z","url":"https://x/c1"}
+            ],
+            "reviews":[
+                {"id":"PRR_1","author":{"login":"jhsu"},"body":"please change","submittedAt":"2026-11-18T19:24:44Z","state":"CHANGES_REQUESTED"}
+            ]
+        }"#;
+        let (info, _, details) = pr_view_from_json(json).unwrap();
+        // The status and the details describe the same PR — the number is
+        // taken from the one JSON that answered both, not from a second call.
+        assert_eq!(info.number, 7);
+        assert_eq!(details.number, 7);
+        assert_eq!(details.title, "t");
+        assert_eq!(details.body, "b");
+        assert_eq!(details.author, "octocat");
+        assert_eq!(details.review_decision, "CHANGES_REQUESTED");
+        assert_eq!(details.comments.len(), 2);
+        assert_eq!(details.comments[0].body, "a thought");
+        assert_eq!(details.comments[1].review_state, "CHANGES_REQUESTED");
+        assert_eq!(details.reviews.len(), 1);
+    }
+
+    #[test]
+    fn pr_view_from_json_defaults_absent_optional_fields() {
+        // A PR with no review required and no comment/review arrays at all:
+        // the single request must still parse, the way the details-only read
+        // used to.
+        let json = r#"{"number":3,"url":"https://x","state":"OPEN","isDraft":false,"title":"t","body":"b","author":{"login":"a"},"comments":[]}"#;
+        let (_, head, details) = pr_view_from_json(json).unwrap();
+        assert_eq!(head, None);
+        assert_eq!(details.review_decision, "");
+        assert!(details.reviews.is_empty());
+    }
+
+    #[test]
+    fn pr_view_from_json_parses_a_status_only_answer() {
+        // What `read_pr_status`'s field list gets back: no title/body/author/
+        // comments/reviews at all. The status half has to be intact; the
+        // details half is the empty placeholder `statusOnlyRead` builds.
+        let json = r#"{"number":9,"url":"https://x","state":"OPEN","isDraft":false}"#;
+        let (info, head, details) = pr_view_from_json(json).unwrap();
+        assert_eq!(info.number, 9);
+        assert_eq!(info.state, PrState::Open);
+        assert_eq!(head, None);
+        assert_eq!(details.number, 9);
+        assert_eq!(details.title, "");
+        assert_eq!(details.body, "");
+        assert_eq!(details.author, "");
+        assert_eq!(details.review_decision, "");
+        assert!(details.comments.is_empty());
+        assert!(details.reviews.is_empty());
+    }
+
+    #[test]
+    fn pr_view_from_json_errors_on_garbage() {
+        assert!(pr_view_from_json("not json").is_err());
     }
 }

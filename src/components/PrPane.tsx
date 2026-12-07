@@ -388,30 +388,29 @@ function SummarySegment({
  * result object. */
 interface LastSync {
   id: string;
-  /** `syncPr` couldn't answer `pr_status` (a forced read while `gh` is down,
+  /** `syncPr` couldn't answer `pr_read` (a forced read while `gh` is down,
    * say), so nothing about the PR was learned or re-confirmed. */
   statusFailed: boolean;
-  /** `pr_status` answered but this refresh ended without usable details.
-   * That is two different things, and the store can't tell them apart on its
-   * own — both leave `details` null — so the result says which:
-   * `detailsFailed` for a `pr_details` that errored, `answeredNull` for one
-   * that succeeded and answered "nothing" (GitHub's transient "no pull
-   * requests found", which `syncPr` reports as `details: true`, the same as a
-   * confirmation). Neither is "the record went unwritten": a dropped write
-   * whose fetch succeeded leaves `details: true`, and the store's own record
-   * already says whatever landed instead. */
-  detailsFailed: boolean;
-  answeredNull: boolean;
+  /** The read answered but this refresh ended without usable details for the
+   * PR it named. A `gh pr view` answers both halves together now, so a live
+   * PR that was read *has* details; what this catches is the read erroring
+   * while an older record still names a PR, which is the one case a surface
+   * has a PR to show and nothing to describe it with. It is not "the record
+   * went unwritten": a dropped write whose fetch succeeded leaves
+   * `details: true`, and the store's record already says whatever landed.
+   *
+   * This used to be a pair (`detailsFailed` + `answeredNull`). The second
+   * arm is gone because a read that names a PR always brings its details —
+   * the "succeeded and answered nothing" contradiction is exactly what one
+   * request rules out (DEV-80). */
+  noDetails: boolean;
   /** `fetchPrChecks` failed. */
   checksFailed: boolean;
 }
 
 /** The part of `LastSync` `prDetailsState` reads — kept separate so tests can
  * reason about the rule without carrying a worktree id. */
-type LastSyncOutcome = Pick<
-  LastSync,
-  "statusFailed" | "detailsFailed" | "answeredNull"
->;
+type LastSyncOutcome = Pick<LastSync, "statusFailed" | "noDetails">;
 
 /** What the header and the description/comments sections are entitled to say
  * about a PR whose `details` are `null`. Several states look identical in the
@@ -420,14 +419,13 @@ type LastSyncOutcome = Pick<
  * - `missing`: a live PR exists but there are no details for it, and nothing
  *   says the fetch failed — first paint, or the poll saw the PR before the
  *   live one ran. A fetch is (still) on its way, so "Loading…" is honest.
- * - `failed`: a refresh ran and ended without details — either its
- *   `pr_details` failed while `pr_status` answered, or `pr_status` itself
+ * - `failed`: a refresh ran and ended without details for the PR it shows —
+ *   it errored while an older record still names a PR, or its own status read
  *   failed with nothing retained to fall back on. The one state that can't
  *   recover on its own, so it gets its own caption instead of claiming to be
  *   loading forever.
  * - `none`: nothing is owed — a confirmed "no PR" (`known && info === null`),
- *   a merged/closed one whose details `resolvePr` withholds by design, or a
- *   PR whose details fetch settled by answering "nothing".
+ *   or a merged/closed one whose details `resolvePr` withholds by design.
  * - `unknown`: nothing has heard anything yet.
  *
  * `details` itself is the source of truth wherever it exists, however old: a
@@ -454,12 +452,7 @@ export function prDetailsState(
     return "none";
   }
   if (resolution.info) {
-    if (last?.statusFailed || last?.detailsFailed) return "failed";
-    // A settled refresh that answered "nothing" for a PR `pr_status` names
-    // has no answer left to wait for (the poll stops asking — see
-    // `PrEntry.pendingFor`), so this is the same nothing-owed state as a
-    // confirmed "no PR" rather than an endless "Loading…".
-    if (last?.answeredNull) return "none";
+    if (last?.statusFailed || last?.noDetails) return "failed";
     return "missing";
   }
   return resolution.known ? "none" : "unknown";
@@ -524,17 +517,17 @@ export function PrPane({
    * button differ solely by `force`.
    *
    * - `force: false` (opening the tab, switching worktrees): cache-aware.
-   *   `syncPr` reuses details that still match the PR, so this costs one
-   *   `pr_status` call and only a `gh pr view` when the cache can't answer —
-   *   the tab-switch path must not re-issue that per visit.
+   *   Opening the tab is one `pr_read`, which the backend answers with one
+   *   `gh pr view` — the same cost as any other refresh now, and the same
+   *   answer whether or not the record looked current.
    * - `force: true` (the Refresh button): an explicit "ask GitHub again", so
-   *   both calls are issued even though the record looks current.
+   *   it doesn't join (or reuse) a sync that is already in flight.
    *
    * Both flags reach `syncPr` through here and nowhere else, so the two
    * paths can't drift apart. A *rejected* fetch leaves whatever was cached in
    * place, so `PrSyncResult` is what says whether an answer arrived at all:
-   * `info: undefined` for a failed `pr_status`, `details: false` for a failed
-   * details fetch. */
+   * `info: undefined` for a failed read, `details: false` for a record whose
+   * status answered but which has nothing to render. */
   function refresh({ force = false }: { force?: boolean } = {}) {
     const seq = ++refreshSeq.current;
     setRefreshing(true);
@@ -550,14 +543,14 @@ export function PrPane({
         // while the tab is still mounted), and reading `pr`'s fields later —
         // or handing `pr` itself to `setLastSync` and reading it from the
         // state object in render — ties the outcome to a mutable object's
-        // read timing. `statusFailed` + `detailsFailed` + `answeredNull` is
-        // everything the pane ever needs: `!pr.details` alone can't tell a
-        // failed fetch from one that answered "nothing".
+        // read timing. `statusFailed` + `noDetails` is everything the pane
+        // ever needs: `!pr.details` alone can't tell a failed read from a
+        // record that simply has none to show yet.
         //
         // A write *dropped* in favour of a newer sync's says nothing about
         // the pane, so it records nothing — but a dropped write is not a
-        // failed fetch, which also stores nothing and is exactly what these
-        // captions exist for. Keep the two apart: a failed `pr_status` is
+        // failed read, which also stores nothing and is exactly what these
+        // captions exist for. Keep the two apart: a failed `pr_read` is
         // reported with `info: undefined`, a dropped one with a real (or
         // `null`) `info`. Known-PR booleans are all false without a PR, so
         // one object covers "no PR", "no usable details" and "no answer yet"
@@ -565,15 +558,10 @@ export function PrPane({
         const statusFailed = pr.info === undefined;
         const dropped = !pr.stored && !statusFailed;
         if (!dropped) {
-          const hasPr = pr.info != null;
           setLastSync({
             id,
             statusFailed,
-            detailsFailed: hasPr && !pr.details,
-            // A PR named by `pr_status` whose details fetch succeeded and
-            // answered "nothing": `details` is true for that, `false` for a
-            // fetch that errored, so the two are already told apart.
-            answeredNull: hasPr && pr.details,
+            noDetails: pr.info != null && !pr.details,
             checksFailed: !checksOk,
           });
         }
@@ -628,15 +616,13 @@ export function PrPane({
   // state of a worktree nobody has pushed — the header's own caption covers
   // it without an error tone.
   //
-  // Two things it deliberately doesn't claim: a settled "nothing" answer (not
-  // a failure — the poll won't re-ask, and the pane says so), and a
-  // merged/closed PR's missing details, which `resolvePr` withholds and
-  // `syncPr` never asks for. Only a PR that is actually rendered can be
-  // stale, so `prInfo` is the whole test.
+  // One thing it deliberately doesn't claim: a merged/closed PR's missing
+  // details, which `resolvePr` withholds by design and `syncPr` never asks
+  // for. Only a PR that is actually rendered can be stale, so `prInfo` is the
+  // whole test.
   const refreshError =
     !!last &&
-    ((!!prInfo && (last.statusFailed || last.detailsFailed)) ||
-      last.checksFailed);
+    ((!!prInfo && (last.statusFailed || last.noDetails)) || last.checksFailed);
 
   const failed = checkList.filter(
     (c) => c.bucket === "fail" || c.bucket === "cancel",
@@ -645,7 +631,7 @@ export function PrPane({
   const total = checkList.length;
   // A PR is now shown as soon as the coarse background poll knows about it
   // (`resolvePr`), so this pane routinely opens before its own live
-  // `pr_checks` fetch has run — and that fetch and the `pr_details` one settle
+  // `pr_checks` fetch has run — and that fetch and the PR read settle
   // independently. An empty `checksByWtId` therefore often means "not fetched
   // yet", not "no checks configured": fall back to the poll's coarse summary
   // (`checks.ts`'s `summarizeChecks` mirrors the backend's) so the verdict and

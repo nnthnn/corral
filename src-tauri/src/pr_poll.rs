@@ -1,5 +1,6 @@
 //! Periodically fetches every remote-having worktree's GitHub PR state via
-//! `corral_core::pr::pr_status`, caching it in memory so `list_worktrees`
+//! `corral_core::pr::read_pr_status` (status only — see `read_pr_impl`),
+//! caching it in memory so `list_worktrees`
 //! can attach it to each `Worktree` for free rather than every sidebar row
 //! triggering its own `gh` subprocess. Mirrors `conflict_poll.rs`'s shape:
 //! one thread spawned once at app startup, running for the process's
@@ -71,7 +72,11 @@ const POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// known-good summary rather than blanking it (same best-effort philosophy as
 /// `apply_result`'s error arm).
 fn poll_worktree(cache: &PrPollCache, id: &str, path: &Path) -> bool {
-    let result = corral_core::pr::pr_status(path);
+    // Status only: this poll lights the sidebar badge and nothing else — the
+    // frontend's own `pr_read` fills the details — so it skips the details
+    // fields rather than paying `gh` to serialise a title/body/comment block
+    // for every remote worktree every tick and then dropping it.
+    let result = corral_core::pr::read_pr_status(path).map(|read| read.map(|r| r.info));
     let checks = match &result {
         Ok(Some(info)) if info.state == PrState::Open => match checks::pr_checks(path) {
             Ok(runs) => Some(checks::summarize_checks(&runs)),

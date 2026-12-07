@@ -45,9 +45,8 @@ export function fetchPrChecks(wt: Worktree): Promise<boolean> {
  * to track in-flight state for a manual refresh): make sure `wt`'s PR
  * details (title/body/comments) are in `prByWtId`, fetching them only when
  * the cached record doesn't already describe the PR. A thin wrapper over
- * `syncPr` (lib/pr.ts), the one PR fetch — it issues `pr_status` first, so a
- * cached, number-matching record costs that one `gh` call and no
- * `gh pr view`.
+ * `syncPr` (lib/pr.ts), the one PR fetch — it issues a single `pr_read`, which
+ * the backend answers with one `gh pr view` for both halves.
  *
  * Resolves `true`/`false` rather than rejecting — see `fetchPrChecks`'s doc
  * comment for why. A `null` details result ("no PR yet") resolves `true`
@@ -110,7 +109,7 @@ export function checksBlockedNote(checks: CheckRun[] | undefined): string {
 /** Squash-merges `wt`'s open PR on GitHub. Mirrors `mergeWorktree`
  * in `lib/worktrees.ts`: guards against a double-click re-entering while a
  * call is already in flight, and reloads worktree state afterward either
- * way (a rejection can still leave `pr_status` worth re-checking).
+ * way (a rejection can still leave the PR worth re-reading).
  *
  * The post-call PR read is a *forced* `syncPr`: the cached record says
  * "open", which is exactly what's now out of date. Forcing it also takes a
