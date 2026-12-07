@@ -1,4 +1,5 @@
 import { useStore } from "../store";
+import type { Worktree } from "../types";
 import { loadChanges, scheduleChangesRefresh } from "./changes";
 import { maybeNotifyWaiting, notifyExit } from "./notifications";
 import { invoke } from "./tauri";
@@ -62,17 +63,24 @@ export function onSessionStatus(
       // (possibly stale) cached status here could strand a finished prep in
       // "Preparing PR…" until the 30-minute timeout.
       if (wt) {
+        // Both reads are kicked off here, then awaited together: they're
+        // independent, so neither should queue behind the other.
+        const prCall = fetchPrStatus(wt);
         // A "create" completion only consults PR status, so skip the wasted
         // worktree-status git call (refresh_worktree_status) for it.
-        void Promise.all([
-          fetchPrStatus(wt),
+        const statusCall: Promise<Worktree["status"] | null> =
           preparation.kind === "create"
             ? Promise.resolve(null)
             : invoke("refresh_worktree_status", {
                 project: wt.project,
                 feature: wt.feature,
-              }).catch(() => null),
-        ]).then(([info, status]) => {
+              }).catch(() => null);
+        // The completion decision waits for both answers: acting on the
+        // status alone would read a PR record the PR fetch hasn't written yet
+        // (or an older one), and a stale "open" would make a create look
+        // finished. `fetchPrStatus` resolves rather than rejects, so a failed
+        // PR read is simply "no answer".
+        void Promise.all([prCall, statusCall]).then(([info, status]) => {
           if (status) {
             const worktrees = useStore
               .getState()

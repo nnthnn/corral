@@ -181,6 +181,12 @@ export interface PrSyncResult {
  * then, so the write is dropped and the merged record stands. */
 const generations = new Map<string, number>();
 
+/** The most recent sync started for each worktree, so two callers asking for
+ * the same thing at the same time (an event-driven `fetchPrStatus` and the
+ * mount fetch, say) share one pair of `gh` calls instead of racing. Cleared
+ * when the sync settles, so a later call always starts a fresh one. */
+const inFlight = new Map<string, Promise<PrSyncResult>>();
+
 /** Starts a new generation for `id` and returns it. Any sync still in flight
  * for this worktree — and anything it would have written — is now obsolete. */
 export function beginPrGeneration(id: string): number {
@@ -202,6 +208,9 @@ export function movePrState(from: string, to: string): void {
     generations.delete(from);
     generations.set(to, Math.max(generation, generations.get(to) ?? 0));
   }
+  // A sync in flight for the old id must not be shared with the new one
+  // either: it was issued for a record keyed `from`.
+  inFlight.delete(from);
   const s = useStore.getState();
   const entry = s.prByWtId.get(from);
   if (!entry) return;
@@ -217,6 +226,7 @@ export function movePrState(from: string, to: string): void {
  * removed one is stale rather than authoritative. */
 export function forgetPrState(id: string): void {
   generations.delete(id);
+  inFlight.delete(id);
   const s = useStore.getState();
   if (!s.prByWtId.has(id)) return;
   const prByWtId = new Map(s.prByWtId);
@@ -237,6 +247,20 @@ export function forgetPrState(id: string): void {
  * answer, for reads that follow a mutation (`mergePr`, `markPrReady`) where a
  * cached record is exactly what's out of date.
  *
+ * `details: false` never issues `pr_details` at all: it refreshes the status
+ * and leaves whatever details were retained beside it. That's for callers
+ * that only need "is there a PR, and is it open/draft/merged" — worktree
+ * selection and session events — where a status is worth paying for but
+ * `gh pr view` is not, and where the PR tab may never be opened. The retained
+ * details are kept rather than dropped, so a status-only refresh can't cost a
+ * surface a title it was already showing. `force` and `details: false` don't
+ * combine: `details: false` wins.
+ *
+ * A sync identical to the one already in flight for this worktree *joins*
+ * it (see `inFlight`) instead of starting a second pair of `gh` calls. Two
+ * callers asking for the same thing at once are one question, and letting
+ * both run only made the slower one obsolete.
+ *
  * Every write is guarded by a per-worktree generation (see `generations`):
  * starting a sync makes every earlier one for the same worktree obsolete, so
  * whichever started last decides, regardless of which resolves first. A
@@ -254,11 +278,18 @@ export function forgetPrState(id: string): void {
  * it depends on exactly those two rules. */
 export function syncPr(
   wt: Worktree,
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean; details?: boolean } = {},
 ): Promise<PrSyncResult> {
   const id = prKey(wt);
-  const generation = beginPrGeneration(id);
   const force = opts.force ?? false;
+  const wantDetails = opts.details ?? true;
+  // A forced read is never shared: it exists to replace what is cached at the
+  // moment it's issued, and joining an earlier non-forced sync would hand it
+  // back that stale answer.
+  const shared = !force && inFlight.get(id);
+  if (shared) return shared;
+
+  const generation = beginPrGeneration(id);
 
   /** Stores this sync's answer unless a newer one owns the worktree now, or
    * the worktree is gone. Never throws: a fire-and-forget caller must not get
@@ -285,16 +316,29 @@ export function syncPr(
     }
   };
 
-  return invoke("pr_status", { project: wt.project, feature: wt.feature })
+  // Whatever details are in the record *now* — not the ones present when this
+  // sync started: another sync can land while this one's `pr_status` is in
+  // flight, and its fresher details must not be replaced by a stale copy or
+  // dropped by a status-only write.
+  const cachedDetails = () =>
+    useStore.getState().prByWtId.get(id)?.details ?? null;
+
+  const pending = invoke("pr_status", {
+    project: wt.project,
+    feature: wt.feature,
+  })
     .then(
       async (info: PrInfo | null): Promise<PrSyncResult> => {
         // The status is retained with whatever details were cached; whether
         // they still apply is `detailsMatch`'s call, made next.
-        const cached = useStore.getState().prByWtId.get(id)?.details ?? null;
-        let details = detailsMatch(info, cached) ? cached : null;
+        let details = detailsMatch(info, cachedDetails())
+          ? cachedDetails()
+          : null;
         // Nothing to fetch for a confirmed "no PR" — `detailsMatch` says the
-        // same, so there's no second rule here.
-        if (info && (force || !details)) {
+        // same, so there's no second rule here. A status-only call leaves the
+        // retained details alone (mismatched or not: `resolvePr` withholds a
+        // mismatched one, and the next details-capable sync replaces it).
+        if (info && wantDetails && (force || !details)) {
           try {
             const fresh: PrDetails | null = await invoke("pr_details", {
               project: wt.project,
@@ -308,8 +352,12 @@ export function syncPr(
             console.error("syncPr details failed:", err);
           }
         }
-        const stored = store({ info, details });
-        return { info, details: !!details, stored };
+        // A status-only call doesn't own the details half, so it carries
+        // whatever is retained now (possibly fetched by a sync that has
+        // already landed) instead of a copy read before that write.
+        const retained = wantDetails ? details : cachedDetails();
+        const stored = store({ info, details: retained });
+        return { info, details: !!retained, stored };
       },
       (err) => {
         // A failed `pr_status` says nothing about the PR, so the record is
@@ -323,5 +371,13 @@ export function syncPr(
       // fire-and-forget caller must never get one.
       console.error("syncPr failed:", err);
       return { info: undefined, details: false, stored: false };
+    })
+    // Only the sync that currently owns `inFlight` may clear it: an older
+    // one settling late would otherwise drop the entry a newer caller shares.
+    .finally(() => {
+      if (inFlight.get(id) === pending) inFlight.delete(id);
     });
+
+  if (!force) inFlight.set(id, pending);
+  return pending;
 }

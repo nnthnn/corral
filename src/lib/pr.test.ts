@@ -450,6 +450,67 @@ describe("syncPr", () => {
       );
     });
   });
+
+  it("a status-only sync issues no details call and keeps what's retained", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/churning", { info: pr(), details: details(7) }],
+      ]),
+    });
+    mockInvoke({ status: () => Promise.resolve(pr({ state: "merged" })) });
+    const result = await syncPr(wt, { details: false });
+    expect(calls("pr_status")).toBe(1);
+    expect(calls("pr_details")).toBe(0);
+    expect(result).toEqual({
+      info: pr({ state: "merged" }),
+      details: true,
+      stored: true,
+    });
+    expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
+      info: pr({ state: "merged" }),
+      details: details(7),
+    });
+  });
+
+  it("a status-only sync never starts a details fetch, even with nothing cached", async () => {
+    mockInvoke({});
+    await syncPr(wt, { details: false });
+    expect(calls("pr_details")).toBe(0);
+    expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
+      info: pr(),
+      details: null,
+    });
+  });
+
+  it("shares one in-flight sync between identical callers", async () => {
+    // Two surfaces asking the same question at once (a session event and the
+    // tab's mount fetch) are one question: the second joins the first instead
+    // of racing it, so `gh` is asked once.
+    const slow = deferred<PrInfo | null>();
+    let statusCalls = 0;
+    mockInvoke({
+      status: () => {
+        statusCalls++;
+        return slow.promise;
+      },
+    });
+    const first = syncPr(wt);
+    const second = syncPr(wt, { details: false });
+    slow.resolve(pr());
+    const [a, b] = await Promise.all([first, second]);
+    expect(statusCalls).toBe(1);
+    expect(a).toBe(b);
+    expect(useStore.getState().prByWtId.get("corral/churning")?.info).toEqual(
+      pr(),
+    );
+  });
+
+  it("lets a later call start fresh once the shared sync settles", async () => {
+    mockInvoke({});
+    await syncPr(wt);
+    await syncPr(wt);
+    expect(calls("pr_status")).toBe(2);
+  });
 });
 
 describe("syncPr with a failed worktree listing", () => {

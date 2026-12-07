@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionInfo } from "../session";
 import { useStore } from "../store";
-import type { Worktree } from "../types";
+import type { PrInfo, Worktree } from "../types";
 import {
   onSessionExit,
   onSessionOutput,
@@ -43,6 +43,21 @@ beforeEach(() => {
   useStore.setState(useStore.getInitialState());
   vi.mocked(invoke).mockReset().mockResolvedValue({ base: null, files: [] });
 });
+
+/** An `invoke` stub that answers each command by name. Completion logic reads
+ * both `pr_status` and `refresh_worktree_status`, whose answers arrive in
+ * whatever order the two network calls happen to settle — so a positional
+ * `mockResolvedValueOnce` chain would hand whichever call happened to land
+ * first the other one's answer. */
+function byCommand(answers: { pr: PrInfo | null; status: Worktree["status"] }) {
+  return ((cmd: string) => {
+    if (cmd === "pr_status") return Promise.resolve(answers.pr);
+    if (cmd === "refresh_worktree_status")
+      return Promise.resolve(answers.status);
+    if (cmd === "send_notification") return Promise.resolve(undefined);
+    return Promise.resolve({ base: null, files: [] });
+  }) as never;
+}
 
 describe("onSessionOutput", () => {
   it("marks the worktree unread when it isn't selected", () => {
@@ -178,25 +193,38 @@ describe("onSessionStatus", () => {
       sessions: new Map([["corral/hulling", session({ waiting: false })]]),
       preparingPr: new Map([["corral/hulling", { token: 4, kind: "update" }]]),
     });
-    const pr = {
+    const pr: PrInfo = {
       number: 7,
       url: "https://github.com/x/y/pull/7",
       state: "open",
       is_draft: false,
     };
-    vi.mocked(invoke)
-      .mockResolvedValueOnce(pr)
-      .mockResolvedValueOnce(remoteStatus);
+    // Answer by command name, not by call order: `pr_status` is issued at the
+    // same time as `refresh_worktree_status`, and their relative timing is not
+    // something this hook should depend on (see the setup comment above).
+    vi.mocked(invoke).mockImplementation(
+      byCommand({ pr, status: remoteStatus }),
+    );
 
     onSessionStatus("corral/hulling", true);
     // pr_status + refresh_worktree_status + the waiting notification.
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+    // Let the background `pr_status` land (and any notification settle)
+    // before the second turn, so its answer is in `prByWtId` either way.
+    await vi.waitFor(() =>
+      expect(useStore.getState().prByWtId.get("corral/hulling")?.info).toEqual(
+        pr,
+      ),
+    );
     expect(useStore.getState().preparingPr.has("corral/hulling")).toBe(true);
 
     onSessionStatus("corral/hulling", false);
-    vi.mocked(invoke)
-      .mockResolvedValueOnce(pr)
-      .mockResolvedValueOnce({ ...remoteStatus, ahead: 0 });
+    vi.mocked(invoke).mockImplementation(
+      byCommand({
+        pr,
+        status: { ...remoteStatus, ahead: 0 } as Worktree["status"],
+      }),
+    );
     onSessionStatus("corral/hulling", true);
     await vi.waitFor(() =>
       expect(useStore.getState().preparingPr.has("corral/hulling")).toBe(false),
@@ -261,7 +289,7 @@ describe("onSessionStatus", () => {
       modified: 1,
       untracked: 0,
     } as Worktree["status"];
-    const pr = {
+    const pr: PrInfo = {
       number: 7,
       url: "https://github.com/x/y/pull/7",
       state: "open",
@@ -277,9 +305,9 @@ describe("onSessionStatus", () => {
         ],
       ]),
     });
-    vi.mocked(invoke)
-      .mockResolvedValueOnce(pr)
-      .mockResolvedValueOnce(dirtyStatus);
+    vi.mocked(invoke).mockImplementation(
+      byCommand({ pr, status: dirtyStatus }),
+    );
 
     onSessionStatus("corral/hulling", true);
     await vi.waitFor(() =>
@@ -287,11 +315,18 @@ describe("onSessionStatus", () => {
         1,
       ),
     );
+    // The turn's own `pr_status` has landed by the time the completion logic
+    // ran; make sure the store agrees before the second turn refreshes it.
+    await vi.waitFor(() =>
+      expect(
+        useStore.getState().prByWtId.get("corral/hulling")?.info?.number,
+      ).toBe(7),
+    );
 
     onSessionStatus("corral/hulling", false);
-    vi.mocked(invoke)
-      .mockResolvedValueOnce(pr)
-      .mockResolvedValueOnce(dirtyStatus);
+    vi.mocked(invoke).mockImplementation(
+      byCommand({ pr, status: dirtyStatus }),
+    );
     onSessionStatus("corral/hulling", true);
     await vi.waitFor(() =>
       expect(useStore.getState().preparingPr.has("corral/hulling")).toBe(false),

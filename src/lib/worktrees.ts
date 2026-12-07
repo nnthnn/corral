@@ -353,15 +353,17 @@ export async function askAgentToPreparePullRequest(
 }
 
 /** Fetch and cache PR state for `wt`, keyed by `wtId`.
- * A thin wrapper over `syncPr` (lib/pr.ts), the one PR fetch: status, plus
- * details when the cached ones don't describe it. Callers that only care
- * about the status — selection, session events, the post-preparation check —
- * use this; anything that needs the whole record (`PrPane`, merge/ready,
- * the polling hook) calls `syncPr` directly.
+ * Status only: a thin wrapper over `syncPr(wt, { details: false })` (lib/pr.ts),
+ * the one PR fetch. Its callers ask "is there a PR, and is it open/draft/
+ * merged" — worktree selection, session events, the post-preparation check —
+ * and none of them need title/body/comments, so they must not pay for a `gh
+ * pr view` (which, for a worktree whose PR tab was never opened, would be
+ * every switch). Anything that renders the record (`PrPane`, the polling
+ * hook) or follows a mutation (merge/ready) calls `syncPr` directly instead.
  * Only meaningful for a worktree with a remote — callers gate on
  * `wt.status?.has_remote` before calling this (see `selectWorktree`). */
 export function fetchPrStatus(
   wt: Worktree,
 ): Promise<PrInfo | null | undefined> {
-  return syncPr(wt).then((result) => result.info);
+  return syncPr(wt, { details: false }).then((result) => result.info);
 }
