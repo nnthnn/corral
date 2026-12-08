@@ -414,16 +414,23 @@ type LastSyncOutcome = Pick<LastSync, "statusFailed" | "noDetails">;
 
 /** What the header and the description/comments sections are entitled to say
  * about a PR whose `details` are `null`. Several states look identical in the
- * resolved record; what tells them apart is what the *refresh* said:
+ * resolved record; what tells them apart is what the *refresh* said, and
+ * whether anything is still fetching:
  *
- * - `missing`: a live PR exists but there are no details for it, and nothing
- *   says the fetch failed — first paint, or the poll saw the PR before the
- *   live one ran. A fetch is (still) on its way, so "Loading…" is honest.
+ * - `missing`: a live PR exists but there are no details for it, nothing says
+ *   the fetch failed, and the store still owes a fetch for this version of the
+ *   PR (`prDetailsMissing`). A fetch is (still) on its way, so "Loading…" is
+ *   honest.
  * - `failed`: a refresh ran and ended without details for the PR it shows —
  *   it errored while an older record still names a PR, or its own status read
- *   failed with nothing retained to fall back on. The one state that can't
- *   recover on its own, so it gets its own caption instead of claiming to be
- *   loading forever.
+ *   failed with nothing retained to fall back on; or no fetch is owed any
+ *   more. The second half matters because the pane's own refresh is not the
+ *   only fetcher: `usePrChecksPolling` retries the details, and when *that*
+ *   read fails it parks the retry for `FAILED_DETAILS_BACKOFF_TICKS` without
+ *   touching `LastSync`. A pane opened from a joined status-only read would
+ *   otherwise sit on "Loading…" for the whole park, promising a load nothing
+ *   is running. The one state that can't recover on its own gets its own
+ *   caption instead of claiming to be loading forever.
  * - `none`: nothing is owed — a confirmed "no PR" (`known && info === null`),
  *   or a merged/closed one whose details `resolvePr` withholds by design.
  * - `unknown`: nothing has heard anything yet.
@@ -432,7 +439,10 @@ type LastSyncOutcome = Pick<LastSync, "statusFailed" | "noDetails">;
  * stale-but-present record (a push since it was read) still describes *this*
  * PR, so it renders regardless of what the last refresh did.
  *
- * Pure, so the pane and its tests (and the review gallery) share one rule. */
+ * Pure, so the pane and its tests (and the review gallery) share one rule.
+ * `fetchOwed` is `prDetailsMissing`'s answer — passed in rather than derived
+ * here so this module stays free of store reads, and so a caller that has no
+ * store (the preview gallery) can say "still owed" explicitly. */
 export type PrDetailsState =
   | "ready"
   | "missing"
@@ -443,6 +453,7 @@ export type PrDetailsState =
 export function prDetailsState(
   resolution: Pick<ResolvedPr, "info" | "details" | "known">,
   last: LastSyncOutcome | null,
+  fetchOwed = true,
 ): PrDetailsState {
   if (resolution.details) return "ready";
   if (resolution.info && !isLivePr(resolution.info)) {
@@ -453,6 +464,9 @@ export function prDetailsState(
   }
   if (resolution.info) {
     if (last?.statusFailed || last?.noDetails) return "failed";
+    // Nothing will arrive for this version of the PR: the poll has parked or
+    // settled it, so "Loading…" would be a promise no one is keeping.
+    if (!fetchOwed) return "failed";
     return "missing";
   }
   return resolution.known ? "none" : "unknown";
@@ -559,8 +573,10 @@ export function PrPane({
         // A status-only answer (`wantDetails: false`) means this call joined a
         // `selectWorktree`/session-event read rather than doing its own. That
         // is "the details are still on their way", not "the details failed":
-        // the polling hook starts one a tick later, so captioning it as a
+        // the polling hook's own fetch supplies them, so captioning this as a
         // failure would put "Check your connection" over a healthy fetch.
+        // (`prDetailsState`'s `fetchOwed` is what says whether that fetch is
+        // still owed — a parked one falls back to "couldn't load".)
         const stillComing = !pr.wantDetails;
         const dropped = !pr.stored && !statusFailed;
         if (!dropped) {
@@ -597,9 +613,15 @@ export function PrPane({
   // effect above's fetch answers for this worktree.
   const last = lastSync?.id === id ? lastSync : null;
 
+  // Whether the store still owes a details fetch for this version of the PR —
+  // `prDetailsMissing` is the one rule the polling hook retries on, so the
+  // pane's "Loading…" and the hook's retry can't promise different things.
+  // Computed once: both the caption and the Comments column read it.
+  const fetchOwed = prDetailsMissing(wt, prByWtId);
   const detailsState = prDetailsState(
     { info: prInfo, details, known: prKnown },
     last,
+    fetchOwed,
   );
   // Why there's no details card or comment list, in place of one — `null`
   // when there is nothing to say (nothing owed yet heard, a merged/closed PR
@@ -885,8 +907,10 @@ export function PrPane({
   // it's current.
   //
   // "Loading…" therefore means exactly "a fetch is still owed", i.e. the same
-  // predicate the polling hook retries on: once `pendingFor` parks it, this
-  // column stops promising a load that will never happen and drops to `null`.
+  // `fetchOwed` predicate the polling hook retries on (`prDetailsMissing`):
+  // once `pendingFor` parks it, this column stops promising a load that will
+  // never happen and drops to `null`. The caption above reads the same value,
+  // so the two can't disagree about whether anything is coming.
   // Letting `missing` win over a parked fetch here was the way to leave an
   // infinite spinner on a PR the poll had given up on.
   const commentsCount = details
@@ -895,7 +919,7 @@ export function PrPane({
       ? null
       : detailsState === "failed"
         ? "Couldn't load"
-        : prDetailsMissing(wt, prByWtId)
+        : fetchOwed
           ? "Loading…"
           : null;
   // Whether to draw a Comments column at all: one for a known count, one whose

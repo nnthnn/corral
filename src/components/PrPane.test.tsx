@@ -1220,6 +1220,45 @@ describe("PrPane", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("stops saying Loading once no details fetch is owed for this version", async () => {
+    // The pane's own refresh is not the only fetcher: `usePrChecksPolling`
+    // retries the details, and when that read fails it parks the retry
+    // without touching `LastSync`. A joined status-only answer plus a parked
+    // poll is exactly that shape — the record answered the status, so
+    // `pendingFor` is set and `prDetailsMissing` says nothing more is coming.
+    // The pane must stop promising a load rather than sit on "Loading…" for
+    // the whole backoff window (the infinite-spinner bug this branch exists
+    // to kill).
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          { read: statusOnlyRead(PR_INFO), pendingFor: "7:open:ready" },
+        ],
+      ]),
+    });
+    vi.mocked(pr.syncPr).mockResolvedValueOnce({
+      info: PR_INFO,
+      details: false,
+      stored: true,
+      wantDetails: false,
+    });
+    render(<PrPane wt={wt} />);
+    // The header caption and the description's own line both live in the
+    // failure state now, so more than one node carries it.
+    expect(
+      (await screen.findAllByText(/Couldn't load the description and comments/))
+        .length,
+    ).toBeGreaterThan(0);
+    expect(
+      screen.queryByText(/Loading the description and comments/),
+    ).not.toBeInTheDocument();
+    // The Comments column follows the same rule, so the two agree.
+    expect(
+      screen.getByRole("button", { name: "Comments" }).textContent,
+    ).toContain("Couldn't load");
+  });
+
   it("clears the error banner once a later refresh succeeds", async () => {
     useStore.setState({
       prByWtId: new Map([
@@ -1712,6 +1751,36 @@ describe("prDetailsState", () => {
 
   it("says Loading while a live PR's details are still on their way", () => {
     expect(prDetailsState({ ...known, info: PR_INFO }, null)).toBe("missing");
+  });
+
+  it("stops saying Loading once nothing owes a details fetch", () => {
+    // `fetchOwed` is `prDetailsMissing`'s answer. The polling hook retries
+    // the details and parks the retry on failure without touching the pane's
+    // own `LastSync`, so the pane has to consult the store: with no fetch
+    // coming, "Loading…" is a promise no one is keeping.
+    expect(prDetailsState({ ...known, info: PR_INFO }, null, false)).toBe(
+      "failed",
+    );
+    // A refresh that failed still reads as failed either way.
+    expect(
+      prDetailsState(
+        { ...known, info: PR_INFO },
+        { ...settled, noDetails: true },
+        false,
+      ),
+    ).toBe("failed");
+    // And nothing owed never turns a resolved PR or a present record into a
+    // failure.
+    expect(
+      prDetailsState({ ...known, info: PR_INFO, details }, null, false),
+    ).toBe("ready");
+    expect(
+      prDetailsState(
+        { ...known, info: { ...PR_INFO, state: "merged" } },
+        null,
+        false,
+      ),
+    ).toBe("none");
   });
 
   it("reads a failed status or a details-less answer as failed", () => {

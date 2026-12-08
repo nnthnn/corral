@@ -1,6 +1,7 @@
 import { FolderGit2, FolderPlus, Loader2, Plus } from "lucide-react";
 import buckBodyFront from "../assets/buck/buck-body-front.png";
 import { agentButtonLabel, startAgent } from "../lib/agent-actions";
+import { settledPrInfo } from "../lib/pr";
 import { addProject, openNewProjectDialog } from "../lib/projects";
 import { focusFirstProjectCreate, openDeleteDialog } from "../lib/worktrees";
 import { useStore } from "../store";
@@ -75,21 +76,19 @@ export function Detail({
     wt ? s.justMergedIds.has(wtId(wt)) : false,
   );
   const prByWtId = useStore((s) => s.prByWtId);
-  // Only a *live* answer decides that this worktree is finished — never the
-  // coarse poll's `pr_state`. `MergeButton` may honour a poll-reported merge
-  // because `git branch -d` refuses an unmerged branch, so being wrong there
-  // costs a refusal; this is a "done" caption with nothing behind it, and a
-  // poll that is minutes old (or reporting a merge of a *different* PR under a
-  // reused branch name) would strand the view on "Merged into main." with no
-  // affordance and no reason. The selected worktree's own `syncPr` is on its
-  // way; until it answers, this falls back to the local git rules in
-  // `isFullyMerged` (`merged_into_base`, `justMerged`), which is exactly what
-  // it did before `pr_state` existed.
+  // The one rule for "is this worktree done" — shared with `MergeButton`'s
+  // remove arm and `RebaseButton`, so the three can't disagree. It deliberately
+  // honours a poll-reported *merge* (see `settledPrInfo`) because that is
+  // often the only evidence there is: a squash merge creates a commit local
+  // ancestry never sees, and a `gh` that is unauthenticated or offline never
+  // writes a record at all. Dropping that arm left the view on "No agent in
+  // this pen." — inviting a new agent onto a branch that is already merged —
+  // while the sidebar row and the Changes pane both offered Remove.
   //
-  // Read the record directly rather than `resolvePr`, whose poll fallback is
-  // documented (and right) for the tab/badge surfaces but is exactly the
-  // evidence this one must not use.
-  const prInfo = wt ? (prByWtId.get(wtId(wt))?.read?.info ?? null) : null;
+  // The poll's merge only decides here when the live record doesn't answer:
+  // `pollSaysMerged` yields to any record that names a PR, so this can't
+  // resurrect a merge GitHub has since reopened.
+  const prInfo = wt ? settledPrInfo(wt, prByWtId) : null;
   const projects = useStore((s) => s.projects);
   const starting =
     useStore((s) => (wt ? s.startingIds.has(wtId(wt)) : false)) ||

@@ -176,12 +176,15 @@ describe("Detail", () => {
     expect(screen.getByText("Merged into main.")).toBeInTheDocument();
   });
 
-  it("does not claim a worktree is merged from the poll alone", () => {
-    // The poll can be minutes old, and a reused branch name can carry another
-    // PR's state. `MergeButton` may still offer Remove on that evidence
-    // (`git branch -d` refuses an unmerged branch), but this view is a "done"
-    // caption with nothing behind it: until a live record answers, the local
-    // git rules decide, exactly as they did before `pr_state` existed.
+  it("offers Remove for a poll-reported merge when no live record answers", () => {
+    // DEV-81: the poll's `pr_state` can be minutes stale, so it never decides
+    // whether *work* is left. Removal is the exception: `git branch -d`
+    // refuses an unmerged branch, so honouring a stale "merged" costs a
+    // refusal at worst. A squash merge lives here — local ancestry never
+    // catches up (`merged_into_base` false, commits still ahead) and a `gh`
+    // that keeps failing never writes a record — so without this the view
+    // says "No agent in this pen." while the sidebar and Changes pane offer
+    // Remove.
     const mergedPollOnly: Worktree = {
       ...wt,
       pr_state: {
@@ -201,6 +204,7 @@ describe("Detail", () => {
         added: 0,
         removed: 0,
         conflicts: 0,
+        // Squash merge: local ancestry never catches up.
         commits_ahead_of_base: 3,
         merged_into_base: false,
         conflicts_with_base: false,
@@ -212,7 +216,8 @@ describe("Detail", () => {
       },
     };
     render(<Detail wt={mergedPollOnly} />);
-    expect(screen.queryByText("Merged into main.")).not.toBeInTheDocument();
+    expect(screen.getByText("Merged into main.")).toBeInTheDocument();
+    expect(screen.getByText("Remove")).toBeInTheDocument();
   });
 
   it("shows the merged state from a live record before the poll catches up", () => {
