@@ -31,20 +31,10 @@
 //! Secrets are read and written with plain file I/O, so nothing here needs a
 //! dedicated thread or runtime — see `AGENTS.md` for why the old keyring
 //! backend did.
-//!
-//! [`SECRET_FILE_ONLY_ENV`] still forces the file backend explicitly. It is
-//! redundant now (the file is always the backend), and exists as a migration
-//! and debugging escape hatch: `CORRAL_SECRET_FILE_ONLY=1` is what the tests
-//! pin, and what a build that ever regains an OS store would obey.
 
 use std::path::Path;
 
 use crate::error::Result;
-
-/// Set this to `1` to skip any OS store and use only the config file. Always
-/// true of the current behavior; kept so scripts and tests that set it keep
-/// meaning the same thing.
-pub const SECRET_FILE_ONLY_ENV: &str = "CORRAL_SECRET_FILE_ONLY";
 
 /// Where a secret is actually stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

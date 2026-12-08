@@ -899,8 +899,6 @@ not in a repo file. As of the latest work, implemented:
   denominator: no keychain prompt, no Secret Service on Linux (where a
   headless/bare-WM session often has none), one threat model everywhere — the
   key stays out of `settings.json`/`.bak` and is unreadable by other users.
-  `CORRAL_SECRET_FILE_ONLY=1` is now a no-op escape hatch kept for scripts and
-  for tests that pin it.
 - **Per-project settings**, per-worktree free-text notes (sidebar subtitle,
   untracked), and desktop notifications (with cowboy flair 🤠). Provisioning
   files and the setup command are configured per project; the setup command
