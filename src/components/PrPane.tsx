@@ -556,12 +556,18 @@ export function PrPane({
         // one object covers "no PR", "no usable details" and "no answer yet"
         // without a second state to forget to clear.
         const statusFailed = pr.info === undefined;
+        // A status-only answer (`wantDetails: false`) means this call joined a
+        // `selectWorktree`/session-event read rather than doing its own. That
+        // is "the details are still on their way", not "the details failed":
+        // the polling hook starts one a tick later, so captioning it as a
+        // failure would put "Check your connection" over a healthy fetch.
+        const stillComing = !pr.wantDetails;
         const dropped = !pr.stored && !statusFailed;
         if (!dropped) {
           setLastSync({
             id,
             statusFailed,
-            noDetails: pr.info != null && !pr.details,
+            noDetails: pr.info != null && !pr.details && !stillComing,
             checksFailed: !checksOk,
           });
         }
@@ -877,6 +883,12 @@ export function PrPane({
   // is the one rule for "is a details fetch owed", and `details` on a live PR
   // is a real answer for this PR whose count is worth showing whether or not
   // it's current.
+  //
+  // "Loading…" therefore means exactly "a fetch is still owed", i.e. the same
+  // predicate the polling hook retries on: once `pendingFor` parks it, this
+  // column stops promising a load that will never happen and drops to `null`.
+  // Letting `missing` win over a parked fetch here was the way to leave an
+  // infinite spinner on a PR the poll had given up on.
   const commentsCount = details
     ? `${comments.length} comment${comments.length === 1 ? "" : "s"}`
     : !isLivePr(prInfo)

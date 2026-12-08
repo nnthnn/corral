@@ -37,7 +37,14 @@ pub struct PrInfo {
     /// review a details answer carries — applies to *this* commit: a push
     /// moves it while the number stays put, so this is the other half of
     /// "is the cached details answer still about this PR?" (DEV-84).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ///
+    /// Serialised even when absent (`null`, not omitted): the frontend's
+    /// `PrInfo.version` is `string | null`, and `detailsAreCurrent` compares
+    /// it against `PrDetails.head_sha`, so a missing field arriving as
+    /// `undefined` would make the two halves different shapes. A `gh` that
+    /// doesn't report one leaves "no evidence" either way — falsy on both
+    /// sides, which that comparison already treats as no match.
+    #[serde(default)]
     pub version: Option<String>,
 }
 
@@ -165,13 +172,15 @@ pub fn read_pr(dir: &Path) -> Result<Option<PrRead>> {
     read_pr_impl(dir, true)
 }
 
-/// `read_pr`, but for callers that only need the status (`pr_poll`'s sidebar
-/// badge): skips the details fields in the `--json` field list, so `gh` doesn't
-/// serialise a PR's title/body/comments/reviews over the pipe for an answer
-/// that gets discarded. Same parsing, same lineage check, same `Ok(None)`
-/// convention — the `details` in the result are blank (empty title/body, no
-/// comments), the same placeholder the frontend's `statusOnlyRead` builds,
-/// because nothing asked for them. Callers must not render them.
+/// `read_pr`, but for callers that only need the status — `pr_poll`'s sidebar
+/// badge, and the frontend's `syncPr(wt, { details: false })` by way of the
+/// `pr_read` command's `details: false`: skips the details fields in the
+/// `--json` field list, so `gh` doesn't serialise a PR's title/body/comments/
+/// reviews over the pipe for an answer that gets discarded. Same parsing, same
+/// lineage check, same `Ok(None)` convention — the `details` in the result are
+/// blank (empty title/body, no comments), the same placeholder the frontend's
+/// `statusOnlyRead` builds, because nothing asked for them. Callers must not
+/// render them.
 pub fn read_pr_status(dir: &Path) -> Result<Option<PrRead>> {
     read_pr_impl(dir, false)
 }
@@ -230,6 +239,20 @@ mod tests {
         format!(
             r###"{{"number":42,"url":"https://github.com/x/y/pull/42","state":"{state}","isDraft":{is_draft}{head},"title":"Add feature","body":"## Summary","author":{{"login":"octocat"}},"reviewDecision":"APPROVED","comments":[],"reviews":[]}}"###
         )
+    }
+
+    #[test]
+    fn an_absent_head_oid_serialises_as_null_not_omitted() {
+        // The frontend declares `version`/`head_sha` as `string | null`, and
+        // `detailsAreCurrent` compares the two halves. Omitting the field
+        // would hand the frontend `undefined` instead — a different shape for
+        // the same "no evidence" answer, which is exactly the kind of drift
+        // that makes a comparison quietly read `false`.
+        let (info, _, details) = pr_view_from_json(&full_json("OPEN", false, None)).unwrap();
+        let read = PrRead { info, details };
+        let wire = serde_json::to_string(&read).unwrap();
+        assert!(wire.contains(r#""version":null"#), "{wire}");
+        assert!(wire.contains(r#""head_sha":null"#), "{wire}");
     }
 
     #[test]

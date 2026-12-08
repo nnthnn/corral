@@ -118,19 +118,22 @@ function detailsKey(info: PrInfo): string | undefined {
  * disagree about whether the details (and the review decision in them)
  * describe the PR as it is now.
  *
- * True only when the number matches *and* both halves name the same head
- * commit. A `null` `head_sha`/`version` on either side is "no evidence", not
- * a match: two absent values prove nothing about the PR, so this is false.
- * The one exception is a resolved (merged/closed) `info`: it has no head
- * commit left worth matching — nothing is owed for it, `resolvePr` withholds
- * whatever was read — so a record naming the same PR is current.
+ * "Version" is every `PrInfo` field the details answer depends on, matching
+ * `detailsKey`: the number, the state, `is_draft`, and the head commit. A
+ * draft → ready toggle (`gh pr ready`) keeps number, state and commit but
+ * resets nothing about the *title* — yet `detailsKey` treats it as a new
+ * version, so this must too, or `syncPr` keeps a draft's details for the
+ * ready PR and the two rules disagree.
  *
  * The head commit is what makes this more than the old number check: a push
  * keeps number, state and draft flag, and moves only the commit, while
  * GitHub's review decision (which gates `MergeButton`) resets with it
- * (DEV-84). That is also why the pending mark built from a record's own
- * `read` (`detailsKey(entry.read.info)`) agrees with this for every record
- * `syncPr` writes. */
+ * (DEV-84). A `null` `head_sha`/`version` on either side is "no evidence", not
+ * a match: two absent values prove nothing about the PR, so this is false.
+ *
+ * A resolved (merged/closed) `info` has no details worth matching — nothing is
+ * owed for it, `resolvePr` withholds whatever was read — so it is never
+ * current. */
 export function detailsAreCurrent(
   entry: PrEntry | undefined,
   info: PrInfo,
@@ -140,6 +143,8 @@ export function detailsAreCurrent(
   if (read.info.number !== info.number || !isLivePr(info)) return false;
   return (
     read.details.number === info.number &&
+    read.info.state === info.state &&
+    read.info.is_draft === info.is_draft &&
     !!read.details.head_sha &&
     !!info.version &&
     read.details.head_sha === info.version
@@ -376,6 +381,16 @@ export interface PrSyncResult {
    * deliberately not "answered": it must stay retriable, or a `gh` hiccup
    * would leave the pane on a title that never arrives. */
   details: boolean;
+  /** Whether this sync *asked* for the details at all — `syncPr`'s
+   * `details: false`. A status-only sync can end `details: false` without
+   * anything having failed, which is the difference the PR pane needs: a
+   * joined status-only result is "still coming", not "couldn't load".
+   *
+   * This matters because a non-forced `syncPr` *joins* an identical one
+   * already in flight (see `inFlight`), so a pane opening its tab can receive
+   * a status-only caller's answer. Reporting that as a failure would put
+   * "Check your connection" over a fetch that is running normally. */
+  wantDetails: boolean;
   /** Whether this sync's answer reached the store. `false` when the worktree
    * is gone or a newer sync (or a forced refresh) started first — see the
    * generation guard on `syncPr`. */
@@ -498,6 +513,14 @@ export function syncPr(
   // A forced read is never shared: it exists to replace what is cached at the
   // moment it's issued, and joining an earlier non-forced sync would hand it
   // back that stale answer.
+  //
+  // `details` doesn't split the in-flight key either. A details-capable caller
+  // that joins a status-only read gets `wantDetails: false` back and does not
+  // store its answer as a details one — see `PrPane`'s `stillComing` — so the
+  // only cost is that the pane captions it as "still loading" and the polling
+  // hook fetches the details a tick later. Splitting the key would instead
+  // fire two `gh` fetches at the same moment for the same PR, which is the
+  // thing `inFlight` is here to prevent.
   const shared = !force && inFlight.get(id);
   if (shared) return shared;
 
@@ -547,7 +570,7 @@ export function syncPr(
         // No PR: nothing to reconcile, and no details or version to keep.
         if (!fresh) {
           const stored = store({ read: null });
-          return { info: null, details: false, stored };
+          return { info: null, details: false, wantDetails, stored };
         }
         const key = detailsKey(fresh.info);
         const cached = cachedEntry();
@@ -565,9 +588,11 @@ export function syncPr(
           detailsAreCurrent(cached, fresh.info)
             ? (cached?.read ?? undefined)
             : undefined;
-        // `key` is `undefined` for a resolved PR: it has no version to match.
-        const sameVersion = !!kept && !!key && detailsKey(kept.info) === key;
-        const read: PrRead = sameVersion
+        // `kept` is only ever set once `detailsAreCurrent` has established
+        // that the cached halves name this same number, state, draft flag and
+        // head commit — exactly the fields `detailsKey` is built from — so
+        // there is no second "same version?" check to make here.
+        const read: PrRead = kept
           ? { info: fresh.info, details: kept.details }
           : fresh;
         // Which version this record's details describe.
@@ -585,7 +610,7 @@ export function syncPr(
         // it is owed no details either way (`prDetailsMissing` short-circuits).
         const pendingFor = wantDetails
           ? key
-          : sameVersion
+          : kept
             ? cached?.pendingFor
             : undefined;
         // A record that only answered the status has nothing to *show*, so
@@ -597,20 +622,20 @@ export function syncPr(
         // which `detailsAreCurrent` already established.
         const settled = detailsMatch(read) || !isLivePr(fresh.info);
         const stored = store({ read, pendingFor });
-        return { info: read.info, details: settled, stored };
+        return { info: read.info, details: settled, wantDetails, stored };
       },
       (err) => {
         // A failed read says nothing about the PR, so the record is left
         // exactly as it was — not overwritten, not cleared.
         console.error("syncPr failed:", err);
-        return { info: undefined, details: false, stored: false };
+        return { info: undefined, details: false, wantDetails, stored: false };
       },
     )
     .catch((err) => {
       // Defensive: nothing in the chain above is expected to reject, but a
       // fire-and-forget caller must never get one.
       console.error("syncPr failed:", err);
-      return { info: undefined, details: false, stored: false };
+      return { info: undefined, details: false, wantDetails, stored: false };
     })
     // Only the sync that currently owns `inFlight` may clear it: an older
     // one settling late would otherwise drop the entry a newer caller shares.

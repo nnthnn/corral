@@ -136,7 +136,10 @@ pub struct PrDetails {
     /// whether a review decision still applies (DEV-84). Allowed to be absent:
     /// a `gh` that doesn't report one must leave "no evidence" rather than a
     /// value that changes on every read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ///
+    /// Serialised even when absent, so it matches `PrInfo.version`'s shape on
+    /// the wire (`string | null` on the frontend, never `undefined`).
+    #[serde(default)]
     pub head_sha: Option<String>,
     pub title: String,
     pub body: String,

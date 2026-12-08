@@ -330,6 +330,20 @@ describe("prDetailsMissing", () => {
     ).toBe(false);
   });
 
+  it("treats a draft → ready toggle as a different version", () => {
+    // `gh pr ready` keeps the number, the state and the head commit, and flips
+    // only `is_draft`. `detailsKey` counts that as a new version, so this has
+    // to as well — otherwise `syncPr` keeps a draft's details for the ready PR
+    // and the two rules disagree. The old code relied on `syncPr` double-checking
+    // this separately; nothing does now.
+    const draft = {
+      read: read({ is_draft: true }),
+      pendingFor: "7:sha-1:open:draft",
+    };
+    expect(detailsAreCurrent(draft, pr({ is_draft: false }))).toBe(false);
+    expect(detailsAreCurrent(draft, pr({ is_draft: true }))).toBe(true);
+  });
+
   it("treats a missing head commit as no evidence, not as a match", () => {
     // Two absent values say nothing about which commit the details describe,
     // so the poll keeps asking rather than the record passing for current.
@@ -386,7 +400,12 @@ describe("syncPr", () => {
     mockInvoke(() => Promise.resolve(answer));
     const result = await syncPr(wt);
     expect(calls("pr_read")).toBe(1);
-    expect(result).toEqual({ info: pr(), details: true, stored: true });
+    expect(result).toEqual({
+      info: pr(),
+      details: true,
+      stored: true,
+      wantDetails: true,
+    });
     expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
       read: answer,
       // The version these details answered for, so a later sync knows not to
@@ -398,7 +417,12 @@ describe("syncPr", () => {
   it("stores a confirmed 'no PR' as an answer with no details", async () => {
     mockInvoke(() => Promise.resolve(null));
     const result = await syncPr(wt);
-    expect(result).toEqual({ info: null, details: false, stored: true });
+    expect(result).toEqual({
+      info: null,
+      details: false,
+      stored: true,
+      wantDetails: true,
+    });
     expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
       read: null,
     });
@@ -460,6 +484,7 @@ describe("syncPr", () => {
       info: undefined,
       details: false,
       stored: false,
+      wantDetails: true,
     });
     // Still the good record — not cleared, not overwritten.
     expect(useStore.getState().prByWtId.get("corral/churning")).toEqual(record);
@@ -645,6 +670,7 @@ describe("syncPr", () => {
       info: pr({ version: "sha-2" }),
       details: true,
       stored: true,
+      wantDetails: false,
     });
     // The pre-push details — and the approval in them — are gone: the push's
     // own answer stands, so a MergeButton can't keep gating on it.
@@ -672,7 +698,12 @@ describe("syncPr", () => {
     });
     mockInvoke(() => Promise.resolve(read({}, "Fresh title")));
     const result = await syncPr(wt, { details: false });
-    expect(result).toEqual({ info: pr(), details: true, stored: true });
+    expect(result).toEqual({
+      info: pr(),
+      details: true,
+      stored: true,
+      wantDetails: false,
+    });
     expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
       read: { info: pr(), details: previous.details },
       pendingFor: "7:sha-1:open:ready",
@@ -742,6 +773,7 @@ describe("syncPr", () => {
       info: pr({ state: "merged" }),
       details: true,
       stored: true,
+      wantDetails: false,
     });
     expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
       read: merged,
@@ -756,7 +788,12 @@ describe("syncPr", () => {
     const answer = read();
     mockInvoke(() => Promise.resolve(answer));
     const result = await syncPr(wt, { details: false });
-    expect(result).toEqual({ info: pr(), details: true, stored: true });
+    expect(result).toEqual({
+      info: pr(),
+      details: true,
+      stored: true,
+      wantDetails: false,
+    });
     expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
       read: answer,
       pendingFor: undefined,
@@ -780,6 +817,7 @@ describe("syncPr", () => {
       info: pr(),
       details: false,
       stored: true,
+      wantDetails: false,
     });
     expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
       read: statusOnly,
