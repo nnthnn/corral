@@ -271,6 +271,42 @@ describe("PrPane", () => {
     expect(screen.getByText("Checks running")).toBeInTheDocument();
   });
 
+  it("does not say 'Checks running' in the header once a check has failed (DEV-88)", () => {
+    // A push re-runs CI: after a failure, some checks pending alongside one
+    // failed is normal. The summary card calls that "Checks failed"; the header
+    // chip used to claim "Checks running" beside it, which read as a
+    // contradiction. The failure settles the verdict, so the chip stays hidden.
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            read: {
+              info: {
+                number: 7,
+                url: "https://x/pr/7",
+                state: "open",
+                is_draft: false,
+                version: null,
+                review_decision: "",
+              },
+              details: details,
+            },
+          },
+        ],
+      ]),
+      checksByWtId: new Map([
+        [
+          "corral/hulling",
+          [failCheck, pendingCheck, { ...pendingCheck, name: "build" }],
+        ],
+      ]),
+    });
+    render(<PrPane wt={wt} />);
+    expect(screen.getByText("Checks failed")).toBeInTheDocument();
+    expect(screen.queryByText("Checks running")).not.toBeInTheDocument();
+  });
+
   it("hides the 'Checks running' indicator once every check resolves", () => {
     useStore.setState({
       prByWtId: new Map([
