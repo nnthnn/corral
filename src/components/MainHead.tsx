@@ -14,6 +14,7 @@ import {
   Terminal,
   Ticket,
   Trash2,
+  TriangleAlert,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { usePrChecksPolling } from "../hooks/usePrChecksPolling";
@@ -24,10 +25,16 @@ import {
   startAgent,
   stopAgent,
 } from "../lib/agent-actions";
-import { resolvePr } from "../lib/pr";
+import {
+  githubHeadline,
+  githubPrHint,
+  openGithubSettings,
+} from "../lib/github";
+import { prRecordKnown, resolvePr } from "../lib/pr";
 import { toggleSetting } from "../lib/settings";
 import { openDeleteDialog, openRenameDialog } from "../lib/worktrees";
 import { currentWt, useStore } from "../store";
+import type { Worktree } from "../types";
 import { worktreeTitle, wtId } from "../utils";
 import { Button } from "./Button";
 import { toggleSidebar } from "./Sidebar";
@@ -101,6 +108,45 @@ export function MainHead() {
   const running = sessions.get(id)?.running ?? false;
 
   return <MainHeadActions wt={wt} id={id} running={running} />;
+}
+
+/** A small warning icon in the header when GitHub's PR features can't work
+ * for this worktree and `gh` is the reason — missing, signed out, or broken.
+ *
+ * There's no PR button here to disable (the PR tab simply never appears), so
+ * without this the failure has no home in the worktree's own chrome: the user
+ * sees a branch with a remote and no PR tab, and nothing says why (DEV-69).
+ * The sidebar's PR state can't carry it either — that's the background poll's
+ * cache, which is empty precisely when the read fails.
+ *
+ * Absent by design for everything else: no remote, no PR yet with a working
+ * `gh`, or a `no_remote` repo. The notice only speaks once the probe has
+ * answered, so it can't flash on every worktree switch. */
+function GithubWarning({ wt }: { wt: Worktree }) {
+  const cap = useStore((s) => s.github);
+  const prKnown = useStore((s) => prRecordKnown(wt, s.prByWtId));
+  const why = githubPrHint(cap, wt, prKnown);
+  if (!why) return null;
+  return (
+    <div className="flex items-center gap-1">
+      <Button
+        variant="ghost"
+        icon
+        title={`${githubHeadline(why)} — open the explanation`}
+        onClick={() => useStore.setState({ activeTab: "pr" })}
+      >
+        <TriangleAlert size={16} className="text-warning" />
+      </Button>
+      <Button
+        variant="ghost"
+        className="px-2 py-1 text-sub text-warning"
+        title="Install or sign in to the GitHub CLI"
+        onClick={openGithubSettings}
+      >
+        Configure
+      </Button>
+    </div>
+  );
 }
 
 function MainHeadActions({
@@ -200,6 +246,7 @@ function MainHeadActions({
             </Button>
           </>
         )}
+        <GithubWarning wt={wt} />
         <Button
           variant="ghost"
           icon

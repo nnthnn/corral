@@ -118,6 +118,31 @@ export type RebaseResult =
 
 export type PrState = "open" | "merged" | "closed";
 
+/** `gh`'s usability — `corral_core::github::GhState`, serialised as
+ * `snake_case`. */
+export type GhState =
+  | "ready"
+  | "missing"
+  | "unauthenticated"
+  | "no_remote"
+  | "broken";
+
+/** `corral_core::github::GithubCapability` — what one probe of `gh` (and,
+ * when a project was named, that repo's remotes) found. Every GitHub surface
+ * derives its explanation from this, so Settings, the PR pane and "Prepare a
+ * PR" can't disagree about whether GitHub is available (DEV-69). */
+export interface GithubCapability {
+  state: GhState;
+  /** Where `gh` resolved to, when it did. */
+  path: string | null;
+  /** `gh --version`'s number, when it answered. */
+  version: string | null;
+  /** The fix — or, for `no_remote`, why there's nothing to fix. */
+  detail: string;
+  /** The signed-in account, when exactly one is logged in. */
+  account: string | null;
+}
+
 export interface PrInfo {
   number: number;
   url: string;

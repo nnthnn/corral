@@ -3,6 +3,7 @@ import type { Worktree } from "../types";
 import { adjacentWorktreeId, wtId } from "../utils";
 import { loadChanges } from "./changes";
 import { loadAll } from "./data";
+import { refreshGithubCapability } from "./github";
 import { forgetPrState, movePrState } from "./pr";
 import { invoke } from "./tauri";
 import { showError, showSuccess } from "./toasts";
@@ -24,6 +25,11 @@ export function syncSelectedWorktree(id: string): void {
       feature: target.feature,
     }).catch((err) => showError(`Lost track of that worktree: ${err}`));
     if (target.status?.has_remote) fetchPrStatus(target);
+    // Whether GitHub can work here at all — the PR tab's absence is otherwise
+    // indistinguishable from "no PR yet" (DEV-69). Cheap enough to ask on every
+    // selection: the backend caches the `gh` probe for a minute, and a silent
+    // failure just leaves the neutral state.
+    refreshGithubCapability(target.project);
   }
 }
 

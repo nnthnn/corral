@@ -203,6 +203,7 @@ pub fn run() {
             commands::worktrees::merge_worktree,
             commands::worktrees::rebase_worktree,
             commands::worktrees::pr_read,
+            commands::worktrees::github_capability,
             commands::worktrees::pr_checks,
             commands::worktrees::check_log,
             commands::worktrees::merge_pr,

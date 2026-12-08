@@ -277,8 +277,42 @@ pub async fn pr_read(
     joined.str_err()
 }
 
-/// See `merge_worktree`'s doc comment — same reasoning: `gh pr checks` is a
-/// real network call and must not block the main thread.
+/// Can GitHub features work for `project` right now, and if not, why? Backs
+/// Settings' GitHub section, the PR pane's explanation when the PR tab never
+/// appears, and the "Prepare a PR" pre-flight — all the places that would
+/// otherwise show nothing, or an agent's terminal failure, for a `gh` that is
+/// missing or signed out (DEV-69).
+///
+/// `project` is optional so Settings (which describes the *machine*) can ask
+/// without naming a repo; with none, the answer is `gh`'s state alone. With
+/// one, a repo that has no GitHub remote comes back as `no_remote` — a benign
+/// "there are no PRs to show", which callers use to stay quiet instead of
+/// blaming the user's `gh`.
+///
+/// One `gh --version` + `gh auth status` (both cached for a minute in
+/// `corral_core::github`) plus a couple of local `git remote` calls, so it is
+/// `async` + `spawn_blocking` like every other command that shells out — see
+/// `merge_worktree`.
+#[tauri::command]
+pub async fn github_capability(
+    project: Option<String>,
+) -> Result<corral_core::github::GithubCapability, String> {
+    tauri::async_runtime::spawn_blocking(move || match project {
+        Some(project) => {
+            let repo = corral_core::config::repo_path(&project)?;
+            Ok::<_, corral_core::Error>(corral_core::github::capability(&repo))
+        }
+        // No repo named: `gh`'s machine-wide state. `capability` on an empty
+        // path is exactly that (`probe`, plus no remote half).
+        None => Ok(corral_core::github::capability("")),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .str_err()
+}
+
+/// See `merge_worktree`'s doc comment — `gh pr checks` is a real network call
+/// and must not block the main thread.
 #[tauri::command]
 pub async fn pr_checks(
     project: String,

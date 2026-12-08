@@ -6,6 +6,7 @@ import type {
   CheckRun,
   FileContent,
   FileEntry,
+  GithubCapability,
   ProvisionState,
   RunState,
   Settings,
@@ -117,6 +118,18 @@ export interface AppState {
   paletteOpen: boolean;
   /** Whether the Linear ticket picker is open. See `LinearIssueDialog`. */
   linearDialogOpen: boolean;
+  /** Which section Settings opens scrolled to, or `null` for the top. Set by
+   * `openGithubSettings` so the GitHub warning and the PR pane's empty state
+   * land the user on the row that explains the problem; `SettingsForm` clears
+   * it once it has scrolled. */
+  settingsSection: "github" | null;
+  /** This app-run's answer to "can GitHub work here?" for the *selected*
+   * worktree's project, or `null` until the probe answers. Filled by
+   * `refreshGithubCapability` (lib/github.ts) on selection and when Settings
+   * opens; read by the header warning, the PR pane's empty state and the
+   * "Prepare a PR" pre-flight. Machine-wide and repo-independent when Settings
+   * asks, so a `no_remote` here is only ever about a real repo (DEV-69). */
+  github: GithubCapability | null;
   /** `true` when the compositor/WM did not grant real window decorations
    * (e.g. Hyprland) — set once at startup by `bootstrap()`. Drives whether
    * `WindowControls` renders its own minimize/maximize/close buttons. */
@@ -268,6 +281,8 @@ export const useStore = create<AppState>(() => ({
   settingsOpen: false,
   paletteOpen: false,
   linearDialogOpen: false,
+  settingsSection: null,
+  github: null,
   needsCustomChrome: false,
   filterText: "",
   attentionOnly: false,

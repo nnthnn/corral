@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { initBrowserPreview } from "./lib/browser-events";
 import { loadAll } from "./lib/data";
+import { refreshGithubCapability } from "./lib/github";
 import { initNotifications } from "./lib/notifications";
 import { initProvisioning } from "./lib/provisioning-events";
 import { initRun } from "./lib/run-events";
@@ -35,4 +36,9 @@ export async function bootstrap(): Promise<void> {
   await initProvisioning();
   await initRun();
   await loadAll();
+  // One machine-wide `gh` verdict at startup, so the PR tab's notice is ready
+  // the first time a worktree is looked at. Worktree selection asks again with
+  // that worktree's project (lib/github.ts); this just avoids a beat of
+  // "unknown" on launch. Fire-and-forget: nothing blocks on it.
+  refreshGithubCapability();
 }

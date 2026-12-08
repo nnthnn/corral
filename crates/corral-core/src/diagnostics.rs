@@ -549,20 +549,47 @@ pub fn collect(version: &str, binary: &str) -> Report {
             .push("git was not found on PATH — every worktree operation will fail".into());
     }
 
-    let gh = probe_executable("gh", "gh", &["--version"]);
-    report.gh = Some(match (&gh.ok, gh.path.as_deref()) {
-        (true, Some(path)) => {
-            let authenticated =
-                output_with_timeout(Path::new(path), &["auth", "status"], Duration::from_secs(8))
-                    .is_some();
-            if authenticated {
-                gh
-            } else {
-                Probe::unusable("gh", PathBuf::from(path), "not authenticated".into())
-            }
-        }
-        _ => gh,
+    // One source of truth for gh: the same [`crate::github::probe`] the app's
+    // Settings section and the PR pane's empty state read, so the report and
+    // the in-app answer can't describe the same machine differently. The path
+    // it reports is redacted here — this whole report is a public issue paste —
+    // and `gh`'s notes ("not authenticated", "won't run") land in the same
+    // `[note]` slot they always have. `NoRemote` can't appear: a bare probe
+    // doesn't look at a repo.
+    report.gh = Some(match crate::github::probe() {
+        found if found.state == crate::github::GhState::Ready => Probe {
+            name: "gh".into(),
+            path: found
+                .path
+                .as_deref()
+                .map(|p| redact_path(Path::new(p), home.as_deref())),
+            version: found.version,
+            ok: true,
+        },
+        found => match found.path.as_deref() {
+            Some(path) => Probe::unusable("gh", PathBuf::from(path), gh_note(&found)),
+            None => Probe::missing("gh"),
+        },
     });
+
+    // A repo with a GitHub remote makes `gh` load-bearing for that project's
+    // PR tab, so a broken `gh` there is worth a warning line — but only there.
+    // A user with no GitHub remotes gets no noise, which is the whole reason
+    // this isn't unconditional (DEV-69).
+    if let Some(gh) = &report.gh
+        && !gh.ok
+        && crate::project::list()
+            .unwrap_or_default()
+            .iter()
+            .any(|project| project_has_github_remote(project))
+    {
+        report.warnings.push(format!(
+            "gh is unusable ({}), so the PR tab, checks, and merge-to-GitHub are \
+             unavailable for projects with GitHub remotes; run `gh auth login` \
+             or install it from https://cli.github.com",
+            gh.version.as_deref().unwrap_or("not found")
+        ));
+    }
 
     let just = probe_executable("just", "just", &["--version"]);
     report.just = Some(just);
@@ -570,6 +597,33 @@ pub fn collect(version: &str, binary: &str) -> Report {
     report.env = environment();
     report.state = state(&settings, home.as_deref(), &mut report.warnings);
     report
+}
+
+/// The `[note]` `doctor` shows beside an unusable `gh` — the short cause, with
+/// the same wording the field always used ("not authenticated") first.
+fn gh_note(found: &crate::github::GithubCapability) -> String {
+    match found.state {
+        crate::github::GhState::Unauthenticated => "not authenticated".to_string(),
+        crate::github::GhState::Missing => "not found".to_string(),
+        crate::github::GhState::NoRemote => "no GitHub remote".to_string(),
+        crate::github::GhState::Ready | crate::github::GhState::Broken => found.detail.clone(),
+    }
+}
+
+/// Whether a registered project's checkout has a GitHub remote — the condition
+/// that makes an unusable `gh` worth warning about. A project whose directory
+/// has gone away reads as "no", and a repo whose remotes can't be inspected
+/// stays unknown (`capability` never downgrades it to `NoRemote`), so only an
+/// answer of "has a GitHub remote" counts and the warning follows repos that
+/// still exist.
+fn project_has_github_remote(project: &str) -> bool {
+    // `gh` itself is already known to be unusable here, so `capability` can't
+    // report `NoRemote` (it only downgrades a *ready* probe). Inspecting the
+    // remotes directly is the one thing left to ask.
+    let Ok(repo) = crate::config::repo_path(project) else {
+        return false;
+    };
+    crate::github::has_github_remote(&repo) == Some(true)
 }
 
 fn environment() -> Environment {
@@ -1001,6 +1055,30 @@ mod tests {
             format_probe(&probe),
             "gh: <outside home>/gh [not authenticated]\n"
         );
+    }
+
+    /// The note `doctor` puts beside an unusable `gh` comes from the shared
+    /// `github::probe`, not a second ad-hoc check — this pins the wording the
+    /// report has always used, so the in-app answer and the pasteable report
+    /// can't drift apart (DEV-69).
+    #[test]
+    fn gh_notes_summarize_the_capability_state() {
+        use crate::github::{GhState, GithubCapability};
+        let found = |state| GithubCapability {
+            state,
+            path: None,
+            version: None,
+            detail: "full sentence".into(),
+            account: None,
+        };
+        assert_eq!(
+            gh_note(&found(GhState::Unauthenticated)),
+            "not authenticated"
+        );
+        assert_eq!(gh_note(&found(GhState::Missing)), "not found");
+        assert_eq!(gh_note(&found(GhState::NoRemote)), "no GitHub remote");
+        // A failure with no shorter name keeps its explanation.
+        assert_eq!(gh_note(&found(GhState::Broken)), "full sentence");
     }
 
     #[test]

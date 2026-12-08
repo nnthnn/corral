@@ -16,6 +16,7 @@ import { showError, showSuccess } from "../lib/toasts";
 import { useStore } from "../store";
 import type { PlatformDefaults, Settings, SoundChoice } from "../types";
 import { Button } from "./Button";
+import { GithubSection } from "./GithubSection";
 import styles from "./SettingsForm.module.css";
 
 type SaveState = "idle" | "saving" | "saved" | "error";
@@ -811,6 +812,10 @@ export function SettingsForm() {
             contents, or prompts. Paste it into a bug report.
           </p>
         </div>
+        {/* Full-width, below the three columns: the state of `gh` is a
+            precondition for the PR tab rather than a preference, and it was
+            the one requirement with no home in the UI (DEV-69). */}
+        <GithubSection />
         {error && <p className="error">{error}</p>}
       </div>
     </form>

@@ -1,0 +1,178 @@
+import { Check, ExternalLink, TriangleAlert } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  fetchGithubCapability,
+  githubHeadline,
+  githubIsProblem,
+  githubStatusLine,
+} from "../lib/github";
+import { invoke } from "../lib/tauri";
+import { currentWt, useStore } from "../store";
+import type { GithubCapability } from "../types";
+import { Button } from "./Button";
+import styles from "./SettingsForm.module.css";
+
+/** Settings' GitHub section: what corral found, and what to do about it.
+ *
+ * `gh` used to be discoverable only by running `corral doctor`; the PR tab
+ * simply never appeared when it was missing or signed out, which is
+ * indistinguishable from "this branch has no PR" (DEV-69). This is the one
+ * place that says the state out loud, names the fix, and reports which GitHub
+ * repository the app is pointed at — so a user can tell "my repo isn't on
+ * GitHub" apart from "my `gh` is broken".
+ *
+ * Machine-wide and read-only: it asks the backend (`github_capability`, whose
+ * answer `corral doctor` reports and the PR tab's notice reads) and offers a
+ * re-check, because signing in happens in a terminal. It never stores a token
+ * and never requires `gh`. */
+export function GithubSection() {
+  const headingId = useId();
+  const sectionRef = useRef<HTMLElement>(null);
+  // The repo the *selected* worktree belongs to. A worktree's remotes are the
+  // project's, so this answers "is this project on GitHub?" without flipping
+  // as the user switches pens — and with nothing selected, the row is omitted
+  // rather than guessing about some other project.
+  const project = useStore((s) => currentWt(s)?.project ?? null);
+  const [cap, setCap] = useState<GithubCapability | null>(null);
+  const [repoOnGithub, setRepoOnGithub] = useState<boolean | null>(null);
+  const [checking, setChecking] = useState(true);
+
+  const recheck = useCallback(async () => {
+    setChecking(true);
+    // Deliberately not `fetchGithubCapability`: the point of the button is "I
+    // just ran `gh auth login`, look again". The backend's own probe cache is
+    // 60s, so a re-check inside that window reports the same (still-correct)
+    // verdict; a sign-in made after it shows up. A failed probe leaves the
+    // last answer on screen rather than blanking the row.
+    try {
+      const fresh = await invoke("github_capability", { project: null });
+      setCap(fresh);
+      // Keep the store's answer in step, so the PR tab's notice and the
+      // header warning don't keep arguing with this row.
+      useStore.setState({ github: fresh });
+    } catch (err) {
+      console.error("github_capability failed:", err);
+    } finally {
+      setChecking(false);
+    }
+  }, []);
+
+  // `openGithubSettings` (the header warning, the PR tab's notice) sets
+  // `settingsSection`, which `SettingsForm` consumes at mount. Scrolling from
+  // here, once, rather than in the form, keeps that knowledge next to the
+  // section it is about.
+  useEffect(() => {
+    if (useStore.getState().settingsSection !== "github") return;
+    useStore.setState({ settingsSection: null });
+    sectionRef.current?.scrollIntoView({ block: "start" });
+    void recheck();
+  }, [recheck]);
+
+  // Ask once per project, and every time Settings opens: the `gh` verdict can
+  // go stale while the dialog is closed (a user signing in in a terminal, an
+  // install, or a repo gaining a remote), and this is the surface that should
+  // be right when it appears. The machine-wide half doesn't change with the
+  // project; only the remote line does.
+  useEffect(() => {
+    void recheck();
+    if (!project) {
+      setRepoOnGithub(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchGithubCapability(project).then((found) => {
+      if (!cancelled) setRepoOnGithub(found.state !== "no_remote");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [project, recheck]);
+
+  const headline = githubHeadline(cap);
+  const problem = !!cap && githubIsProblem(cap.state);
+
+  return (
+    <section
+      ref={sectionRef}
+      aria-labelledby={headingId}
+      className={styles.githubSection}
+    >
+      <h3 id={headingId} className={styles.columnHeading}>
+        GitHub
+      </h3>
+      <p className={styles.statusRow}>
+        {!cap ? (
+          <span className="text-muted">{checking ? "Checking…" : "—"}</span>
+        ) : (
+          <>
+            {problem ? (
+              <TriangleAlert size={14} className="text-warning" />
+            ) : (
+              <Check size={14} className="text-success" />
+            )}
+            <span className="min-w-0">
+              <span className="font-medium">{headline}</span>
+              {" — "}
+              {githubStatusLine(cap)}
+              {cap.version && (
+                <>
+                  {" · "}
+                  <code>gh {cap.version}</code>
+                </>
+              )}
+            </span>
+          </>
+        )}
+      </p>
+      <div className={styles.statusActions}>
+        <Button
+          type="button"
+          variant="ghost"
+          className="px-2 py-1 text-sub"
+          onClick={() => void recheck()}
+          disabled={checking}
+        >
+          {checking ? "Checking…" : "Re-check"}
+        </Button>
+        <a
+          href="https://cli.github.com"
+          target="_blank"
+          rel="noreferrer"
+          className={styles.sectionLink}
+        >
+          Install gh <ExternalLink size={12} />
+        </a>
+      </div>
+      <p className="hint">
+        {problem ? (
+          <>
+            {cap?.detail} The PR tab, CI checks, merge, and the GitHub issue
+            picker need an authenticated <code>gh</code>; worktrees, agents,
+            Run, and diffs don't. corral never stores a GitHub token.
+          </>
+        ) : (
+          <>
+            The PR tab, CI checks, and merge run on the <code>gh</code> CLI and
+            need a GitHub remote. corral never stores a GitHub token, and
+            everything else in corral works without <code>gh</code>.
+          </>
+        )}
+      </p>
+      {project && repoOnGithub !== null && (
+        <p className="hint">
+          {repoOnGithub ? (
+            <>
+              <code>{project}</code> is on GitHub — its worktrees can open and
+              track pull requests.
+            </>
+          ) : (
+            <>
+              <code>{project}</code> has no GitHub remote, so its worktrees have
+              no PR tab; everything else works normally.
+            </>
+          )}
+        </p>
+      )}
+    </section>
+  );
+}

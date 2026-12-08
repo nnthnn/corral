@@ -43,6 +43,14 @@ const session = (overrides: Partial<SessionInfo> = {}): SessionInfo => ({
   ...overrides,
 });
 
+const unauthenticatedGh = {
+  state: "unauthenticated" as const,
+  path: "/usr/bin/gh",
+  version: "2.105.0",
+  detail: "Not signed in.",
+  account: null,
+};
+
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
   vi.mocked(invoke).mockReset();
@@ -58,6 +66,53 @@ describe("askAgentToPreparePullRequest", () => {
     });
     return submitTo;
   }
+
+  it("refuses to prepare a PR when gh is missing, and says where to fix it", async () => {
+    const submitTo = setRunningAgent();
+    useStore.setState({
+      github: {
+        state: "missing",
+        path: null,
+        version: null,
+        detail: "Not found on PATH.",
+        account: null,
+      },
+    });
+
+    await askAgentToPreparePullRequest(wt);
+
+    // Handing this to the agent would fail at its last step, inside the
+    // terminal — the user watching a push succeed and then an opaque auth
+    // error (DEV-69).
+    expect(submitTo).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith(
+      "save_text_attachment",
+      expect.anything(),
+    );
+    expect(useStore.getState().preparingPr.has("corral/hulling")).toBe(false);
+    expect(useStore.getState().settingsOpen).toBe(true);
+    expect(useStore.getState().settingsSection).toBe("github");
+  });
+
+  it("still prepares a PR when gh is usable, or not yet probed", async () => {
+    // An unprobed machine must not be treated as broken: the user may be
+    // signing in while the agent works. (A repo with a ready gh and no
+    // GitHub remote is the same arm — nothing here blocks a usable gh.)
+    for (const github of [
+      null,
+      { ...unauthenticatedGh, state: "ready" as const },
+    ]) {
+      useStore.setState(useStore.getInitialState());
+      const submitTo = setRunningAgent();
+      useStore.setState({ github });
+      vi.mocked(invoke).mockResolvedValueOnce("/tmp/pr-instructions.md");
+
+      await askAgentToPreparePullRequest(wt);
+
+      expect(submitTo).toHaveBeenCalled();
+      expect(useStore.getState().settingsOpen).toBe(false);
+    }
+  });
 
   it("sends an attachment-backed prompt to the intended session", async () => {
     const submitTo = setRunningAgent();

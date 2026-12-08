@@ -134,3 +134,34 @@
   padding-top: 16px;
   border-top: 1px solid var(--color-border);
 }
+
+/* The GitHub section: a state row + actions + hint. Colocated because only
+   this form renders it (the shared `.hint`/`.warn` copy still comes from the
+   global sheet). */
+.githubSection {
+  @apply flex flex-col gap-2;
+  margin-top: 4px;
+  padding-top: 16px;
+  border-top: 1px solid var(--color-border);
+}
+
+.statusRow {
+  @apply m-0 flex items-start gap-2 text-body;
+}
+
+.statusRow svg {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.statusActions {
+  @apply flex items-center gap-3;
+}
+
+.sectionLink {
+  @apply inline-flex items-center gap-1 text-sub text-muted;
+}
+
+.sectionLink:hover {
+  @apply text-text;
+}

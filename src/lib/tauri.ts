@@ -5,6 +5,7 @@ import type {
   CheckRun,
   FileContent,
   FileEntry,
+  GithubCapability,
   GitStatus,
   LinearIssue,
   LinearIssueSummary,
@@ -93,6 +94,13 @@ interface CommandMap {
   pr_checks: {
     args: { project: string; feature: string };
     result: CheckRun[];
+  };
+  github_capability: {
+    /** `project` omitted asks about the machine's `gh` alone (Settings); a
+     * project adds that repo's `no_remote` verdict — see
+     * `corral_core::github::capability`. */
+    args: { project?: string | null };
+    result: GithubCapability;
   };
   check_log: {
     args: { project: string; feature: string; checkUrl: string };

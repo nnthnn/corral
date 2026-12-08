@@ -226,3 +226,48 @@ describe("MainHead", () => {
     );
   });
 });
+
+describe("MainHead GitHub warning", () => {
+  const remoteWt: Worktree = {
+    ...wt,
+    status: { has_remote: true } as Worktree["status"],
+  };
+
+  it("warns in the worktree's own chrome when gh can't be used, and offers the fix", () => {
+    useStore.setState({
+      worktrees: [remoteWt],
+      selectedId: "corral/hulling",
+      github: {
+        state: "unauthenticated",
+        path: "/usr/bin/gh",
+        version: "2.105.0",
+        detail: "Not signed in.",
+        account: null,
+      },
+    });
+    render(<MainHead />);
+    fireEvent.click(screen.getByTitle(/GitHub CLI not signed in/));
+    // The explanation lives in the PR pane — reachable only by setting the
+    // tab, since no PR means no PR tab.
+    expect(useStore.getState().activeTab).toBe("pr");
+    fireEvent.click(screen.getByText("Configure"));
+    expect(useStore.getState().settingsOpen).toBe(true);
+    expect(useStore.getState().settingsSection).toBe("github");
+  });
+
+  it("says nothing for a usable gh", () => {
+    useStore.setState({
+      worktrees: [remoteWt],
+      selectedId: "corral/hulling",
+      github: {
+        state: "ready",
+        path: "/usr/bin/gh",
+        version: "2.105.0",
+        detail: "Signed in.",
+        account: "octocat",
+      },
+    });
+    const { container } = render(<MainHead />);
+    expect(container.querySelector('[title*="GitHub"]')).toBeNull();
+  });
+});
