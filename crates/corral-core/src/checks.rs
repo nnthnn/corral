@@ -385,13 +385,21 @@ pub fn check_log(dir: &Path, check_url: &str) -> Result<String> {
     ))
 }
 
-/// Squash-merges the current branch's open PR — `gh pr merge --squash`.
+/// Merges the current branch's open PR — `gh pr merge --merge` (a merge
+/// commit).
 /// GitHub enforces branch-protection required checks server-side regardless
 /// of what corral's UI shows, so a rejection here is always authoritative
 /// (see `MergePrResult::Rejected`).
+///
+/// The method is explicit because there is no default to fall back on:
+/// `--squash`/`--merge`/`--rebase` each set GitHub's `mergeMethod`, and
+/// omitting all three leaves `gh` with nothing to send from a captured
+/// subprocess. `nnthnn/corral` currently allows merge commits only, so
+/// `--squash` used to be rejected outright. Following the repo's allowed
+/// methods instead of hardcoding one is tracked in Linear.
 pub fn merge_pr(dir: &Path) -> Result<MergePrResult> {
     let output = Command::new("gh")
-        .args(["pr", "merge", "--squash"])
+        .args(["pr", "merge", "--merge"])
         .current_dir(dir)
         .output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);

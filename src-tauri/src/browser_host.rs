@@ -93,6 +93,12 @@ struct Host {
     /// it so an agent that gave up on a hung page doesn't keep the command
     /// queue blocked for the full timeout.
     cancel: AtomicBool,
+    /// Serializes the chrome page's title refresh. Each refresh waits on a
+    /// webview eval, and a page whose JS loop never yields never answers, so a
+    /// refresh can park for good. Without this, every two seconds would start
+    /// another one and the parked eval would burn a blocking-pool thread each
+    /// time — see [`browser_refresh_titles`]. Held only by that command.
+    title_refresh: Mutex<()>,
 }
 
 /// Payload for the frontend `browser-preview` event.
@@ -128,6 +134,7 @@ pub fn spawn(
         window,
         closed: AtomicBool::new(false),
         cancel: AtomicBool::new(false),
+        title_refresh: Mutex::new(()),
     });
 
     if let Some(hosts) = app.try_state::<BrowserHosts>()
@@ -888,8 +895,8 @@ fn bounds(x: f64, y: f64, width: f64, height: f64) -> browser_window::Bounds {
 }
 
 #[tauri::command]
-pub fn browser_ui_ready(
-    state: State<BrowserHosts>,
+pub async fn browser_ui_ready(
+    state: State<'_, BrowserHosts>,
     session: String,
     x: f64,
     y: f64,
@@ -897,13 +904,21 @@ pub fn browser_ui_ready(
     height: f64,
 ) -> Result<(), String> {
     let host = host_for(state.inner(), &session)?;
-    host.window.ui_ready(bounds(x, y, width, height));
+    tauri::async_runtime::spawn_blocking(move || {
+        host.window.ui_ready(bounds(x, y, width, height));
+    });
     Ok(())
 }
 
+/// `async` for the same reason as [`browser_ui_ready`]: `set_bounds` runs
+/// `apply_active`, which repositions the page webviews. That path doesn't
+/// round-trip like `refresh_titles` does, so it can't deadlock — but it
+/// still blocks its caller until the main loop takes the work, and this
+/// fires on every resize. Both commands go through `spawn_blocking` so a
+/// resize and the first `ui_ready` can't be applied out of order.
 #[tauri::command]
-pub fn browser_ui_bounds(
-    state: State<BrowserHosts>,
+pub async fn browser_ui_bounds(
+    state: State<'_, BrowserHosts>,
     session: String,
     x: f64,
     y: f64,
@@ -911,7 +926,9 @@ pub fn browser_ui_bounds(
     height: f64,
 ) -> Result<(), String> {
     let host = host_for(state.inner(), &session)?;
-    host.window.set_bounds(bounds(x, y, width, height));
+    tauri::async_runtime::spawn_blocking(move || {
+        host.window.set_bounds(bounds(x, y, width, height));
+    });
     Ok(())
 }
 
@@ -1033,11 +1050,47 @@ pub fn browser_reload(
 /// Refresh the tab strip's titles from each page's current `document.title`.
 /// Called by the chrome page on a slow timer — see
 /// [`browser_window::BrowserWindow::refresh_titles`] for why this is
-/// frontend-driven.
+/// frontend-driven and why it must not run on the main thread.
+///
+/// `async` + `spawn_blocking`, not a body that just calls it: a non-`async`
+/// command body runs on the input handler (the main thread), which is the
+/// deadlock this command used to hang the app on.
+///
+/// At most one refresh is in flight per session. The eval can't be given a
+/// timeout (`eval_with_callback` has none, and the callback either runs or
+/// never does), so a page whose JS loop never yields leaves `refresh_titles`
+/// parked forever. Without the gate, that page would park another blocking
+/// worker every two seconds — forever, and the pool is shared with every
+/// other `spawn_blocking` in the app. A refresh that finds one already
+/// running must not queue on the same thread doing the waiting: that would
+/// park *on the worker* and consume one per tick just the same.
+///
+/// A skipped tick costs nothing worth missing: the tab titles are two seconds
+/// stale at worst, and the next tick picks them up once the page responds.
 #[tauri::command]
-pub fn browser_refresh_titles(state: State<BrowserHosts>, session: String) -> Result<(), String> {
+pub async fn browser_refresh_titles(
+    state: State<'_, BrowserHosts>,
+    session: String,
+) -> Result<(), String> {
     let host = host_for(state.inner(), &session)?;
-    host.window.refresh_titles();
+    tauri::async_runtime::spawn_blocking(move || {
+        // `try_lock`, never `lock`: this is a `spawn_blocking` body, so
+        // waiting would park a worker instead of the main thread. A poison
+        // from an unrelated panic is recovered, not propagated: the strip
+        // skipping one refresh beats losing titles for the session.
+        let _gate = match host.title_refresh.try_lock() {
+            Ok(gate) => gate,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                tracing::debug!(
+                    "browser_host: {} title refresh still in flight; skipping this tick",
+                    host.id
+                );
+                return;
+            }
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        };
+        host.window.refresh_titles();
+    });
     Ok(())
 }
 
@@ -1064,6 +1117,26 @@ mod tests {
         assert!(resolve_preview_path(root, "../outside.png").is_none());
         assert!(resolve_preview_path(root, "a/../../outside.png").is_none());
         assert!(resolve_preview_path(root, "").is_none());
+    }
+
+    /// The title-refresh gate must *skip* when a refresh is already running,
+    /// not queue behind it: queueing is what burned a blocking-pool thread per
+    /// two-second tick while a wedged page held the eval. Hold the guard as a
+    /// wedged refresh would and check a second attempt bails out immediately.
+    #[test]
+    fn title_refresh_gate_skips_instead_of_waiting() {
+        let gate = Mutex::new(());
+        let held = gate.try_lock().unwrap();
+
+        // A concurrent tick finds the gate held and must give up.
+        assert!(matches!(
+            gate.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+
+        // Once the in-flight refresh finishes, the next tick goes through.
+        drop(held);
+        assert!(gate.try_lock().is_ok());
     }
 
     /// `Host::shutdown` only removes itself from the registry when the entry

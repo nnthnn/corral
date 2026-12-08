@@ -281,23 +281,36 @@ impl BrowserWindow {
     /// slow timer) rather than a backend thread: `document.title` changes
     /// without a navigation in every single-page app, but the webview can only
     /// be asked from the main thread — so there's no cheaper place to do this
-    /// than a call the page already makes to update its own state. Silently
-    /// skips tabs whose document hasn't run the agent yet (mid-navigation).
+    /// than a call the page already makes to update its own state.
+    ///
+    /// Pushing the title *from the page* is deliberately not an option: the
+    /// page webviews are remote and match no capability, so a reporter there
+    /// could not reach a command at all, and the chrome page can't see them.
+    ///
+    /// **Call this off the main thread.** `eval_with_callback` goes through
+    /// tauri-runtime-wry's `getter!`, which — on the main thread — runs the
+    /// evaluation inline and then parks on a channel waiting for the main
+    /// loop to pick up the next message. A non-`async` `#[tauri::command]`
+    /// body *is* on the main thread (inside the handler that delivers its own
+    /// IPC message), so calling this there deadlocks the app. That's why
+    /// `browser_refresh_titles` is `async` and pushes it to the blocking pool.
     pub fn refresh_titles(self: &Arc<Self>) {
-        let tabs: Vec<(String, Webview)> = {
+        // Each read is tagged with *its own tab's* generation, not a
+        // window-wide one: only a navigation of that tab can stale its title,
+        // and a shared counter would drop every other tab's reads too.
+        let tabs: Vec<(String, Webview, u64)> = {
             let state = self.state();
             state
                 .tabs
                 .iter()
-                .map(|tab| (tab.id.clone(), tab.webview.clone()))
+                .map(|tab| (tab.id.clone(), tab.webview.clone(), tab.generation))
                 .collect()
         };
-        for (tab_id, webview) in tabs {
+        for (tab_id, webview, generation) in tabs {
             let weak = Arc::downgrade(self);
             let _ = webview.eval_with_callback("document.title", move |raw| {
                 if let Some(window) = weak.upgrade() {
-                    let title = serde_json::from_str::<String>(&raw).unwrap_or(raw);
-                    window.set_title(&tab_id, &title);
+                    window.set_title(&tab_id, generation, &raw);
                 }
             });
         }
@@ -468,11 +481,28 @@ impl BrowserWindow {
         self.tab_json(tab_id).ok_or_else(tab_unavailable)
     }
 
+    /// Mark a tab as about to load a different document, so a title read
+    /// queued against the old one is dropped instead of renaming the new page.
+    /// Takes the tab id rather than a webview because `go_back`/`go_forward`
+    /// start the navigation in the page (`history.back()`), not here.
+    fn invalidate_titles(&self, tab_id: &str) {
+        {
+            let mut state = self.state();
+            if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                tab.generation += 1;
+                tab.loading = true;
+                tab.title.clear();
+            }
+            state.generation += 1;
+        }
+        self.emit_state();
+    }
+
     pub fn go_back(&self, tab_id: &str) -> Result<Value, BrowserError> {
         self.webview(tab_id)?
             .eval("history.back()")
             .map_err(js_error)?;
-        self.emit_state();
+        self.invalidate_titles(tab_id);
         self.tab_json(tab_id).ok_or_else(tab_unavailable)
     }
 
@@ -480,13 +510,13 @@ impl BrowserWindow {
         self.webview(tab_id)?
             .eval("history.forward()")
             .map_err(js_error)?;
-        self.emit_state();
+        self.invalidate_titles(tab_id);
         self.tab_json(tab_id).ok_or_else(tab_unavailable)
     }
 
     pub fn reload(&self, tab_id: &str) -> Result<Value, BrowserError> {
         self.webview(tab_id)?.reload().map_err(js_error)?;
-        self.emit_state();
+        self.invalidate_titles(tab_id);
         self.tab_json(tab_id).ok_or_else(tab_unavailable)
     }
 
@@ -568,12 +598,19 @@ impl BrowserWindow {
         // the tab strip showing a stale title until the next navigation.
     }
 
-    fn set_title(&self, tab_id: &str, title: &str) {
+    /// `generation` is the tab's own counter when the read was queued; a
+    /// navigation since then means this answer describes a document that has
+    /// already been replaced, so it's dropped.
+    fn set_title(&self, tab_id: &str, generation: u64, raw: &str) {
+        let Some(title) = parse_title(raw) else {
+            return;
+        };
         let changed = {
             let mut state = self.state();
             if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == tab_id) {
-                let title = title.chars().take(2048).collect::<String>();
-                if tab.title != title {
+                if tab.generation != generation {
+                    false
+                } else if tab.title != title {
                     tab.title = title;
                     true
                 } else {
@@ -734,9 +771,15 @@ impl BrowserWindow {
         tab_id: &str,
         action: &Value,
     ) -> Result<(Value, Vec<Value>), BrowserError> {
-        self.ensure_ui()?;
         // The skill asks the caller to focus the tab first; focusing here as
         // well keeps a visible view to snapshot even if a model forgets.
+        // Refuse before the window is up: `focus_tab` below calls
+        // `set_focus()`, and on Windows (where this crate never runs without
+        // the page webview's `window.ipc` bridge) a focus on a live page
+        // webview can dispatch a synthetic `invoke` synchronously on the
+        // caller's thread — the main thread, for this non-`async` command.
+        // Before the chrome page's first `ui_ready` no tab exists to focus.
+        self.ensure_ui()?;
         let _ = self.focus_tab(tab_id);
         let webview = self.webview(tab_id)?;
         let element_ref = action.get("ref").and_then(Value::as_str);
@@ -885,6 +928,25 @@ fn js_error_str(message: impl Into<String>) -> BrowserError {
 /// on agent-supplied URLs.
 fn navigation_allowed(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https" | "about" | "data" | "blob")
+}
+
+/// Longest `document.title` kept (in characters) before it's shortened for the
+/// tab strip.
+const MAX_TITLE_CHARS: usize = 2048;
+
+/// Decode an `eval_with_callback("document.title", ...)` answer.
+///
+/// The callback receives the page's title JSON-serialized by the platform
+/// (WKWebView's `NSJSONSerialization`, javascriptcore's `to_json`), so a real
+/// title arrives quoted: `"\"Example\""`. Anything that isn't a JSON string
+/// means there was no title to read — `null`/empty from a document that hasn't
+/// run the agent yet (mid-navigation), an evaluation error, or a non-string
+/// assigned to `document.title` — and leaves the tab's title alone rather than
+/// painting `null`/an error onto it.
+fn parse_title(raw: &str) -> Option<String> {
+    serde_json::from_str::<String>(raw.trim())
+        .ok()
+        .map(|title| title.chars().take(MAX_TITLE_CHARS).collect())
 }
 
 /// Normalize an agent- or UI-supplied URL. Mirrors the server plugin's own
@@ -1058,6 +1120,45 @@ fn limit_width_png(png: &[u8], max_width: u32) -> Result<Vec<u8>, BrowserError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_title_decodes_the_platform_json_serialization() {
+        // What `eval_with_callback` actually hands back: the title, serialized
+        // once more by the platform (and wry hands that string verbatim).
+        assert_eq!(
+            parse_title(r#""Example Domain""#).as_deref(),
+            Some("Example Domain")
+        );
+        assert_eq!(parse_title(r#""""#).as_deref(), Some(""));
+        assert_eq!(parse_title("  \"padded\"  ").as_deref(), Some("padded"));
+        // Escapes survive the round trip.
+        assert_eq!(parse_title(r#""a \"b\" c""#).as_deref(), Some("a \"b\" c"));
+    }
+
+    #[test]
+    fn parse_title_skips_answers_that_are_not_a_string() {
+        // Mid-navigation: no document has run the agent yet, and both
+        // platforms report a missing value as null (or, once serialized, the
+        // empty string wry hands back for a null value).
+        assert_eq!(parse_title("null"), None);
+        assert_eq!(parse_title(""), None);
+        // An exception is reported as an empty answer, not its message.
+        // A non-string `document.title` (pages do this) is not a title.
+        assert_eq!(parse_title("42"), None);
+        assert_eq!(parse_title("true"), None);
+        assert_eq!(parse_title(r#"{"title":"x"}"#), None);
+        // Malformed/partial payloads are skipped rather than shown.
+        assert_eq!(parse_title("\"unterminated"), None);
+        assert_eq!(parse_title(r#""\uD800""#), None);
+    }
+
+    #[test]
+    fn parse_title_shortens_long_titles_by_characters() {
+        let long = "é".repeat(MAX_TITLE_CHARS + 10);
+        let quoted = serde_json::to_string(&long).unwrap();
+        let title = parse_title(&quoted).unwrap();
+        assert_eq!(title.chars().count(), MAX_TITLE_CHARS);
+    }
 
     #[test]
     fn page_url_normalizes_bare_hosts() {

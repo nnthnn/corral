@@ -375,8 +375,10 @@ see: matching was a plain substring, so killing session `abc` also killed
     an `async` command before that fix.
   Synchronous **by design**: the per-keystroke session hot
   path (`write_session`/`resize_session`/`attach_session`, where a thread hop
-  costs more than the work), and the `browser_*` window commands (window ops
-  must be on the main thread). Synchronous **and still wrong** — next
+  costs more than the work). The `browser_*` window commands are a third
+  case: `browser_ui_ready`/`browser_ui_bounds`/`browser_refresh_titles` are
+  `async` + `spawn_blocking` because their bodies have to wait on the webview
+  (see the `getter!` note below). Synchronous **and still wrong** — next
   candidates, all of which do real I/O inline: `branch_changes`, `file_diff`,
   `revert_file`, `list_worktree_dir`, `read_worktree_file`, `send_notification`
   (blocking DBus), `memory_usage` (polled `/proc` walk), `save_pasted_image`,
@@ -439,6 +441,19 @@ see: matching was a plain substring, so killing session `abc` also killed
     (`inFlight`/`settled` maps keyed by project), because selection asks on
     every switch; `forgetGithubCapability()` is what Settings' Re-check calls
     so "I just ran `gh auth login`" is not answered from that window.
+- **A non-`async` `#[tauri::command]` body runs on the main thread, and
+  anything that waits on the webview there deadlocks.** tauri-runtime-wry's
+  `send_user_message` dispatches inline when it's called on the main thread,
+  and `getter!`-based calls (`eval_with_callback`, `is_visible`, `url`, …)
+  then park on a channel waiting for the main loop to take the *next*
+  message — which the main loop can't do, because it's inside the handler
+  that's blocking. `browser_refresh_titles` hung the whole app this way on
+  the chrome page's first 2-second title poll, with the stack sitting in
+  `BrowserWindow::refresh_titles`. A plain `send_user_message` (e.g.
+  `set_bounds` → `apply_active`) doesn't deadlock but still blocks the
+  caller, so it belongs off the main thread too. Both shapes are `async` +
+  `spawn_blocking` in `browser_host.rs`; keep new `browser_*` commands that
+  touch a webview that way, and don't "simplify" one back to a sync body.
 - **Notifications on Linux:** do NOT gate `sendNotification` on the JS
   permission API (`isPermissionGranted`/`requestPermission`) — on Linux desktop
   it reports "not granted" even though the DBus send works. Request permission
