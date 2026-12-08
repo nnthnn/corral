@@ -6,7 +6,7 @@ import { addProject, openNewProjectDialog } from "../lib/projects";
 import { focusFirstProjectCreate, openDeleteDialog } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
-import { isFullyMerged, shortenPath, wtId } from "../utils";
+import { isMergeComplete, shortenPath, wtId } from "../utils";
 import { Button } from "./Button";
 
 const WRAPPER_CLASS =
@@ -76,14 +76,21 @@ export function Detail({
     wt ? s.justMergedIds.has(wtId(wt)) : false,
   );
   const prByWtId = useStore((s) => s.prByWtId);
-  // The one rule for "is this worktree done" — shared with `MergeButton`'s
-  // remove arm and `RebaseButton`, so the three can't disagree. It deliberately
-  // honours a poll-reported *merge* (see `settledPrInfo`) because that is
-  // often the only evidence there is: a squash merge creates a commit local
-  // ancestry never sees, and a `gh` that is unauthenticated or offline never
-  // writes a record at all. Dropping that arm left the view on "No agent in
-  // this pen." — inviting a new agent onto a branch that is already merged —
-  // while the sidebar row and the Changes pane both offered Remove.
+  // "Done" as every other surface means it: `isMergeComplete` is the single
+  // merged predicate the merge buttons, the Changes pane and the sidebar row
+  // already share, so this empty state can't claim "Merged into main." over a
+  // header that still offers Open PR / Merge PR for the same worktree (DEV-66).
+  // It deliberately honours a poll-reported *merge* (see `settledPrInfo`)
+  // because that is often the only evidence there is: a squash merge creates a
+  // commit local ancestry never sees, and a `gh` that is unauthenticated or
+  // offline never writes a record at all. Dropping that arm left the view on
+  // "No agent in this pen." — inviting a new agent onto a branch that is
+  // already merged — while the sidebar row and the Changes pane offered Remove.
+  //
+  // The difference from `isFullyMerged` that this fixes: for a *remote*
+  // worktree, a PR-less branch that is merely an ancestor of base is not
+  // "merged" until GitHub says so — local ancestry is the fallback only for a
+  // worktree with no remote, exactly as `isMergeComplete` decides it.
   //
   // The poll's merge only decides here when the live record doesn't answer:
   // `pollSaysMerged` yields to any record that names a PR, so this can't
@@ -138,7 +145,7 @@ export function Detail({
     );
   }
 
-  if (isFullyMerged(wt.status, prInfo, justMerged)) {
+  if (isMergeComplete(wt.status, prInfo, justMerged)) {
     return (
       <div className={WRAPPER_CLASS}>
         <div className={INNER_CLASS}>

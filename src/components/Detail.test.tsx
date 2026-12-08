@@ -368,6 +368,40 @@ describe("Detail", () => {
     expect(screen.getByText("Merged into main.")).toBeInTheDocument();
   });
 
+  it("does not claim merged for a remote worktree that is only locally an ancestor (DEV-66)", () => {
+    // The reported disagreement: a remote worktree whose branch is an ancestor
+    // of base but with no PR record and no pr_state. Local ancestry alone
+    // (`isFullyMerged`) said merged here, so the empty state offered Remove
+    // while the header still offered Open PR / Merge PR. `isMergeComplete`
+    // treats a remote worktree's GitHub PR state as the only merger, so the
+    // two surfaces now agree — this one falls through to the no-agent state.
+    const remoteLocallyMerged: Worktree = {
+      ...wt,
+      status: {
+        branch: "feat/hulling",
+        ahead: 0,
+        behind: 0,
+        staged: 0,
+        modified: 0,
+        untracked: 0,
+        added: 0,
+        removed: 0,
+        conflicts: 0,
+        commits_ahead_of_base: 0,
+        merged_into_base: true,
+        conflicts_with_base: false,
+        has_remote: true,
+        last_commit_message: "",
+        last_commit_time: 0,
+        base_added: 0,
+        base_removed: 0,
+      },
+    };
+    render(<Detail wt={remoteLocallyMerged} />);
+    expect(screen.queryByText("Merged into main.")).not.toBeInTheDocument();
+    expect(screen.getByText("No agent in this pen.")).toBeInTheDocument();
+  });
+
   it("prefers a confirmed no-PR from the live store over a stale truthy wt.pr_state", () => {
     useStore.setState({
       prByWtId: new Map([["corral/hulling", { read: null }]]),
