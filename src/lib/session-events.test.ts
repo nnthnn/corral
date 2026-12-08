@@ -60,6 +60,7 @@ function byCommand(answers: { pr: PrInfo | null; status: Worktree["status"] }) {
             title: "t",
             body: "",
             author: "octocat",
+            head_sha: "sha-1",
             review_decision: "",
             comments: [],
             reviews: [],
@@ -156,12 +157,14 @@ describe("onSessionStatus", () => {
         url: "https://github.com/x/y/pull/7",
         state: "open",
         is_draft: false,
+        version: null,
       },
       details: {
         number: 7,
         title: "t",
         body: "",
         author: "octocat",
+        head_sha: "sha-1",
         review_decision: "",
         comments: [],
         reviews: [],
@@ -223,6 +226,7 @@ describe("onSessionStatus", () => {
       url: "https://github.com/x/y/pull/7",
       state: "open",
       is_draft: false,
+      version: null,
     };
     // Answer by command name, not by call order: `pr_status` is issued at the
     // same time as `refresh_worktree_status`, and their relative timing is not
@@ -272,6 +276,7 @@ describe("onSessionStatus", () => {
       url: "https://github.com/x/y/pull/6",
       state: "closed",
       is_draft: false,
+      version: null,
     });
 
     onSessionStatus("corral/hulling", true);
@@ -299,12 +304,14 @@ describe("onSessionStatus", () => {
         url: "https://github.com/x/y/pull/7",
         state: "open",
         is_draft: false,
+        version: null,
       },
       details: {
         number: 7,
         title: "t",
         body: "",
         author: "octocat",
+        head_sha: "sha-1",
         review_decision: "",
         comments: [],
         reviews: [],
@@ -330,6 +337,7 @@ describe("onSessionStatus", () => {
       url: "https://github.com/x/y/pull/7",
       state: "open",
       is_draft: false,
+      version: null,
     };
     useStore.setState({
       worktrees: [{ ...wt, status: dirtyStatus }],

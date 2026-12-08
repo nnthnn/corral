@@ -130,6 +130,14 @@ pub struct PrDetails {
     /// match the PR that's open — a branch can close a PR and open a new one,
     /// and a details fetch can land after that.
     pub number: u64,
+    /// The head commit these details describe, as GitHub reported it in the
+    /// same `gh pr view`. A push moves it without changing the number, and
+    /// GitHub's review decision is per-head-commit — so this is what says
+    /// whether a review decision still applies (DEV-84). Allowed to be absent:
+    /// a `gh` that doesn't report one must leave "no evidence" rather than a
+    /// value that changes on every read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
     pub title: String,
     pub body: String,
     /// GitHub login of the PR's author.
@@ -195,6 +203,7 @@ pub(crate) struct GhReview {
 /// defined once, here.
 pub(crate) struct GhPrDetailsWithComments {
     pub number: u64,
+    pub head_sha: Option<String>,
     pub title: String,
     pub body: String,
     pub author: GhAuthor,
@@ -256,6 +265,7 @@ pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
     reviews.sort_by(|a, b| a.submitted_at.cmp(&b.submitted_at));
     PrDetails {
         number: raw.number,
+        head_sha: raw.head_sha,
         title: raw.title,
         body: raw.body,
         author: raw.author.login,

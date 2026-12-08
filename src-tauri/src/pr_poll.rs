@@ -182,6 +182,7 @@ mod tests {
             url: "https://github.com/x/y/pull/42".to_string(),
             state: PrState::Open,
             is_draft: false,
+            version: Some("sha-1".to_string()),
         }
     }
 

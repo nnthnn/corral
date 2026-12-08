@@ -94,6 +94,7 @@ describe("rebaseButtonState", () => {
           url: "https://github.com/x/y/pull/1",
           state: "merged",
           is_draft: false,
+          version: null,
         },
         false,
       ),
@@ -114,6 +115,7 @@ describe("rebaseButtonState", () => {
           url: "https://github.com/x/y/pull/1",
           state: "merged",
           is_draft: false,
+          version: null,
         },
         false,
       ),
@@ -175,6 +177,7 @@ describe("RebaseButton", () => {
       url: "https://github.com/o/r/pull/12",
       state: "merged",
       is_draft: false,
+      version: null,
     };
     useStore.setState({
       prByWtId: new Map([["p/f", { read: statusOnlyRead(prInfo) }]]),
@@ -199,6 +202,7 @@ describe("RebaseButton", () => {
       url: "https://github.com/o/r/pull/12",
       state: "open",
       is_draft: false,
+      version: null,
     };
     useStore.setState({
       prByWtId: new Map([["p/f", { read: statusOnlyRead(prInfo) }]]),
@@ -252,6 +256,7 @@ describe("RebaseButton", () => {
             url: "https://github.com/o/r/pull/12",
             state: "merged",
             is_draft: false,
+            version: null,
           },
         }}
         mode="chat"

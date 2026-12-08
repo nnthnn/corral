@@ -143,6 +143,7 @@ describe("Detail", () => {
               url: "https://x",
               state: "merged",
               is_draft: false,
+              version: null,
             }),
           },
         ],
@@ -188,6 +189,7 @@ describe("Detail", () => {
         url: "https://x",
         state: "merged",
         is_draft: false,
+        version: null,
       },
       status: {
         branch: "feat/hulling",
@@ -228,6 +230,7 @@ describe("Detail", () => {
               url: "https://x",
               state: "open",
               is_draft: false,
+              version: null,
             }),
           },
         ],
@@ -240,6 +243,7 @@ describe("Detail", () => {
         url: "https://x",
         state: "merged",
         is_draft: false,
+        version: null,
       },
       status: {
         branch: "feat/hulling",
@@ -274,6 +278,7 @@ describe("Detail", () => {
       url: "https://x",
       state: "merged" as const,
       is_draft: false,
+      version: null,
     };
     useStore.setState({
       prByWtId: new Map([
@@ -314,7 +319,13 @@ describe("Detail", () => {
     });
     const mergedLocallyStalePrState: Worktree = {
       ...wt,
-      pr_state: { number: 5, url: "https://x", state: "open", is_draft: false },
+      pr_state: {
+        number: 5,
+        url: "https://x",
+        state: "open",
+        is_draft: false,
+        version: null,
+      },
       status: {
         branch: "feat/hulling",
         ahead: 0,

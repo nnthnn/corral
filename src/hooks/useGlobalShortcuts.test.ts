@@ -242,6 +242,7 @@ describe("useGlobalShortcuts", () => {
                 url: "u",
                 state: "open",
                 is_draft: false,
+                version: null,
               }),
             },
           ],

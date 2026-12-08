@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { PrDetails, PrInfo, PrRead, Worktree } from "../types";
 import {
+  detailsAreCurrent,
   pollSaysMerged,
   prDetailsMissing,
   resolvePr,
@@ -33,6 +34,7 @@ function pr(overrides: Partial<PrInfo> = {}): PrInfo {
     url: "https://github.com/x/y/pull/7",
     state: "open",
     is_draft: false,
+    version: "sha-1",
     ...overrides,
   };
 }
@@ -50,6 +52,7 @@ function details(number: number, title = "Add feature"): PrDetails {
     title,
     body: "",
     author: "octocat",
+    head_sha: "sha-1",
     review_decision: "",
     comments: [],
     reviews: [],
@@ -293,6 +296,23 @@ describe("prDetailsMissing", () => {
       ),
     ).toBe(false);
   });
+
+  it("treats a missing head commit as no evidence, not as a match", () => {
+    // Two absent values say nothing about which commit the details describe,
+    // so the poll keeps asking rather than the record passing for current.
+    // A `gh` that omits `headRefOid` must not strand the pane on a title it
+    // can't verify.
+    const bothAbsent = new Map([
+      // `details(7)` carries `head_sha: null`, and `pr()` names no version.
+      [
+        "corral/churning",
+        { read: { info: pr(), details: { ...details(7), head_sha: null } } },
+      ] as const,
+    ]);
+    expect(detailsAreCurrent(bothAbsent.get("corral/churning"), pr())).toBe(
+      false,
+    );
+  });
 });
 
 describe("syncPr", () => {
@@ -338,7 +358,7 @@ describe("syncPr", () => {
       read: answer,
       // The version these details answered for, so a later sync knows not to
       // treat a status-only refresh as covering it.
-      pendingFor: "7:open:ready",
+      pendingFor: "7:sha-1:open:ready",
     });
   });
 
@@ -380,7 +400,7 @@ describe("syncPr", () => {
     // the merge for a head GitHub has already merged. `resolvePr` withholds
     // them and the poll stops owing them. With one read this still costs the
     // single `gh pr view` any refresh costs; nothing is skipped.
-    const open = { read: read(), pendingFor: "7:open:ready" };
+    const open = { read: read(), pendingFor: "7:sha-1:open:ready" };
     useStore.setState({ prByWtId: new Map([["corral/churning", open]]) });
     const merged = read({ state: "merged" });
     mockInvoke(() => Promise.resolve(merged));
@@ -400,7 +420,7 @@ describe("syncPr", () => {
   });
 
   it("keeps the record when the read fails, and never rejects", async () => {
-    const record = { read: read(), pendingFor: "7:open:ready" };
+    const record = { read: read(), pendingFor: "7:sha-1:open:ready" };
     useStore.setState({ prByWtId: new Map([["corral/churning", record]]) });
     mockInvoke(() => Promise.reject(new Error("gh not authed")));
     await expect(syncPr(wt)).resolves.toEqual({
@@ -432,8 +452,8 @@ describe("syncPr", () => {
         [
           "corral/churning",
           {
-            read: statusOnlyRead(pr({ is_draft: true })),
-            pendingFor: "7:open:draft",
+            read: statusOnlyRead(pr({ is_draft: true, version: "sha-draft" })),
+            pendingFor: "7:sha-draft:open:draft",
           },
         ],
       ]),
@@ -445,7 +465,7 @@ describe("syncPr", () => {
     expect(result.details).toBe(true);
     expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
       read: read(),
-      pendingFor: "7:open:ready",
+      pendingFor: "7:sha-1:open:ready",
     });
   });
 
@@ -457,7 +477,7 @@ describe("syncPr", () => {
       prByWtId: new Map([
         [
           "corral/churning",
-          { read: statusOnlyRead(pr()), pendingFor: "7:open:ready" },
+          { read: statusOnlyRead(pr()), pendingFor: "7:sha-1:open:ready" },
         ],
       ]),
     });
@@ -566,6 +586,44 @@ describe("syncPr", () => {
     });
   });
 
+  it("re-reads details once a push moves the PR's head commit", async () => {
+    // DEV-84: an approval submitted before a push keeps gating `MergeButton`
+    // for the rest of the app run, because the push changes neither the
+    // number nor the state — only the head commit, and GitHub's review
+    // decision belongs to the head commit. A status-only sync (selection,
+    // session events) must not carry the pre-push details forward.
+    const approved = read({ version: "sha-1" });
+    approved.details.review_decision = "APPROVED";
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/churning",
+          { read: approved, pendingFor: "7:sha-1:open:ready" },
+        ],
+      ]),
+    });
+    const pushed = read({ version: "sha-2" });
+    pushed.details.review_decision = "REVIEW_REQUIRED";
+    mockInvoke(() => Promise.resolve(pushed));
+
+    const result = await syncPr(wt, { details: false });
+
+    expect(result).toEqual({
+      info: pr({ version: "sha-2" }),
+      details: true,
+      stored: true,
+    });
+    // The pre-push details — and the approval in them — are gone: the push's
+    // own answer stands, so a MergeButton can't keep gating on it.
+    expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
+      read: pushed,
+      pendingFor: undefined,
+    });
+    expect(
+      resolvePr(wt, useStore.getState().prByWtId).details?.review_decision,
+    ).toBe("REVIEW_REQUIRED");
+  });
+
   it("a status-only sync keeps details it already had for the same PR version", async () => {
     // `selectWorktree` only sorts into passed/merged; it doesn't render the
     // PR. The details it isn't asking to own shouldn't be dropped from the
@@ -573,7 +631,10 @@ describe("syncPr", () => {
     const previous = read();
     useStore.setState({
       prByWtId: new Map([
-        ["corral/churning", { read: previous, pendingFor: "7:open:ready" }],
+        [
+          "corral/churning",
+          { read: previous, pendingFor: "7:sha-1:open:ready" },
+        ],
       ]),
     });
     mockInvoke(() => Promise.resolve(read({}, "Fresh title")));
@@ -581,7 +642,31 @@ describe("syncPr", () => {
     expect(result).toEqual({ info: pr(), details: true, stored: true });
     expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
       read: { info: pr(), details: previous.details },
-      pendingFor: "7:open:ready",
+      pendingFor: "7:sha-1:open:ready",
+    });
+  });
+
+  it("a status-only sync doesn't keep details it can't tie to the head commit", async () => {
+    // A `gh` that omitted `headRefOid`, or a record whose halves disagree:
+    // "no evidence" is not a match, so the details are not carried forward.
+    // Better to store what the status-only read answered than to keep a
+    // review decision nobody can tie to the commit on record.
+    const previous = read({ version: "sha-1" });
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/churning",
+          { read: previous, pendingFor: "7:sha-1:open:ready" },
+        ],
+      ]),
+    });
+    const answer = read({ version: null });
+    answer.details = { ...details(7, "Fresh title"), head_sha: null };
+    mockInvoke(() => Promise.resolve(answer));
+    await syncPr(wt, { details: false });
+    expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
+      read: answer,
+      pendingFor: undefined,
     });
   });
 
@@ -591,7 +676,10 @@ describe("syncPr", () => {
     const previous = read({ is_draft: true });
     useStore.setState({
       prByWtId: new Map([
-        ["corral/churning", { read: previous, pendingFor: "7:open:draft" }],
+        [
+          "corral/churning",
+          { read: previous, pendingFor: "7:sha-1:open:draft" },
+        ],
       ]),
     });
     const ready = read();
@@ -607,7 +695,10 @@ describe("syncPr", () => {
     const previous = read();
     useStore.setState({
       prByWtId: new Map([
-        ["corral/churning", { read: previous, pendingFor: "7:open:ready" }],
+        [
+          "corral/churning",
+          { read: previous, pendingFor: "7:sha-1:open:ready" },
+        ],
       ]),
     });
     const merged = read({ state: "merged" });

@@ -69,6 +69,7 @@ describe("worktreeTabIds", () => {
     url: "https://github.com/x/y/pull/7",
     state: "open",
     is_draft: false,
+    version: null,
   };
 
   it("includes the PR tab from the polled pr_state before a live fetch has run", () => {

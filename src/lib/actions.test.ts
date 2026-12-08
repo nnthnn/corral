@@ -86,6 +86,7 @@ describe("selectWorktree", () => {
       url: "https://github.com/owner/repo/pull/42",
       state: "open",
       is_draft: false,
+      version: null,
     };
     useStore.setState({
       worktrees: [wt],
@@ -292,6 +293,7 @@ describe("removeWorktree", () => {
       url: "https://github.com/owner/repo/pull/42",
       state: "open",
       is_draft: false,
+      version: null,
     };
     useStore.setState({
       deleteTarget: wt,

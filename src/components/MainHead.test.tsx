@@ -210,6 +210,7 @@ describe("MainHead", () => {
             url: "https://x",
             state: "open",
             is_draft: false,
+            version: null,
           },
         },
       ],

@@ -92,6 +92,7 @@ const PR_INFO: PrInfo = {
   url: "https://x/pr/7",
   state: "open",
   is_draft: false,
+  version: null,
 };
 
 const details: PrDetails = {
@@ -99,6 +100,7 @@ const details: PrDetails = {
   title: "Add feature",
   body: "## Summary\n- did a thing",
   author: "octocat",
+  head_sha: "sha-1",
   review_decision: "REVIEW_REQUIRED",
   comments: [
     {
@@ -245,6 +247,7 @@ describe("PrPane", () => {
                 state: "open",
 
                 is_draft: false,
+                version: null,
               },
 
               details: details,
@@ -273,6 +276,7 @@ describe("PrPane", () => {
                 state: "open",
 
                 is_draft: false,
+                version: null,
               },
 
               details: details,
@@ -432,6 +436,7 @@ describe("PrPane", () => {
               details: {
                 ...details,
 
+                head_sha: "sha-1",
                 review_decision: "",
 
                 reviews: [
@@ -468,6 +473,7 @@ describe("PrPane", () => {
               details: {
                 ...details,
 
+                head_sha: "sha-1",
                 review_decision: "",
 
                 reviews: [
@@ -656,6 +662,7 @@ describe("PrPane", () => {
                 state: "open",
 
                 is_draft: true,
+                version: null,
               },
 
               details: details,
@@ -683,6 +690,7 @@ describe("PrPane", () => {
                 state: "open",
 
                 is_draft: false,
+                version: null,
               },
 
               details: details,
@@ -705,6 +713,7 @@ describe("PrPane", () => {
             url: "https://x/pr/42",
             state: "open",
             is_draft: false,
+            version: null,
           },
         }}
       />,
@@ -729,6 +738,7 @@ describe("PrPane", () => {
                 state: "open",
 
                 is_draft: false,
+                version: null,
               },
 
               details: { ...details, review_decision: "", reviews: [] },
@@ -782,6 +792,7 @@ describe("PrPane", () => {
             url: "https://x/pr/9",
             state: "open",
             is_draft: false,
+            version: null,
           },
           pr_checks: { total: 3, pending: 0, failed: 2 },
         }}
@@ -849,6 +860,7 @@ describe("PrPane", () => {
             url: "https://x/pr/9",
             state: "open",
             is_draft: false,
+            version: null,
           },
           pr_checks: { total: 3, pending: 2, failed: 0 },
         }}
@@ -879,6 +891,7 @@ describe("PrPane", () => {
             url: "https://x/pr/3",
             state: "merged",
             is_draft: false,
+            version: null,
           },
         }}
       />,
@@ -897,6 +910,7 @@ describe("PrPane", () => {
             url: "https://x/pr/3",
             state: "merged",
             is_draft: false,
+            version: null,
           },
         }}
       />,
@@ -921,6 +935,7 @@ describe("PrPane", () => {
                 state: "open",
 
                 is_draft: true,
+                version: null,
               },
 
               details: details,
@@ -949,6 +964,7 @@ describe("PrPane", () => {
                 state: "open",
 
                 is_draft: false,
+                version: null,
               },
 
               details: details,
@@ -976,6 +992,7 @@ describe("PrPane", () => {
                 state: "merged",
 
                 is_draft: false,
+                version: null,
               },
 
               details: details,
@@ -1116,6 +1133,7 @@ describe("PrPane", () => {
               state: "open",
 
               is_draft: false,
+              version: null,
             }),
           },
         ],
@@ -1165,6 +1183,7 @@ describe("PrPane", () => {
               state: "open",
 
               is_draft: false,
+              version: null,
             }),
           },
         ],
@@ -1296,6 +1315,7 @@ describe("PrPane", () => {
             url: "https://x/pr/9",
             state: "open",
             is_draft: false,
+            version: null,
           },
           pr_checks: { total: 2, pending: 0, failed: 0 },
         }}
@@ -1343,6 +1363,7 @@ describe("PrPane", () => {
             url: "https://x/pr/9",
             state: "open",
             is_draft: false,
+            version: null,
           },
           pr_checks: { total: 2, pending: 0, failed: 1 },
         }}
@@ -1420,6 +1441,7 @@ describe("PrPane loading vs failed vs none", () => {
                 state: "open",
 
                 is_draft: false,
+                version: null,
               },
 
               details,
@@ -1515,7 +1537,7 @@ describe("PrPane loading vs failed vs none", () => {
 
               details,
 
-              pendingFor: "7:open:draft",
+              pendingFor: "7:sha-1:open:draft",
             },
           },
         ],

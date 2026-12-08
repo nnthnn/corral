@@ -205,6 +205,7 @@ const openPrInfo = {
   url: "https://github.com/x/y/pull/7",
   state: "open" as const,
   is_draft: false,
+  version: null,
 };
 
 const mergedPrInfo = { ...openPrInfo, state: "merged" as const };

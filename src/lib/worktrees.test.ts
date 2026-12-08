@@ -86,6 +86,7 @@ describe("askAgentToPreparePullRequest", () => {
         url: "https://github.com/x/y/pull/7",
         state: "open",
         is_draft: false,
+        version: null,
       },
     });
 
@@ -452,12 +453,14 @@ describe("fetchPrStatus", () => {
         url: "https://github.com/x/y/pull/7",
         state: "open",
         is_draft: false,
+        version: null,
       },
       details: {
         number: 7,
         title: "t",
         body: "",
         author: "octocat",
+        head_sha: "sha-1",
         review_decision: "",
         comments: [],
         reviews: [],
@@ -472,12 +475,14 @@ describe("fetchPrStatus", () => {
             url: "https://github.com/x/y/pull/7",
             state: "open",
             is_draft: false,
+            version: null,
           },
           details: {
             number: 7,
             title: "t",
             body: "",
             author: "octocat",
+            head_sha: "sha-1",
             review_decision: "",
             comments: [],
             reviews: [],
@@ -501,12 +506,14 @@ describe("fetchPrStatus", () => {
         url: "https://github.com/x/y/pull/7",
         state: "open",
         is_draft: false,
+        version: null,
       },
       details: {
         number: 7,
         title: "Add feature",
         body: "",
         author: "octocat",
+        head_sha: "sha-1",
         review_decision: "",
         comments: [],
         reviews: [],
@@ -527,6 +534,7 @@ describe("fetchPrStatus", () => {
       title: "Add feature",
       body: "",
       author: "octocat",
+      head_sha: "sha-1",
       review_decision: "",
       comments: [],
       reviews: [],
@@ -536,6 +544,9 @@ describe("fetchPrStatus", () => {
       url: "https://github.com/x/y/pull/7",
       state: "open" as const,
       is_draft: false,
+      // The commit the cached details were read for: a status refresh that
+      // still names it keeps them.
+      version: "sha-1",
     };
     useStore.setState({
       prByWtId: new Map([
@@ -543,7 +554,7 @@ describe("fetchPrStatus", () => {
           "corral/hulling",
           {
             read: { info: openInfo, details: cached },
-            pendingFor: "7:open:ready",
+            pendingFor: "7:sha-1:open:ready",
           },
         ],
       ]),
@@ -557,7 +568,7 @@ describe("fetchPrStatus", () => {
     // surface the title it was already showing.
     expect(useStore.getState().prByWtId.get("corral/hulling")).toMatchObject({
       read: { info: { state: "open" }, details: cached },
-      pendingFor: "7:open:ready",
+      pendingFor: "7:sha-1:open:ready",
     });
   });
 
@@ -588,6 +599,7 @@ describe("fetchPrStatus", () => {
       url: "https://github.com/x/y/pull/7",
       state: "merged",
       is_draft: false,
+      version: null,
     });
     await pending;
     expect(useStore.getState().prByWtId.has("corral/hulling")).toBe(false);

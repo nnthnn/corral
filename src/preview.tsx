@@ -398,12 +398,14 @@ const PR_PREVIEW_INFO: PrInfo = {
   url: "https://github.com/nnthnn/corral/pull/128",
   state: "open",
   is_draft: false,
+  version: null,
 };
 
 const PR_PREVIEW_DETAILS: PrDetails = {
   number: PR_PREVIEW_INFO.number,
   title: "Add keyboard-driven worktree switching",
   author: "nnthnn",
+  head_sha: "sha-1",
   review_decision: "APPROVED",
   body: [
     "## Summary",

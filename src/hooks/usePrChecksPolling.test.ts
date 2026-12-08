@@ -46,6 +46,7 @@ const prInfo = (number: number): PrInfo => ({
   url: `https://x/pr/${number}`,
   state: "open",
   is_draft: false,
+  version: null,
 });
 
 const prDetails = (number: number): PrDetails => ({
@@ -53,6 +54,7 @@ const prDetails = (number: number): PrDetails => ({
   title: "t",
   body: "b",
   author: "octocat",
+  head_sha: "sha-1",
   review_decision: "REVIEW_REQUIRED",
   comments: [],
   reviews: [],

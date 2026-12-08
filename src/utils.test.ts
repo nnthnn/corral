@@ -177,6 +177,7 @@ function pr(overrides: Partial<PrInfo> = {}): PrInfo {
     url: "https://github.com/x/y/pull/1",
     state: "open",
     is_draft: false,
+    version: null,
     ...overrides,
   };
 }

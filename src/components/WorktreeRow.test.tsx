@@ -49,6 +49,7 @@ describe("WorktreeRow", () => {
         url: "https://example.com/pr/102",
         state: "merged",
         is_draft: false,
+        version: null,
       },
     };
     render(
@@ -161,6 +162,7 @@ describe("WorktreeRow", () => {
             url: "https://x",
             state: "open",
             is_draft: false,
+            version: null,
           },
         }}
         filterText=""
@@ -204,6 +206,7 @@ describe("WorktreeRow", () => {
             url: "https://x",
             state: "open",
             is_draft: false,
+            version: null,
           },
         }}
         filterText=""
@@ -245,6 +248,7 @@ describe("WorktreeRow", () => {
             url: "https://x",
             state: "open",
             is_draft: true,
+            version: null,
           },
         }}
         filterText=""

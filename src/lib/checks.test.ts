@@ -154,6 +154,7 @@ describe("fetchPrDetails", () => {
     url: "https://github.com/x/y/pull/7",
     state: "open" as const,
     is_draft: false,
+    version: "sha-1",
   };
 
   beforeEach(() => {
@@ -168,6 +169,7 @@ describe("fetchPrDetails", () => {
       title: "t",
       body: "b",
       author: "octocat",
+      head_sha: "sha-1",
       review_decision: "REVIEW_REQUIRED",
       comments: [],
       reviews: [],
@@ -179,7 +181,7 @@ describe("fetchPrDetails", () => {
     expect(useStore.getState().prByWtId.get("corral/hulling")).toEqual({
       read: { info: prInfo, details },
       // Which version of the PR these details answered for.
-      pendingFor: "7:open:ready",
+      pendingFor: "7:sha-1:open:ready",
     });
   });
 
@@ -194,6 +196,7 @@ describe("fetchPrDetails", () => {
         title: "old branch's PR",
         body: "",
         author: "octocat",
+        head_sha: "sha-1",
         review_decision: "",
         comments: [],
         reviews: [],
@@ -259,12 +262,14 @@ describe("mergePr", () => {
       url: "https://x/pr/7",
       state: "open" as const,
       is_draft: false,
+      version: null,
     };
     const details = {
       number: 7,
       title: "t",
       body: "",
       author: "octocat",
+      head_sha: "sha-1",
       review_decision: "",
       comments: [],
       reviews: [],

@@ -33,6 +33,12 @@ pub struct PrInfo {
     pub url: String,
     pub state: PrState,
     pub is_draft: bool,
+    /// The PR's current head commit. GitHub's review decision — and every
+    /// review a details answer carries — applies to *this* commit: a push
+    /// moves it while the number stays put, so this is the other half of
+    /// "is the cached details answer still about this PR?" (DEV-84).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 /// Everything one `gh pr view` said about a worktree's PR: the status the app
@@ -104,9 +110,14 @@ impl GhPrView {
             url: self.url,
             state,
             is_draft: self.is_draft,
+            // The same head oid the lineage check reads below — surfaced
+            // rather than discarded, so the frontend can tell one version of
+            // the PR from the next (DEV-84).
+            version: self.head_ref_oid.clone(),
         };
         let details = checks::pr_details_from_view(GhPrDetailsWithComments {
             number: self.number as u64,
+            head_sha: self.head_ref_oid.clone(),
             title: self.title,
             body: self.body,
             author: self.author,
@@ -228,6 +239,9 @@ mod tests {
         assert_eq!(info.url, "https://github.com/x/y/pull/42");
         assert_eq!(info.state, PrState::Open);
         assert!(!info.is_draft);
+        // GitHub omitted `headRefOid`: "no evidence", not an empty string that
+        // would compare unequal to an equally absent `PrDetails.head_sha`.
+        assert_eq!(info.version, None);
         assert_eq!(head, None);
     }
 
@@ -251,7 +265,7 @@ mod tests {
 
     #[test]
     fn pr_view_from_json_reads_head_ref_oid() {
-        let (info, head, _) = pr_view_from_json(&full_json(
+        let (info, head, details) = pr_view_from_json(&full_json(
             "MERGED",
             false,
             Some("799cfd6903dfadd3aaef1effb3e6327db8379692"),
@@ -260,6 +274,17 @@ mod tests {
         assert_eq!(info.state, PrState::Merged);
         assert_eq!(
             head.as_deref(),
+            Some("799cfd6903dfadd3aaef1effb3e6327db8379692")
+        );
+        // The same oid reaches the frontend on both halves of the one answer:
+        // `PrInfo.version` is the status's copy, `PrDetails.head_sha` the
+        // details'. `detailsAreCurrent` compares them (DEV-84).
+        assert_eq!(
+            info.version.as_deref(),
+            Some("799cfd6903dfadd3aaef1effb3e6327db8379692")
+        );
+        assert_eq!(
+            details.head_sha.as_deref(),
             Some("799cfd6903dfadd3aaef1effb3e6327db8379692")
         );
     }
@@ -295,6 +320,10 @@ mod tests {
         assert_eq!(details.comments[0].body, "a thought");
         assert_eq!(details.comments[1].review_state, "CHANGES_REQUESTED");
         assert_eq!(details.reviews.len(), 1);
+        // No `headRefOid` in this answer: both halves stay `None` rather than
+        // being given a placeholder that could never match.
+        assert_eq!(info.version, None);
+        assert_eq!(details.head_sha, None);
     }
 
     #[test]

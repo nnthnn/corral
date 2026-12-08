@@ -123,6 +123,12 @@ export interface PrInfo {
   url: string;
   state: PrState;
   is_draft: boolean;
+  /** The PR's current head commit (`headRefOid`), or `null` when `gh` didn't
+   * report one. A push moves it without changing the number, and GitHub's
+   * review decision belongs to one head commit — so this is what says whether
+   * cached details (and the review decision they carry) still describe the PR
+   * as it is now (DEV-84). `null` is "no evidence", never "matches". */
+  version: string | null;
 }
 
 /** Everything one `gh pr view` said about a worktree's PR — the status the
@@ -171,6 +177,10 @@ export interface PrDetails {
    * consumer can tell whether they still belong to the PR that's open — a
    * branch can close a PR and open a new one under a new number. */
   number: number;
+  /** The head commit these details describe, from the same `gh pr view` that
+   * produced them — or `null` when `gh` didn't report one. Compared with
+   * `PrInfo.version` by `detailsAreCurrent` (DEV-84). */
+  head_sha: string | null;
   title: string;
   body: string;
   /** GitHub login of the PR's author. */
