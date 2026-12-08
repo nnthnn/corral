@@ -26,8 +26,8 @@ pub fn project_icon(project: String) -> Option<String> {
 ///
 /// `async` + `spawn_blocking` for the same reason as `create_worktree`:
 /// a non-async command runs inline on the GTK main thread, and this does real
-/// disk work (`git init` + commit) plus a keychain read, since registering
-/// reloads settings — which froze the whole UI for its duration.
+/// disk work (`git init` + commit plus the registry write), which froze the
+/// whole UI for its duration.
 #[tauri::command]
 pub async fn create_project(parent: String, name: String) -> Result<String, String> {
     let name = name.trim().to_string();
@@ -84,8 +84,8 @@ fn project_error(e: corral_core::Error, action: ProjectAction) -> String {
 /// Returns the derived name.
 ///
 /// `async` + `spawn_blocking` for the same reason as `create_project`: the
-/// empty-folder case runs `git init` + commit and registering reloads settings
-/// (a keyring read), none of which belongs on the GTK main thread.
+/// empty-folder case runs `git init` + commit, and either way the registry is
+/// read and rewritten, none of which belongs on the GTK main thread.
 #[tauri::command]
 pub async fn add_project(path: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -107,8 +107,8 @@ pub async fn add_project(path: String) -> Result<String, String> {
 /// `async` + `spawn_blocking` around all three phases, for the reason
 /// `merge_worktree` documents: `worktree::list()` runs a full `git status`
 /// scan for every worktree of every project (the same call `list_worktrees`
-/// was moved off the main thread for), and `unregister` rewrites the registry
-/// and reloads settings, which reads the OS keyring. The teardown in between
+/// was moved off the main thread for), and `unregister` is a locked
+/// read-modify-write of the project registry. The teardown in between
 /// is not free either — the session/note stores are flock-guarded file I/O,
 /// and killing a session waits on child processes — and an `async` command's
 /// body runs on a Tokio worker, so leaving it there would park that worker.

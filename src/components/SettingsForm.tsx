@@ -71,10 +71,15 @@ export function SettingsForm() {
   const [hasStoredLinearKey, setHasStoredLinearKey] = useState(
     initial.linear_api_key_set ?? false,
   );
-  // "Your system keychain" vs "owner-only file" — the backend picks at
-  // runtime, so the hint has to say which one is actually in play rather than
-  // claiming the stronger guarantee on every machine.
+  // Where the key actually lives ("owner-only file in corral's config
+  // directory"). Asked of the backend rather than hard-coded, so the hint
+  // can't drift from storage.
   const [linearKeyStorage, setLinearKeyStorage] = useState<string | null>(null);
+  // A key left in the pre-upgrade OS keychain, which this build can't read.
+  // Dismissal is per open (the panel unmounts the form), not persisted: a
+  // user who still can't search Linear sees the hint again. That's the point —
+  // it's the only explanation for Linear quietly 401-ing.
+  const [keychainWarning, setKeychainWarning] = useState(false);
   const [extraInstructions, setExtraInstructions] = useState(
     initial.extra_instructions,
   );
@@ -115,10 +120,24 @@ export function SettingsForm() {
   );
 
   useEffect(() => {
+    // The migration off the OS keychain left nothing to read, so a key stored
+    // there by an older build can't be recovered by reading it back. Say so
+    // rather than leaving the user with a Linear button that stops working and
+    // no explanation. Best-effort: a failed probe just omits the hint.
     invoke("linear_key_storage")
       .then(setLinearKeyStorage)
       .catch(() => setLinearKeyStorage(null));
+    invoke<"linear_key_in_system_keychain">("linear_key_in_system_keychain")
+      .then(setKeychainWarning)
+      .catch(() => setKeychainWarning(false));
   }, []);
+
+  /** Hide the "re-enter your key" hint for this open of Settings. Not
+   * persisted: a user who still can't search Linear should see the reason
+   * again next time, since it's the only explanation for Linear 401-ing. */
+  function dismissKeychainWarning() {
+    setKeychainWarning(false);
+  }
 
   /** Delete the stored Linear API key. Separate from Save because a blank key
    * field has to mean "unchanged" (the field is blank whenever a key is
@@ -622,13 +641,25 @@ export function SettingsForm() {
                 Remove key
               </Button>
             )}
+            {keychainWarning && !hasStoredLinearKey && (
+              <Button variant="ghost" onClick={dismissKeychainWarning}>
+                Dismiss
+              </Button>
+            )}
             <p className="hint">
               Enables the header's ticket button and the command palette's
               "Attach Linear ticket". Create a personal key under Linear →
               Settings → Security &amp; access → Personal API keys.{" "}
               {linearKeyStorage
                 ? `This key is ${linearKeyStorage}.`
-                : "Stored in your system keychain when one is available."}
+                : "Stored in an owner-only file in corral's config directory."}
+              {keychainWarning && !hasStoredLinearKey && (
+                <>
+                  {" "}
+                  A copy saved by an older build in the system keychain can't be
+                  read any more — enter the key again to restore it.
+                </>
+              )}
             </p>
           </div>
           <div className={styles.column}>

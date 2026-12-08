@@ -57,6 +57,64 @@ describe("SettingsPanel", () => {
     expect(screen.getByDisplayValue("18")).toBeInTheDocument();
   });
 
+  it("shows the storage hint the backend sends", async () => {
+    // The hint's wording lives in the backend (`secret::BACKEND_DESCRIPTION`);
+    // the sentence the user reads is pinned on that side. What this test pins
+    // is the wiring: whatever the command answers is what the form shows,
+    // verbatim — so a hard-coded sentence creeping back into the component
+    // (or the two drifting apart) fails here.
+    const storage = "saved in an owner-only file (test wording)";
+    mockInvoke({
+      linear_key_storage: async () => storage,
+    });
+    useStore.setState((s) => ({
+      settingsOpen: true,
+      settings: { ...s.settings, linear_api_key_set: true },
+    }));
+    render(<SettingsPanel />);
+    expect(
+      await screen.findByText(`This key is ${storage}.`, { exact: false }),
+    ).toBeInTheDocument();
+  });
+
+  it("asks the user to re-enter a key left in the old system keychain", async () => {
+    // macOS only: the backend answers whether a pre-upgrade build left the key
+    // in the login Keychain, which this build can't read. Without the hint,
+    // Linear search just starts 401-ing with no explanation.
+    mockInvoke({
+      linear_key_in_system_keychain: async () => true,
+    });
+    useStore.setState((s) => ({
+      settingsOpen: true,
+      settings: { ...s.settings, linear_api_key_set: false },
+    }));
+    render(<SettingsPanel />);
+    expect(
+      await screen.findByText(/enter the key again to restore it/),
+    ).toBeInTheDocument();
+
+    // Dismissing hides it until the panel is opened again.
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(
+      screen.queryByText(/enter the key again to restore it/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says nothing about the keychain when no old key is left behind", async () => {
+    mockInvoke({
+      linear_key_in_system_keychain: async () => false,
+    });
+    useStore.setState((s) => ({
+      settingsOpen: true,
+      settings: { ...s.settings, linear_api_key_set: false },
+    }));
+    render(<SettingsPanel />);
+    expect(
+      await screen.findByText(/This key is|Stored in an owner-only file/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/enter the key again/)).not.toBeInTheDocument();
+  });
+
   it("lists the selectable harnesses without the retired OpenCode v1", () => {
     useStore.setState((s) => ({ settingsOpen: true, settings: s.settings }));
     render(<SettingsPanel />);

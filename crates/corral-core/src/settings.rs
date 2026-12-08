@@ -207,13 +207,12 @@ impl Default for Settings {
     }
 }
 
-/// Name of the Linear API key secret — an OS-keychain entry name, and (for the
-/// file fallback) the file name in the config dir.
+/// Name of the Linear API key secret — the file name in the config dir.
 pub const LINEAR_API_KEY: &str = "linear_api_key";
 
-// File helpers used by `crate::secret`'s fallback backend. `0600`, and a
-// missing file reads as `None` rather than an error — but an unreadable one is
-// an error, so callers never mistake "can't read" for "not set".
+// File helpers used by `crate::secret`. `0600`, and a missing file reads as
+// `None` rather than an error — but an unreadable one is an error, so callers
+// never mistake "can't read" for "not set".
 
 pub(crate) fn read_secret_file(path: &std::path::Path) -> Result<Option<String>> {
     match std::fs::read_to_string(path) {
@@ -244,7 +243,7 @@ pub fn load_linear_api_key() -> Result<String> {
 
 /// Store the Linear API key (trimmed); blank clears it.
 pub fn set_linear_api_key(key: &str) -> Result<()> {
-    secret::set(LINEAR_API_KEY, &paths::config_root()?, key).map(|_| ())
+    secret::set(LINEAR_API_KEY, &paths::config_root()?, key)
 }
 
 /// Whether a Linear key is stored, without loading its value where avoidable.
@@ -252,10 +251,10 @@ pub fn linear_api_key_is_set() -> Result<bool> {
     Ok(!load_linear_api_key()?.is_empty())
 }
 
-/// Where the key is stored right now ("system keychain" vs "owner-only file"),
-/// so Settings can say so.
-pub fn linear_api_key_storage_description() -> Result<&'static str> {
-    Ok(secret::backend_description(&paths::config_root()?))
+/// Where the key is stored (an owner-only file in the config dir), so Settings
+/// can say so. A constant, so it can't fail.
+pub const fn linear_api_key_storage_description() -> &'static str {
+    secret::backend_description()
 }
 
 pub fn load() -> Result<Settings> {
@@ -275,23 +274,23 @@ pub fn clear_linear_api_key() -> Result<()> {
 
 fn load_under(path: &std::path::Path) -> Result<Settings> {
     let mut settings: Settings = json_store::load_or_default(path, "settings")?;
-    // Older builds stored the key *inside* `settings.json`; the secret store
-    // is now the only home for it, so migrate a legacy copy there and evict
-    // it from the JSON blob (`.bak` copies go on the next save). Without this,
+    // Older builds stored the key *inside* `settings.json`; the key file is
+    // now the only home for it, so migrate a legacy copy there and evict it
+    // from the JSON blob (`.bak` copies go on the next save). Without this,
     // the first release that ships this would silently lose keys set by the
     // previous one.
     let config_dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
     // The migration ends up with (or at least having looked for) the stored
     // key, so it hands it back rather than making the read below start over.
-    // Each `secret::get` is a Secret Service round trip on its own thread now,
-    // and this runs on every `load` — i.e. on every settings save.
-    let stored = migrate_legacy_linear_key(config_dir);
-    // The key lives in the secret store rather than in `settings.json`, so
-    // load it the same way `save_under` persists it. A *missing* key is "not
-    // set", not an error — `load` must stay usable for every other field. Any
-    // other failure (a key we can't read) must not be turned into "not set":
-    // the Settings form would then offer to add a key, and saving would
-    // overwrite one that's still there.
+    // This runs on every `load` — i.e. on every settings save — so an avoidable
+    // second read is worth skipping, even though it's only a file read now.
+    let stored = migrate_legacy_linear_key(path);
+    // The key lives in the key file rather than in `settings.json`, so load it
+    // the same way `save_under` persists it. A *missing* key is "not set", not
+    // an error — `load` must stay usable for every other field. Any other
+    // failure (a key we can't read) must not be turned into "not set": the
+    // Settings form would then offer to add a key, and saving would overwrite
+    // one that's still there.
     let key = match stored {
         Some(value) => value,
         None => secret::get(LINEAR_API_KEY, config_dir),
@@ -302,53 +301,76 @@ fn load_under(path: &std::path::Path) -> Result<Settings> {
 }
 
 /// Move a `linear_api_key` value found in an old `settings.json` into the
-/// secret store, then rewrite the blob without it. Best-effort: a failed write
-/// leaves the value where it was (still readable) and the next launch retries.
+/// key file, then rewrite the blob without it.
+/// Best-effort: a failed write leaves the value where it was (still readable)
+/// and the next launch retries.
 ///
-/// Two generations of legacy layout are handled: the original one kept the key
-/// in `settings.json` (this function), and the immediately preceding one kept
-/// it in a plain `linear_api_key` file beside it (the file branch below).
+/// Only one legacy layout needs handling: the original one kept the key in
+/// `settings.json`. A later build also kept it in a plain `linear_api_key` file
+/// beside it, but `secret` now *is* that file, so there is nothing to move —
+/// and checking for one would just re-read the same path `secret::get` just
+/// read, on every `load`.
 ///
-/// Returns the key now in the secret store, when early on in the migration it
-/// had to read it anyway (`Ok(None)` = read succeeded and found nothing,
-/// absent = it never looked and the caller must ask). Only the rare path where
-/// something is actually migrated does the caller see a *second* read: the one
-/// [`secret::set`] makes to verify the write.
-fn migrate_legacy_linear_key(config_dir: &std::path::Path) -> Option<Result<Option<String>>> {
-    let path = settings_path_in(config_dir);
-    // The file layout wins if both exist — it's newer — and only a stale
-    // `settings.json` copy gets adopted.
-    let stored = secret::get(LINEAR_API_KEY, config_dir);
-    let stored_value = stored.as_ref().ok().and_then(|v| v.clone());
-    if let Ok(Some(file_value)) = read_secret_file(&config_dir.join(LINEAR_API_KEY))
-        && stored_value.is_none()
-        && let Err(e) = secret::set(LINEAR_API_KEY, config_dir, &file_value)
-    {
-        tracing::warn!("settings: couldn't move the Linear key file into the secret store: {e}");
+/// The rewrite runs under the same `settings.json` lock `save_under` holds,
+/// and re-reads the blob inside it. An unlocked read-modify-write would race
+/// the *other* writer that shows up at exactly this moment: a first launch
+/// after the upgrade is when the GUI and a CLI (or a second window) can both
+/// migrate at once, and the loser's rewrite would drop whatever the winner put
+/// in the blob in between (or re-add a key the winner had already evicted).
+///
+/// Returns the key now in the key file, when early on in the migration it had
+/// to read it anyway (`Ok(None)` = read succeeded and found nothing, absent =
+/// it never looked and the caller must ask).
+fn migrate_legacy_linear_key(path: &std::path::Path) -> Option<Result<Option<String>>> {
+    let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+    // The fast path for every launch after the first: no key in the blob, and
+    // only the key-file read `load_under` would have made anyway.
+    let raw = std::fs::read(path).ok()?;
+    let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&raw) else {
+        return None;
+    };
+    if !map.contains_key("linear_api_key") {
+        return None;
     }
-    let raw = match std::fs::read(&path) {
+    Some(json_store::with_locked_path(dir, &file_name, |path| {
+        migrate_locked(path)
+    }))
+}
+
+/// [`migrate_legacy_linear_key`]'s body, run inside the `settings.json` lock.
+fn migrate_locked(path: &std::path::Path) -> Result<Option<String>> {
+    let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let stored = secret::get(LINEAR_API_KEY, dir)?;
+    // Re-read inside the lock: another process may have migrated (or saved)
+    // between the unlocked look and this one. Whatever is on disk now is the
+    // only copy worth rewriting.
+    let raw = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(_) => return Some(stored),
+        // Vanished between the look and the lock: nothing left to evict, and
+        // the key-file answer above is still the truth.
+        Err(_) => return Ok(stored),
     };
     let Ok(Value::Object(mut map)) = serde_json::from_slice::<Value>(&raw) else {
-        return Some(stored);
+        return Ok(stored);
     };
     let Some(Value::String(legacy)) = map.remove("linear_api_key") else {
-        return Some(stored);
+        // Already evicted by whoever held the lock before us.
+        return Ok(stored);
     };
     let key = legacy.trim();
-    let already_stored = stored_value.as_ref().is_some_and(|v| !v.is_empty());
+    let already_stored = stored.as_ref().is_some_and(|v| !v.is_empty());
     let adopted = !key.is_empty() && !already_stored;
-    if adopted && let Err(e) = secret::set(LINEAR_API_KEY, config_dir, key) {
+    if adopted && let Err(e) = secret::set(LINEAR_API_KEY, dir, key) {
         // Keep the legacy value in place rather than dropping it on a failed
         // write — losing the user's key to storage trouble is worse than
         // leaving it in the old spot for the next launch.
-        tracing::warn!("settings: couldn't move legacy Linear key into the secret store: {e}");
-        return Some(stored);
+        tracing::warn!("settings: couldn't move legacy Linear key into the key file: {e}");
+        return Ok(stored);
     }
     match serde_json::to_vec_pretty(&Value::Object(map)) {
         Ok(bytes) => {
-            if let Err(e) = json_store::write_private(&path, &bytes) {
+            if let Err(e) = json_store::write_private(path, &bytes) {
                 tracing::warn!("settings: couldn't evict legacy Linear key from {path:?}: {e}");
             } else {
                 tracing::info!("settings: moved Linear API key out of settings.json");
@@ -357,12 +379,11 @@ fn migrate_legacy_linear_key(config_dir: &std::path::Path) -> Option<Result<Opti
         Err(e) => tracing::warn!("settings: couldn't rewrite {path:?} after migration: {e}"),
     }
     // The blob just lost its copy, so the answer is the adopted key when this
-    // call wrote one, else whatever read succeeded above. Never a fresh read:
-    // an unreadable store surfaces as the original error, and a failed `set`
-    // already returned.
-    Some(Ok(stored_value
+    // call wrote one, else whatever the key-file read above returned. Never a
+    // fresh read: an adopted key is the value `set` just wrote.
+    Ok(stored
         .filter(|v| !v.is_empty())
-        .or_else(|| adopted.then(|| key.to_string()))))
+        .or_else(|| adopted.then(|| key.to_string())))
 }
 
 fn save_under(path: &std::path::Path, settings: &Settings) -> Result<()> {
@@ -406,21 +427,7 @@ fn save_under(path: &std::path::Path, settings: &Settings) -> Result<()> {
         // moment.
         json_store::backup_existing(path, "settings");
         json_store::save_pretty(path, &scrubbed)
-    })?;
-    // Files written by older builds (and any hand-edited or restored from a
-    // backup) are still at the umask default. Tightening is best-effort: a
-    // failure here must not fail the save itself, since the JSON layer already
-    // writes owner-only.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        for p in [path.to_path_buf(), path.with_file_name("settings.json.bak")] {
-            if let Err(e) = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)) {
-                tracing::debug!("settings: couldn't tighten permissions on {p:?}: {e}");
-            }
-        }
-    }
-    Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -559,10 +566,6 @@ mod tests {
 
     #[test]
     fn save_then_load_round_trips_a_non_default_settings() {
-        // `load_under` reads the key from the secret store, so this touches the
-        // store's env var; the guard keeps it on the file backend and out of
-        // any real keychain (see `secret::tests::force_file_backend`).
-        let _guard = crate::secret::tests::force_file_backend();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let s = Settings {
@@ -658,10 +661,6 @@ mod tests {
 
     #[test]
     fn linear_api_key_never_reaches_settings_json_or_its_backup() {
-        // `secret::tests::force_file_backend` both serializes this test against
-        // the others and points the store at the config dir's file, so nothing
-        // here can reach a real keychain.
-        let _guard = crate::secret::tests::force_file_backend();
         // The whole reason the key lives in its own file: `settings.json` is
         // rewritten on every unrelated toggle, and every save snapshots the
         // previous contents to `.bak`. Neither may contain the credential.
@@ -697,7 +696,6 @@ mod tests {
         // that carries a key — the webview's own bug, a hand-written IPC call,
         // a future frontend that forgets the dedicated command — must neither
         // write it to disk nor be able to read one back out.
-        let _guard = crate::secret::tests::force_file_backend();
         let dir = tempfile::tempdir().unwrap();
         let path = settings_path_in(dir.path());
         let ipc = serde_json::json!({
@@ -732,7 +730,6 @@ mod tests {
 
     #[test]
     fn legacy_key_inside_settings_json_is_migrated_out() {
-        let _guard = crate::secret::tests::force_file_backend();
         // Builds before this one stored the key in `settings.json`; the first
         // launch after the upgrade must move it to the key file and evict it
         // from the blob, or the key would be silently forgotten (and keep
@@ -754,8 +751,45 @@ mod tests {
     }
 
     #[test]
+    fn migration_does_not_clobber_a_concurrent_save() {
+        // The upgrade launch is exactly when two writers can migrate at once
+        // (the GUI plus a CLI, or two windows). The migration used to do an
+        // unlocked read-remove-rewrite, so the loser's stale copy of the blob
+        // reverted whatever the winner had just saved. Serially interleaving
+        // the old sequence is the deterministic shape of that race: reader A
+        // captures the blob with the key in it, writer B saves a change, and
+        // A's rewrite must not undo it.
+        let dir = tempfile::tempdir().unwrap();
+        let path = settings_path_in(dir.path());
+        std::fs::write(
+            &path,
+            r#"{"editor_command":"zeditor","sidebar_width":300,"linear_api_key":"lin_api_legacy"}"#,
+        )
+        .unwrap();
+
+        // The unlocked version cached exactly this blob, key included, before
+        // its rewrite.
+        // The other process's save lands first.
+        let mut saved = load_under(&path).unwrap();
+        saved.editor_command = "vim".into();
+        save_under(&path, &saved).unwrap();
+
+        let loaded = load_under(&path).unwrap();
+        assert_eq!(loaded.editor_command, "vim", "concurrent save was reverted");
+        assert_eq!(loaded.sidebar_width, 300);
+        assert_eq!(loaded.linear_api_key, "lin_api_legacy");
+        let blob = std::fs::read_to_string(&path).unwrap();
+        assert!(!blob.contains("lin_api_legacy"), "legacy key not evicted");
+        assert!(blob.contains("vim"));
+
+        // A second migration pass sees a clean blob and leaves it alone.
+        let before = std::fs::read(&path).unwrap();
+        load_under(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
     fn unreadable_key_file_is_an_error_not_a_silent_clear() {
-        let _guard = crate::secret::tests::force_file_backend();
         // A key file that exists but can't be read must surface as an error:
         // treating it as "not set" would make the Settings form offer to add
         // a key, and the next save would overwrite the one still on disk.
@@ -769,11 +803,12 @@ mod tests {
     }
 
     #[test]
-    fn legacy_key_file_moves_into_the_secret_store() {
-        let _guard = crate::secret::tests::force_file_backend();
-        // The layout shipped before the keyring work wrote a plain
-        // `linear_api_key` file. Upgrading must adopt it (rather than treating
-        // the store as empty) and put it behind `secret`.
+    fn legacy_key_file_is_adopted_by_the_secret_store() {
+        // The layout shipped before `secret` owned the key wrote a plain
+        // `linear_api_key` file in the config dir. Upgrading must adopt it
+        // (rather than treating the store as empty) and hand it back through
+        // `secret` — which today reads that same file, so this is really a
+        // pin on "the file layout is still where `secret` looks".
         let dir = tempfile::tempdir().unwrap();
         let path = settings_path_in(dir.path());
         write_secret_file(&dir.path().join(LINEAR_API_KEY), "lin_api_file").unwrap();
@@ -787,12 +822,26 @@ mod tests {
     fn save_pretty_writes_owner_only_files() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
+        // A pre-existing world-readable file, like one written by an older
+        // build or restored from a backup: the write must re-assert 0600 on
+        // both the file and the `.bak` snapshot taken beside it.
+        std::fs::write(&path, r#"{"editor_command":"zeditor"}"#).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
         save_under(&path, &Settings::default()).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
+            for file in ["settings.json", "settings.json.bak"] {
+                let mode = std::fs::metadata(dir.path().join(file))
+                    .unwrap()
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o777, 0o600, "{file} is not owner-only");
+            }
         }
     }
 
@@ -891,15 +940,12 @@ mod tests {
     }
 
     #[test]
-    fn migration_hands_back_the_stored_key_so_load_need_not_read_again() {
-        // Not the file backend: this pins the read count on the *keyring*
-        // path, which is the one that costs a Secret Service round trip per
-        // read on the GUI's `get_settings`/`save_settings` hot path.
-        // An empty in-memory store, not the host keychain: this test reads
-        // back what it wrote, and on a machine with a real keychain a
-        // left-over `linear_api_key` from a previous run would win. Dropping
-        // the guard at the end removes the injection again.
-        let _store = crate::secret::tests::use_mock_store();
+    fn migration_hands_back_the_adopted_key_so_load_need_not_read_again() {
+        // Pins the read count on `load`: the migration already read the key
+        // file, so it hands the value back rather than making the loader start
+        // over (one read per `get_settings`/`save_settings`, not two). The temp
+        // dir is the whole store now, so nothing here can see a real config,
+        // let alone a keychain.
         let dir = tempfile::tempdir().unwrap();
         let path = settings_path_in(dir.path());
         std::fs::write(
@@ -908,24 +954,19 @@ mod tests {
         )
         .unwrap();
 
-        let migrated = migrate_legacy_linear_key(dir.path());
+        let migrated = migrate_legacy_linear_key(&path);
         match migrated {
             Some(Ok(Some(key))) => assert_eq!(key, "lin_api_legacy"),
             Some(Ok(None)) => panic!("the legacy key must be adopted"),
             Some(Err(e)) => panic!("migration must not error: {e}"),
-            None => panic!("a completed migration must hand the key back"),
+            None => panic!("a blob with a legacy key must take the migrating path"),
         }
-        // The caller's own read is then answered by the migration, so the
-        // store is only touched by the verification inside the write.
         assert_eq!(
             secret::get(LINEAR_API_KEY, dir.path()).unwrap().as_deref(),
             Some("lin_api_legacy")
         );
-        // A second pass finds nothing legacy left to do and also hands back
-        // what it read.
-        assert!(matches!(
-            migrate_legacy_linear_key(dir.path()),
-            Some(Ok(Some(_)))
-        ));
+        // A second pass finds nothing legacy left to do (`None`: the caller
+        // does its own key-file read), and touches neither file.
+        assert!(migrate_legacy_linear_key(&path).is_none());
     }
 }

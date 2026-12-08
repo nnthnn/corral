@@ -301,15 +301,14 @@ There is deliberately **no macOS job in `ci.yml`**: it would never run, and a
 green check that silently means "macOS was never compiled" is worse than none.
 `cfg(target_os = "macos")` code is therefore only compiled when someone builds
 on a Mac — keep that in mind when touching `process.rs`, `caffeinate.rs`, or
-`shell_env.rs`. That gap has already hidden two real breaks: `corral-core` links
-tokio only for Linux, so `secret::tests` failed to compile on macOS until tokio
-became a test-only dependency; and `settings::tests` used
-`keyring_core::set_default_store` to install a mock, which corral never consults
-(`secret_store::registration` builds the platform store directly) — so the test
-silently used the real login Keychain. The lesson both times: **a test that
-assumes the host will behave a certain way needs to control it, not hope for
-it.** Read the store through `secret::tests::use_mock_store`, not keyring-core's
-global.
+`shell_env.rs`. That gap has already hidden real breaks: `corral-core` linked
+tokio only for Linux, so `secret::tests` failed to compile on macOS; and
+`settings::tests` once installed a mock with `keyring_core::set_default_store`,
+which the keyring backend never consulted, so the test silently used the real
+login Keychain. The lesson both times: **a test that assumes the host will
+behave a certain way needs to control it, not hope for it.** Today `secret` is
+plain file I/O against the config dir passed in, so a test's `tempfile::tempdir`
+*is* the whole store — no mock, no env var, nothing on the host to control.
 
 `kill_opencode2_children`'s marker test is the second case, and the most
 instructive. It asks "can `ps -E` see a marker-bearing process?", which on
@@ -340,27 +339,21 @@ see: matching was a plain substring, so killing session `abc` also killed
   secret goes through `secret::set/get/clear` with the config dir, never into
   `settings.json` (which is re-serialized on every toggle and snapshotted to
   `.bak`). Every store file and backup is written `0600`.
-- **The Linux keyring backend must never run on a thread with a Tokio runtime
-  already active.** `zbus`'s blocking API blocks the calling thread on its own
-  process-wide runtime, so calling it from a Tauri command panicked on the very
-  first `invoke()` — "Cannot start a runtime from within a runtime" when the
-  call happens on a Tokio worker, "Cannot drop a runtime in a context where
-  blocking is not allowed" (`tokio/src/runtime/blocking/shutdown.rs`) when a
-  runtime built on that thread is dropped. `Runtime::new()` also *inherits*
-  the ambient handle, so wrapping the call in `new_current_thread` didn't fix
-  it, and neither did `spawn_blocking`. `secret.rs::on_keyring_thread` now
-  runs every OS-store call on a fresh `std::thread` (no ambient runtime, and
-  nowhere near a runtime worker that a keychain prompt would stall).
-  `secret::tests::os_store_calls_survive_a_tokio_worker_thread` pins this —
-  it fails with the exact panic above if the guard is removed. Any *new* call
-  into `zbus` (or `secret_service`) must go through a thread like that, not
-  straight from a command, an `async` block, or a spawned task.
+- **`Settings` must never regain a credential field.** The one exception is
+  `linear_api_key`/`linear_api_key_set`, which exist so Settings can say
+  whether a key is stored; the value itself only crosses that boundary through
+  `secret`. `rs-credential-inline` reports any credential-shaped field outside
+  `Settings`; its four current hits are audited exceptions (opencode's
+  per-launch generated server password in `browser_host.rs` ×2 and
+  `corral-core/src/opencode.rs`, plus the `CORRAL_OC2_TOKEN` process marker in
+  `commands/session.rs`) and the rule's `SG-COVERS` count pins them, so a new
+  one fails `just lint`.
 - **`create_project` (and anything else doing real work) must be `async` +
   `spawn_blocking`.** A non-`async` `#[tauri::command]` body runs inline on
   the GTK main thread (`create_ipc_handler` → `on_message` →
-  `run_invoke_handler`), so disk/git/keychain work freezes the whole UI.
+  `run_invoke_handler`), so disk/git work freezes the whole UI.
   `create_project` was one of these: `git init` + commit + a settings reload
-  (which reads the keychain) ran inline, which is what exposed the panic above.
+  ran inline.
   The sweep since then covers the other settings/credential commands
   (`get_settings`, `save_settings`, `linear_key_storage`), project lifecycle
   (`add_project`, and `remove_project` — whose `worktree::list()` is the same
@@ -368,12 +361,11 @@ see: matching was a plain substring, so killing session `abc` also killed
   `rename_worktree`.
   - **An `async` command's body is a Tokio task, so `spawn_blocking` is not
     optional there either** — anything blocking left in the body stalls a
-    pool worker for its duration, and on Linux that includes every
-    `secret::*` call (a Secret Service round trip that can wait on an unlock
-    prompt). `save_settings` therefore puts its `sync_caffeinate` reload
-    *inside* the `spawn_blocking` closure rather than after it, and
-    `remove_project`'s per-worktree teardown (killing children, then the
-    flock-guarded session/note stores) is a `spawn_blocking` body of its own.
+    pool worker for its duration. `save_settings` therefore puts its
+    `sync_caffeinate` reload *inside* the `spawn_blocking` closure rather than
+    after it, and `remove_project`'s per-worktree teardown (killing children,
+    then the flock-guarded session/note stores) is a `spawn_blocking` body of
+    its own.
     That's why the three registries (`SessionRegistry`, `provision::Registry`,
     `run::Registry`) are cheaply cloneable via `handle()`: a `State` borrow
     can't cross into the closure, a clone can.
@@ -705,25 +697,20 @@ see: matching was a plain substring, so killing session `abc` also killed
 - **Rust/TS invariants that clippy and Biome can't express are ast-grep rules**
   in `rules/`, configured by `sgconfig.yml`, run by `just conventions` /
   `conventions-test` / `conventions-check` and folded into `just lint`. Each
-  rule encodes one gotcha above (the keyring thread hop, no credentials in
-  `Settings`, `xterm-fit` needs `content-box`) and each guards a failure that
-  is silent — the build is green and the bug is platform- or layout-specific.
+  rule encodes one gotcha above (no credential fields outside `secret`'s
+  store, no credentials in `Settings`, `xterm-fit` needs `content-box`) and
+  each guards a failure that is silent — the build is green and the bug is
+  platform- or layout-specific.
   Two anti-vacuity checks matter as much as the rules: `conventions-test`
   asserts ast-grep reports *exactly* the `// BAD` lines in
-  `rules/__fixtures__/` (no more, no fewer), and `conventions-check` asserts
-  each rule's `SG-COVERS` anchor still exists in the tree — because ast-grep
-  exits 0 both for "clean" and for "matched nothing", so a rule that drifted
-  off the code looks identical to a passing one. `rules/README.md` has the
-  exit-code table and the rule-language quirks each rule was shaped by. All
-  three skip cleanly (not fail) when ast-grep is missing, since CI doesn't
-  install it — a contributor without it loses the automation, not the rule.
-- **The hop onto a fresh keyring thread is internal to
-  `corral-core::secret`.** Every public `secret::*` call does its own
-  `on_keyring_thread` hop, which is why calling one from an `async` command
-  body is safe and why "wrap it in `spawn_blocking`" now applies to *new*
-  keyring code rather than to every call site. What stays load-bearing is that
-  the hop itself can't be reached from a thread with an ambient runtime —
-  `rs-keyring-hop-on-runtime` pins that, and `secret::tests` pins the panic.
+  `rules/__fixtures__/` (no more, no fewer, scanned with that fixture's own
+  rule), and `conventions-check` asserts each rule's `SG-COVERS` anchor still
+  exists in the tree — because ast-grep exits 0 both for "clean" and for
+  "matched nothing", so a rule that drifted off the code looks identical to a
+  passing one. `rules/README.md` has the exit-code table and the
+  rule-language quirks each rule was shaped by. All three skip cleanly (not
+  fail) when ast-grep is missing, since CI doesn't install it — a contributor
+  without it loses the automation, not the rule.
 - **Biome auto-enables React-specific lint rules** (`useExhaustiveDependencies`,
   `useHookAtTopLevel`, `noArrayIndexKey`) because it detects `react`/`react-dom`
   in `package.json` — no config needed, don't re-enable manually.
@@ -906,13 +893,14 @@ not in a repo file. As of the latest work, implemented:
   The API key is a credential and is handled differently from every other
   setting: it is `#[serde(skip)]`, never crosses the IPC boundary, and the
   `linear_*` commands read it backend-side. `corral-core::secret` stores it in
-  the OS credential store (Secret Service via zbus on Linux, Keychain on
-  macOS, Credential Manager on Windows) and falls back to a `0600` file in the
-  config dir when none is available — which is routine on Linux, so the
-  fallback is load-bearing, not an error path. `CORRAL_SECRET_FILE_ONLY=1`
-  forces the file backend (tests use it so they never touch a real keychain).
-  Support is deliberately Linux/macOS/Windows only; other Unix targets get the
-  file fallback.
+  an owner-only (`0600`) file in the config dir. It used to prefer the OS
+  credential store and fall back to that file; the store was dropped because
+  corral's macOS builds are ad-hoc signed, so every rebuild changed the
+  binary's code identity and macOS asked for the login password again before
+  it would let a new build read the key. The file is the honest common
+  denominator: no keychain prompt, no Secret Service on Linux (where a
+  headless/bare-WM session often has none), one threat model everywhere — the
+  key stays out of `settings.json`/`.bak` and is unreadable by other users.
 - **Per-project settings**, per-worktree free-text notes (sidebar subtitle,
   untracked), and desktop notifications (with cowboy flair 🤠). Provisioning
   files and the setup command are configured per project; the setup command

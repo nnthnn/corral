@@ -7,14 +7,15 @@
 # has drifted off the tree matches nothing — which looks exactly like a clean
 # tree. Each rule declares its evidence in a header line:
 #
-#   SG-COVERS: <path> | <literal> | <glob|0>
+#   SG-COVERS: <path> | <literal> | <count>
 #
 #     <path>     a file that must exist
 #     <literal>  text that file must still contain — the anchor the rule is
 #                written against (a fn name, an attribute, a class utility)
-#     <glob>|0   scanning <glob> with this rule must report >= 1 hit, or
-#                exactly 0 (for a rule that is *supposed* to be silent on its
-#                own source; use `0` and leave <glob> empty)
+#     <count>    how many hits the rule must report on the whole tree (`0` for
+#                a rule that is *supposed* to be silent on its own source; any
+#                other number for a rule whose current hits are audited
+#                exceptions, each explained in the rule's header)
 #
 # A rule without an `SG-COVERS:` line must report at least one hit somewhere in
 # the scanned paths.
@@ -120,10 +121,22 @@ for rule in rules/*.yml; do
       fi
       ;;
     *)
-      n="$(hit_count "$rule" "$expect")"
-      if [ "$n" -eq 0 ]; then
-        fail_rule "$name" "expected matches in $expect but matched nothing"
-      fi
+      # A count: how many hits the real tree is expected to have. This is the
+      # evidence for a rule that deliberately matches some audited exceptions
+      # (each documented in the rule's header), where "0 or 1" would accept a
+      # new, unreviewed one silently.
+      case "$expect" in
+        *[!0-9]*)
+          fail_rule "$name" "SG-COVERS expects \"$expect\" — not a count" \
+            "(see rules/README.md)"
+          ;;
+        *)
+          if [ "$hits" -ne "$expect" ]; then
+            fail_rule "$name" "reports $hits hit(s) on the real tree; SG-COVERS" \
+              "pins exactly $expect — an audited exception was added or removed"
+          fi
+          ;;
+      esac
       ;;
   esac
 done
