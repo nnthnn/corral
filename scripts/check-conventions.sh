@@ -128,8 +128,8 @@ for rule in rules/*.yml; do
       # new, unreviewed one silently.
       case "$expect" in
         *[!0-9]*)
-          fail_rule "$name" "SG-COVERS expects \"$expect\" — not a count, a" \
-            "path, or 0 (see rules/README.md)"
+          fail_rule "$name" "SG-COVERS expects \"$expect\" — not a count" \
+            "(see rules/README.md)"
           ;;
         *)
           if [ "$hits" -ne "$expect" ]; then

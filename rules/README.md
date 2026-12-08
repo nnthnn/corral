@@ -53,16 +53,15 @@ declares its evidence in a header line, and `scripts/check-conventions.sh`
 verifies it:
 
 ```
-# SG-COVERS: <path> | <literal> | <glob|0>
+# SG-COVERS: <path> | <literal> | <count>
 ```
 
 - `<path>` — a file that must exist,
 - `<literal>` — text it must still contain (the anchor the rule is written
   against),
-- `<glob>`, `0`, or another count — scanning that path with the rule must
-  report ≥ 1 hit, or exactly that many on the real tree (`0` for a rule that is
-  *supposed* to be silent there; any other number for a rule whose current hits
-  are audited exceptions, each explained in the rule's header).
+- `<count>` — how many hits the rule must report on the real tree (`0` for a
+  rule that is *supposed* to be silent there; any other number for a rule whose
+  current hits are audited exceptions, each explained in the rule's header).
 
 A rule with no `SG-COVERS:` line must report at least one hit somewhere in
 `crates src-tauri/src src`.
@@ -72,9 +71,12 @@ A rule with no `SG-COVERS:` line must report at least one hit somewhere in
 1. Write the YAML in `rules/`, starting its comment with the `AGENTS.md`
    sentence it enforces and the bug that motivated it.
 2. Add an `SG-COVERS:` line saying what proves it still matches real code.
-3. Add a fixture to `rules/__fixtures__/`, named after the rule's id minus its
-   `rs-`/`ts-` prefix (`rs-credential-inline` → `credential-inline.rs`),
-   marking offending lines `// BAD` and near-misses `// GOOD`. The fixture is
+3. Add a fixture to `rules/__fixtures__/`, named so the rule's id contains its
+   bare name (`rs-credential-inline` → `credential-inline.rs`,
+   `ts-xterm-fit-with-border-box` → `xterm-fit.tsx`), marking offending lines
+   `// BAD` and near-misses `// GOOD`. `test-conventions.sh` resolves the rule
+   by that substring and fails if it finds zero or several, so a renamed or
+   deleted rule can't leave a fixture vouching for nothing. The fixture is
    scanned with **its own rule only**, so a `GOOD` line that a sibling rule
    reports is fine.
 4. `just conventions-test && just conventions-check` before `just conventions`.

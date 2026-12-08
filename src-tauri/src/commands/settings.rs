@@ -38,13 +38,12 @@ pub async fn save_settings(
 /// file in the config dir. Settings shows this instead of implying storage
 /// corral doesn't have.
 ///
-/// `async` + `spawn_blocking` for consistency with the other settings
-/// commands (and so a future backend that does I/O keeps its shape).
+/// Synchronous on purpose: the answer is a compile-time constant, so there is
+/// no I/O to keep off the GTK main thread and no reason to hop a Tokio worker.
+/// (The other settings commands need `spawn_blocking` because they read and
+/// write files; this one stopped doing that when the file became the only
+/// secret backend.)
 #[tauri::command]
-pub async fn linear_key_storage() -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(corral_core::settings::linear_api_key_storage_description)
-        .await
-        .map_err(|e| e.to_string())?
-        .map(str::to_string)
-        .str_err()
+pub fn linear_key_storage() -> &'static str {
+    corral_core::settings::linear_api_key_storage_description()
 }

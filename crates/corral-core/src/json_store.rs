@@ -112,6 +112,13 @@ pub fn save_pretty<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 
 /// Write `bytes` to `path` with owner-only permissions (`0600` on Unix).
 /// Used for stores that may contain credentials, and for their backups.
+///
+/// The mode is set twice on purpose. `OpenOptions::mode` only applies when the
+/// file is *created*, so an existing file opened with `truncate` keeps
+/// whatever mode it already had — a key file left by an older build, or
+/// written by something else under a loose umask, would stay world-readable
+/// across every rewrite. `set_permissions` afterwards makes the `0600` claim
+/// true for the file as it is now, not just for one we happened to create.
 pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -122,6 +129,11 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     use std::io::Write;
     options.open(path)?.write_all(bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
     Ok(())
 }
 

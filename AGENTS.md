@@ -344,8 +344,10 @@ see: matching was a plain substring, so killing session `abc` also killed
   whether a key is stored; the value itself only crosses that boundary through
   `secret`. `rs-credential-inline` reports any credential-shaped field outside
   `Settings`; its four current hits are audited exceptions (opencode's
-  generated server password and the `CORRAL_OC2_TOKEN` process marker) and the
-  rule's `SG-COVERS` count pins them, so a new one fails `just lint`.
+  per-launch generated server password in `browser_host.rs` ×2 and
+  `corral-core/src/opencode.rs`, plus the `CORRAL_OC2_TOKEN` process marker in
+  `commands/session.rs`) and the rule's `SG-COVERS` count pins them, so a new
+  one fails `just lint`.
 - **`create_project` (and anything else doing real work) must be `async` +
   `spawn_blocking`.** A non-`async` `#[tauri::command]` body runs inline on
   the GTK main thread (`create_ipc_handler` → `on_message` →

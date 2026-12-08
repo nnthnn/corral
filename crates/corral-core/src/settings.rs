@@ -243,7 +243,7 @@ pub fn load_linear_api_key() -> Result<String> {
 
 /// Store the Linear API key (trimmed); blank clears it.
 pub fn set_linear_api_key(key: &str) -> Result<()> {
-    secret::set(LINEAR_API_KEY, &paths::config_root()?, key).map(|_| ())
+    secret::set(LINEAR_API_KEY, &paths::config_root()?, key)
 }
 
 /// Whether a Linear key is stored, without loading its value where avoidable.
@@ -252,9 +252,9 @@ pub fn linear_api_key_is_set() -> Result<bool> {
 }
 
 /// Where the key is stored (an owner-only file in the config dir), so Settings
-/// can say so.
-pub fn linear_api_key_storage_description() -> Result<&'static str> {
-    Ok(secret::backend_description(&paths::config_root()?))
+/// can say so. A constant, so it can't fail.
+pub const fn linear_api_key_storage_description() -> &'static str {
+    secret::backend_description()
 }
 
 pub fn load() -> Result<Settings> {
@@ -304,9 +304,11 @@ fn load_under(path: &std::path::Path) -> Result<Settings> {
 /// secret store, then rewrite the blob without it. Best-effort: a failed write
 /// leaves the value where it was (still readable) and the next launch retries.
 ///
-/// Two generations of legacy layout are handled: the original one kept the key
-/// in `settings.json` (this function), and the immediately preceding one kept
-/// it in a plain `linear_api_key` file beside it (the file branch below).
+/// Only one legacy layout needs handling: the original one kept the key in
+/// `settings.json`. A later build also kept it in a plain `linear_api_key` file
+/// beside it, but `secret` now *is* that file, so there is nothing to move —
+/// and checking for one would just re-read the same path `secret::get` just
+/// read, on every `load`.
 ///
 /// Returns the key now in the secret store, when early on in the migration it
 /// had to read it anyway (`Ok(None)` = read succeeded and found nothing,
@@ -315,16 +317,8 @@ fn load_under(path: &std::path::Path) -> Result<Settings> {
 /// [`secret::set`] makes to verify the write.
 fn migrate_legacy_linear_key(config_dir: &std::path::Path) -> Option<Result<Option<String>>> {
     let path = settings_path_in(config_dir);
-    // The file layout wins if both exist — it's newer — and only a stale
-    // `settings.json` copy gets adopted.
     let stored = secret::get(LINEAR_API_KEY, config_dir);
     let stored_value = stored.as_ref().ok().and_then(|v| v.clone());
-    if let Ok(Some(file_value)) = read_secret_file(&config_dir.join(LINEAR_API_KEY))
-        && stored_value.is_none()
-        && let Err(e) = secret::set(LINEAR_API_KEY, config_dir, &file_value)
-    {
-        tracing::warn!("settings: couldn't move the Linear key file into the secret store: {e}");
-    }
     let raw = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(_) => return Some(stored),

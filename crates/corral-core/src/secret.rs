@@ -21,7 +21,7 @@
 //!   platforms honest about having the same threat model.
 //!
 //! What the file guarantees is the claim this module makes and the UI repeats
-//! (see [`Backend::description`]): the key is not in `settings.json`, which is
+//! (see [`backend_description`]): the key is not in `settings.json`, which is
 //! rewritten on every unrelated toggle and snapshotted to `.bak` beside it, and
 //! the file itself is readable only by the owner (`0600`, [`crate::settings`]
 //! writes it). It does *not* isolate the key from other programs running as
@@ -36,23 +36,6 @@ use std::path::Path;
 
 use crate::error::Result;
 
-/// Where a secret is actually stored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Backend {
-    /// `~/.config/corral/<name>` with `0600` permissions.
-    File,
-}
-
-impl Backend {
-    /// Human-readable wording for Settings, so the UI can be honest about
-    /// where the secret actually lives.
-    pub fn description(self) -> &'static str {
-        match self {
-            Backend::File => "saved in an owner-only file in corral's config directory (mode 0600)",
-        }
-    }
-}
-
 /// Read a secret by name, or `None` when nothing is stored.
 pub fn get(name: &str, config_dir: &Path) -> Result<Option<String>> {
     crate::settings::read_secret_file(&secret_path(config_dir, name))
@@ -60,13 +43,12 @@ pub fn get(name: &str, config_dir: &Path) -> Result<Option<String>> {
 }
 
 /// Store `value` under `name`. A blank value clears, as it always has.
-pub fn set(name: &str, config_dir: &Path, value: &str) -> Result<Backend> {
+pub fn set(name: &str, config_dir: &Path, value: &str) -> Result<()> {
     let value = value.trim();
     if value.is_empty() {
-        return clear(name, config_dir).map(|_| Backend::File);
+        return clear(name, config_dir);
     }
-    crate::settings::write_secret_file(&secret_path(config_dir, name), value)?;
-    Ok(Backend::File)
+    crate::settings::write_secret_file(&secret_path(config_dir, name), value)
 }
 
 /// Forget a secret. Idempotent: "remove key" must succeed when there is
@@ -75,15 +57,14 @@ pub fn clear(name: &str, config_dir: &Path) -> Result<()> {
     crate::settings::remove_secret_file(&secret_path(config_dir, name))
 }
 
-/// Which backend would be used right now — for Settings' "where is this
-/// stored" hint. Triggers no writes and never clears anything.
-pub fn backend(_config_dir: &Path) -> Backend {
-    Backend::File
-}
+/// Wording for Settings' "where is this stored" hint, so the UI can be honest
+/// about where the secret actually lives. A constant: there is one backend.
+pub const BACKEND_DESCRIPTION: &str =
+    "saved in an owner-only file in corral's config directory (mode 0600)";
 
-/// [`backend`]'s wording, for surfacing in the UI.
-pub fn backend_description(config_dir: &Path) -> &'static str {
-    backend(config_dir).description()
+/// [`BACKEND_DESCRIPTION`], for surfacing in the UI.
+pub const fn backend_description() -> &'static str {
+    BACKEND_DESCRIPTION
 }
 
 fn secret_path(config_dir: &Path, name: &str) -> std::path::PathBuf {
@@ -99,10 +80,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
 
         assert_eq!(get("linear_api_key", dir.path()).unwrap(), None);
-        assert_eq!(
-            set("linear_api_key", dir.path(), " lin_api_x ").unwrap(),
-            Backend::File
-        );
+        set("linear_api_key", dir.path(), " lin_api_x ").unwrap();
         assert_eq!(
             get("linear_api_key", dir.path()).unwrap().as_deref(),
             Some("lin_api_x")
@@ -130,6 +108,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn overwriting_a_loose_file_tightens_its_permissions() {
+        // `0600` is the module's whole guarantee, and `OpenOptions::mode` only
+        // applies when the file is *created*: a key file left behind by an
+        // older build, or written by something else with a loose umask, kept
+        // its mode across every rewrite. A write must re-assert it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("linear_api_key");
+            std::fs::write(&path, "lin_api_old\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o644
+            );
+
+            set("linear_api_key", dir.path(), "lin_api_new").unwrap();
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "a rewrite must not inherit an existing file's mode"
+            );
+            assert_eq!(
+                get("linear_api_key", dir.path()).unwrap().as_deref(),
+                Some("lin_api_new")
+            );
+        }
+    }
+
+    #[test]
     fn setting_an_empty_value_clears() {
         let dir = tempfile::tempdir().unwrap();
         set("linear_api_key", dir.path(), "lin_api_z").unwrap();
@@ -141,7 +150,8 @@ pub(crate) mod tests {
     fn backend_description_names_the_file_not_a_keychain() {
         // Settings repeats this sentence verbatim; a stale "system keychain"
         // here would promise storage that does not exist any more.
-        let text = backend_description(Path::new("/tmp/corral"));
+        let text = backend_description();
+        assert_eq!(text, BACKEND_DESCRIPTION);
         assert!(text.contains("owner-only file"), "{text}");
         assert!(!text.contains("keychain"), "{text}");
     }
