@@ -10,14 +10,18 @@
 #   * `fail-fast = false` keeps going past the first failure, so one run shows
 #     every broken test instead of one per invocation;
 #   * it reports per-test timing, which matters because a few tests here are
-#     slow for environmental reasons rather than CPU ones (PTY, the keyring
-#     thread hop, process-table scans).
+#     slow for environmental reasons rather than CPU ones (PTY, process-table
+#     scans).
 #
-# Retries are scoped narrowly and deliberately. A test that depends on the host
-# answering a question — "does the OS keychain work?" — can fail because the
-# *machine* can't answer, not because corral is wrong. Retrying distinguishes
-# that from a real regression without hiding one: a genuine failure fails every
-# attempt. Anything that tests corral's own logic should never be in this list.
+# Retries are scoped narrowly and deliberately, and the list is empty today.
+# The rule they follow: a test that depends on the *host* answering a question
+# can fail because the machine can't answer, not because corral is wrong, and
+# retrying separates that from a real regression without hiding one (a genuine
+# failure fails every attempt). Anything that tests corral's own logic must
+# never be added. `secret::tests` used to be here — it touched the platform
+# keychain, which prompts or hangs depending on machine state. The keychain is
+# gone (the Linear key lives in an owner-only file), so those tests are plain
+# file I/O in a tempdir and belong to corral's logic.
 #
 # Deliberately NOT retried: `kill_opencode2_children`'s marker test needs
 # `ps -E` to expose a spawned process's environment, which a loose test binary
@@ -27,9 +31,3 @@
 status-level = "slow"
 slow-timeout = { period = "5s", terminate-after = 12 }
 fail-fast = false
-
-# The OS credential store. `CORRAL_SECRET_FILE_ONLY=1` keeps most unit tests off
-# the real keychain, but the thread-hop tests still touch the platform.
-[[profile.default.overrides]]
-filter = 'test(secret)'
-retries = 1

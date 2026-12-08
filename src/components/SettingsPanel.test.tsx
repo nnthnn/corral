@@ -57,6 +57,26 @@ describe("SettingsPanel", () => {
     expect(screen.getByDisplayValue("18")).toBeInTheDocument();
   });
 
+  it("says the Linear key lives in the owner-only file", async () => {
+    // The backend answers this on mount; the wording is the promise the UI
+    // makes about storage (no keychain, so no prompt after a rebuild). The
+    // test asserts what the backend *sends*, not a hard-coded sentence in the
+    // component, so the two can't drift apart.
+    mockInvoke({
+      linear_key_storage: async () =>
+        "saved in an owner-only file in corral's config directory (mode 0600)",
+    });
+    useStore.setState((s) => ({
+      settingsOpen: true,
+      settings: { ...s.settings, linear_api_key_set: true },
+    }));
+    render(<SettingsPanel />);
+    expect(
+      await screen.findByText(/This key is saved in an owner-only file/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/keychain/i)).not.toBeInTheDocument();
+  });
+
   it("lists the selectable harnesses without the retired OpenCode v1", () => {
     useStore.setState((s) => ({ settingsOpen: true, settings: s.settings }));
     render(<SettingsPanel />);

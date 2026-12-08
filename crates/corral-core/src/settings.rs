@@ -757,10 +757,12 @@ mod tests {
     }
 
     #[test]
-    fn legacy_key_file_moves_into_the_secret_store() {
-        // The layout shipped before the keyring work wrote a plain
-        // `linear_api_key` file. Upgrading must adopt it (rather than treating
-        // the store as empty) and put it behind `secret`.
+    fn legacy_key_file_is_adopted_by_the_secret_store() {
+        // The layout shipped before `secret` owned the key wrote a plain
+        // `linear_api_key` file in the config dir. Upgrading must adopt it
+        // (rather than treating the store as empty) and hand it back through
+        // `secret` — which today reads that same file, so this is really a
+        // pin on "the file layout is still where `secret` looks".
         let dir = tempfile::tempdir().unwrap();
         let path = settings_path_in(dir.path());
         write_secret_file(&dir.path().join(LINEAR_API_KEY), "lin_api_file").unwrap();
