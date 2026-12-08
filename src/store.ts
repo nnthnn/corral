@@ -48,6 +48,13 @@ export const DEFAULT_SETTINGS: Settings = {
   linear_api_key_set: false,
 };
 
+/** `AppState.github`: a capability plus the project it answers for. */
+export interface GithubSlot {
+  /** The project asked about, or `null` for the machine-wide probe. */
+  project: string | null;
+  cap: GithubCapability;
+}
+
 export type TabId = "agent" | "run" | "setup" | "pr" | "diff" | "file";
 
 export interface Toast {
@@ -123,13 +130,13 @@ export interface AppState {
    * land the user on the row that explains the problem; `SettingsForm` clears
    * it once it has scrolled. */
   settingsSection: "github" | null;
-  /** This app-run's answer to "can GitHub work here?" for the *selected*
-   * worktree's project, or `null` until the probe answers. Filled by
-   * `refreshGithubCapability` (lib/github.ts) on selection and when Settings
-   * opens; read by the header warning, the PR pane's empty state and the
-   * "Prepare a PR" pre-flight. Machine-wide and repo-independent when Settings
-   * asks, so a `no_remote` here is only ever about a real repo (DEV-69). */
-  github: GithubCapability | null;
+  /** The most recent "can GitHub work here?" answer, tagged with the project
+   * it was asked about (`null` = the machine-wide question Settings asks).
+   * Filled by `refreshGithubCapability` (lib/github.ts) on selection and when
+   * Settings opens. It is one slot and probes settle out of order, so a
+   * worktree-facing surface must read it through `githubFor(slot, project)` —
+   * never as if it described whatever worktree is selected now (DEV-69). */
+  github: GithubSlot | null;
   /** `true` when the compositor/WM did not grant real window decorations
    * (e.g. Hyprland) — set once at startup by `bootstrap()`. Drives whether
    * `WindowControls` renders its own minimize/maximize/close buttons. */

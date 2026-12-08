@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GithubCapability } from "../types";
 import {
   fetchGithubCapability,
+  forgetGithubCapability,
+  githubFor,
   githubHasTarget,
   githubHeadline,
   githubIsProblem,
@@ -25,6 +27,8 @@ const cap = (over: Partial<GithubCapability> = {}): GithubCapability => ({
 
 beforeEach(() => {
   mockInvoke.mockReset();
+  // The reuse window is module state; every test starts from a cold cache.
+  forgetGithubCapability();
 });
 
 const remote = { status: { has_remote: true } };
@@ -133,6 +137,62 @@ describe("githubPrHint", () => {
     expect(
       githubPrHint(cap({ state: "missing" }), { status: null }, false),
     ).toBeNull();
+  });
+});
+
+describe("capability reuse", () => {
+  it("shares one in-flight probe per question and reuses its answer", async () => {
+    mockInvoke.mockResolvedValue(cap());
+    // Two surfaces asking at once (the pane's empty state and the tab notice
+    // both mount on selection) are one question.
+    const [a, b] = await Promise.all([
+      fetchGithubCapability("corral"),
+      fetchGithubCapability("corral"),
+    ]);
+    expect(a).toEqual(b);
+    // Selecting the same worktree again inside the reuse window must not cost
+    // another IPC round trip: this is the per-switch cost the reviewer found.
+    await fetchGithubCapability("corral");
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("never shares an answer across projects — `no_remote` is per repo", async () => {
+    mockInvoke.mockImplementation((_cmd, args) =>
+      Promise.resolve(
+        cap({ state: args?.project === "local" ? "no_remote" : "ready" }),
+      ),
+    );
+    expect((await fetchGithubCapability("local")).state).toBe("no_remote");
+    expect((await fetchGithubCapability("corral")).state).toBe("ready");
+    expect(mockInvoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks again after an explicit forget, so Re-check can see a sign-in", async () => {
+    mockInvoke.mockResolvedValue(cap({ state: "unauthenticated" }));
+    await fetchGithubCapability();
+    forgetGithubCapability();
+    mockInvoke.mockResolvedValue(cap());
+    expect((await fetchGithubCapability()).state).toBe("ready");
+    expect(mockInvoke).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("githubFor", () => {
+  const slot = (project: string | null) => ({ project, cap: cap() });
+
+  it("answers only for the project the slot was asked about", () => {
+    expect(githubFor(slot("corral"), "corral")?.state).toBe("ready");
+    expect(githubFor(slot("corral"), "backend")).toBeNull();
+  });
+
+  it("does not let the machine-wide answer stand in for a project", () => {
+    // Settings' answer is about the machine; a worktree's repo may still have
+    // no GitHub remote, or a different remote entirely.
+    expect(githubFor(slot(null), "corral")).toBeNull();
+  });
+
+  it("is null before anything has answered", () => {
+    expect(githubFor(null, "corral")).toBeNull();
   });
 });
 

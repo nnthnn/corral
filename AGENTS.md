@@ -428,6 +428,17 @@ see: matching was a plain substring, so killing session `abc` also killed
   never once `prRecordKnown` has an answer), the header warning, and the
   "Prepare a PR" pre-flight (blocks only `missing`/`unauthenticated`/`broken`,
   not an unprobed machine — the agent may be racing a sign-in).
+  - **`AppState.github` is one slot, so it is tagged with the project it
+    answers for** (`{ project: string | null, cap }`, `null` = the machine-wide
+    question). Probes settle out of order — worktree A's can land after the
+    user is on B — so a worktree-facing surface must read it through
+    `githubFor(slot, project)` and never assume it describes the current
+    selection. Settings reads the slot directly, because it is the surface
+    that deliberately shows the machine-wide answer.
+  - `fetchGithubCapability` reuses an answer for 60s **per question**
+    (`inFlight`/`settled` maps keyed by project), because selection asks on
+    every switch; `forgetGithubCapability()` is what Settings' Re-check calls
+    so "I just ran `gh auth login`" is not answered from that window.
 - **Notifications on Linux:** do NOT gate `sendNotification` on the JS
   permission API (`isPermissionGranted`/`requestPermission`) — on Linux desktop
   it reports "not granted" even though the DBus send works. Request permission

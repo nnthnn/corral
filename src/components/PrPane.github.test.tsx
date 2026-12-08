@@ -98,11 +98,14 @@ describe("PrPane when GitHub is unavailable", () => {
       worktrees: [wt],
       selectedId: "corral/hulling",
       github: {
-        state: "missing",
-        path: null,
-        version: null,
-        detail: "Not found on PATH. Install it from https://cli.github.com.",
-        account: null,
+        project: "corral",
+        cap: {
+          state: "missing",
+          path: null,
+          version: null,
+          detail: "Not found on PATH. Install it from https://cli.github.com.",
+          account: null,
+        },
       },
     });
     await renderSettled();
@@ -115,12 +118,15 @@ describe("PrPane when GitHub is unavailable", () => {
       worktrees: [wt],
       selectedId: "corral/hulling",
       github: {
-        state: "unauthenticated",
-        path: "/usr/bin/gh",
-        version: "2.105.0",
-        detail:
-          "Installed at /usr/bin/gh but not signed in. Run `gh auth login`.",
-        account: null,
+        project: "corral",
+        cap: {
+          state: "unauthenticated",
+          path: "/usr/bin/gh",
+          version: "2.105.0",
+          detail:
+            "Installed at /usr/bin/gh but not signed in. Run `gh auth login`.",
+          account: null,
+        },
       },
     });
     await renderSettled();
@@ -134,11 +140,14 @@ describe("PrPane when GitHub is unavailable", () => {
       worktrees: [wt],
       selectedId: "corral/hulling",
       github: {
-        state: "ready",
-        path: "/usr/bin/gh",
-        version: "2.105.0",
-        detail: "Signed in.",
-        account: "octocat",
+        project: "corral",
+        cap: {
+          state: "ready",
+          path: "/usr/bin/gh",
+          version: "2.105.0",
+          detail: "Signed in.",
+          account: "octocat",
+        },
       },
     });
     await renderSettled();
@@ -156,11 +165,14 @@ describe("PrPane when GitHub is unavailable", () => {
         ["corral/hulling", { read: { info: PR_INFO, details } }],
       ]),
       github: {
-        state: "unauthenticated",
-        path: "/usr/bin/gh",
-        version: null,
-        detail: "…",
-        account: null,
+        project: "corral",
+        cap: {
+          state: "unauthenticated",
+          path: "/usr/bin/gh",
+          version: null,
+          detail: "…",
+          account: null,
+        },
       },
     });
     await renderSettled();

@@ -109,6 +109,6 @@ describe("GithubSection", () => {
     );
     // The store's answer moves with the row, so the tab's notice and the
     // header warning stop contradicting it.
-    expect(useStore.getState().github?.state).toBe("ready");
+    expect(useStore.getState().github?.cap.state).toBe("ready");
   });
 });

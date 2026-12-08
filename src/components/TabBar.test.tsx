@@ -321,11 +321,14 @@ describe("TabBar GitHub notice", () => {
       worktrees: [remoteWt],
       selectedId: "corral/hulling",
       github: {
-        state: "missing",
-        path: null,
-        version: null,
-        detail: "Not found on PATH.",
-        account: null,
+        project: "corral",
+        cap: {
+          state: "missing",
+          path: null,
+          version: null,
+          detail: "Not found on PATH.",
+          account: null,
+        },
       },
     });
     render(<TabBar />);
@@ -338,11 +341,14 @@ describe("TabBar GitHub notice", () => {
       worktrees: [remoteWt],
       selectedId: "corral/hulling",
       github: {
-        state: "unauthenticated",
-        path: "/usr/bin/gh",
-        version: "2.105.0",
-        detail: "Not signed in.",
-        account: null,
+        project: "corral",
+        cap: {
+          state: "unauthenticated",
+          path: "/usr/bin/gh",
+          version: "2.105.0",
+          detail: "Not signed in.",
+          account: null,
+        },
       },
     });
     render(<TabBar />);
@@ -364,11 +370,14 @@ describe("TabBar GitHub notice", () => {
       ],
       selectedId: "corral/hulling",
       github: {
-        state,
-        path: "/usr/bin/gh",
-        version: "2.105.0",
-        detail: "",
-        account: null,
+        project: "corral",
+        cap: {
+          state,
+          path: "/usr/bin/gh",
+          version: "2.105.0",
+          detail: "",
+          account: null,
+        },
       },
     });
     const { container } = render(<TabBar />);
@@ -385,11 +394,14 @@ describe("TabBar GitHub notice", () => {
       selectedId: "corral/hulling",
       prByWtId: new Map([["corral/hulling", { read: null }]]),
       github: {
-        state: "missing",
-        path: null,
-        version: null,
-        detail: "",
-        account: null,
+        project: "corral",
+        cap: {
+          state: "missing",
+          path: null,
+          version: null,
+          detail: "",
+          account: null,
+        },
       },
     });
     render(<TabBar />);

@@ -23,7 +23,7 @@ import {
   fetchPrChecks,
   markPrReady,
 } from "../lib/checks";
-import { githubPrHint } from "../lib/github";
+import { githubFor, githubPrHint } from "../lib/github";
 import {
   isLivePr,
   prDetailsMissing,
@@ -529,7 +529,9 @@ export function PrPane({
   // leaves whatever was there when the read errored — so the mere existence
   // of a record says nothing about whether GitHub is reachable. What decides
   // it here is whether a PR is actually on screen, which is `prInfo` below.
-  const githubCap = useStore((s) => s.github);
+  // `githubFor` (not `s.github`): the slot holds whichever project answered
+  // last, and this pane must not caption this worktree with another's verdict.
+  const githubCap = useStore((s) => githubFor(s.github, wt.project));
   const githubWhy = githubPrHint(githubCap, wt, false);
   // Which refresh owns the pane. Only the newest one may record its outcome:
   // an earlier fetch still in flight — a tab deactivated and reactivated, or

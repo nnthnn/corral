@@ -4,7 +4,12 @@ import { orderProjects, wtId } from "../utils";
 import { selectWorktree } from "./actions";
 import { startAgent } from "./agent-actions";
 import { loadAll } from "./data";
-import { githubHeadline, githubNeedsGh, openGithubSettings } from "./github";
+import {
+  githubFor,
+  githubHeadline,
+  githubNeedsGh,
+  openGithubSettings,
+} from "./github";
 import { resolvePr, syncPr } from "./pr";
 import { toggleSetting } from "./settings";
 import { invoke } from "./tauri";
@@ -310,7 +315,9 @@ export async function askAgentToPreparePullRequest(
   // add one) and an unprobed machine both proceed, because by the time the
   // agent reaches `gh pr create`, a freshly-installed and signed-in CLI
   // (which is exactly what the user may be doing in another window) works.
-  const cap = initial.github;
+  // `githubFor`, not the raw slot: an answer for some *other* project must not
+  // block this worktree's preparation.
+  const cap = githubFor(initial.github, wt.project);
   if (cap && githubNeedsGh(cap)) {
     showError(`${githubHeadline(cap)} — fix it in Settings, then try again.`);
     openGithubSettings();

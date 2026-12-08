@@ -2,6 +2,7 @@ import { Check, ExternalLink, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   fetchGithubCapability,
+  forgetGithubCapability,
   githubHeadline,
   githubIsProblem,
   githubStatusLine,
@@ -39,17 +40,21 @@ export function GithubSection() {
 
   const recheck = useCallback(async () => {
     setChecking(true);
-    // Deliberately not `fetchGithubCapability`: the point of the button is "I
-    // just ran `gh auth login`, look again". The backend's own probe cache is
-    // 60s, so a re-check inside that window reports the same (still-correct)
-    // verdict; a sign-in made after it shows up. A failed probe leaves the
-    // last answer on screen rather than blanking the row.
+    // The point of "Re-check" is "I just ran `gh auth login`, look again", so
+    // this must not go through `fetchGithubCapability`'s reuse window: ask the
+    // command directly. (The backend's own `gh` probe cache is 60s, so a
+    // re-check inside that window reports the same, still-correct verdict; a
+    // sign-in made after it shows up. A failed probe leaves the last answer on
+    // screen rather than blanking the row.)
+    forgetGithubCapability();
     try {
       const fresh = await invoke("github_capability", { project: null });
       setCap(fresh);
-      // Keep the store's answer in step, so the PR tab's notice and the
-      // header warning don't keep arguing with this row.
-      useStore.setState({ github: fresh });
+      // Keep the store's machine-wide answer in step, so the PR tab's notice
+      // and the header warning don't keep arguing with this row. Tagged
+      // `null` (the machine-wide question) so no worktree reads it as its
+      // own project's verdict — those ask per project.
+      useStore.setState({ github: { project: null, cap: fresh } });
     } catch (err) {
       console.error("github_capability failed:", err);
     } finally {

@@ -26,6 +26,7 @@ import {
   stopAgent,
 } from "../lib/agent-actions";
 import {
+  githubFor,
   githubHeadline,
   githubPrHint,
   openGithubSettings,
@@ -123,7 +124,7 @@ export function MainHead() {
  * `gh`, or a `no_remote` repo. The notice only speaks once the probe has
  * answered, so it can't flash on every worktree switch. */
 function GithubWarning({ wt }: { wt: Worktree }) {
-  const cap = useStore((s) => s.github);
+  const cap = useStore((s) => githubFor(s.github, wt.project));
   const prKnown = useStore((s) => prRecordKnown(wt, s.prByWtId));
   const why = githubPrHint(cap, wt, prKnown);
   if (!why) return null;

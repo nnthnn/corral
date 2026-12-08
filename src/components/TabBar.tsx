@@ -3,7 +3,7 @@ import { GitPullRequest, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { closeTab } from "../lib/actions";
 import { checksArePending } from "../lib/checks";
-import { githubHeadline, githubPrHint } from "../lib/github";
+import { githubFor, githubHeadline, githubPrHint } from "../lib/github";
 import { prRecordKnown, resolvePr } from "../lib/pr";
 import {
   currentWt,
@@ -46,7 +46,9 @@ export function TabBar() {
   // that can't otherwise be reached without a PR. The rule is the shared
   // `githubPrHint`, derived here from the same three inputs `PrPane` asks
   // `useGithubPrHint` for, so the notice and the pane can't disagree.
-  const githubCap = useStore((s) => s.github);
+  const githubCap = useStore((s) =>
+    wt ? githubFor(s.github, wt.project) : null,
+  );
   const prKnown = useStore((s) => (wt ? prRecordKnown(wt, s.prByWtId) : false));
   const githubWhy = wt ? githubPrHint(githubCap, wt, prKnown) : null;
   const prChecksPending = useStore((s) =>

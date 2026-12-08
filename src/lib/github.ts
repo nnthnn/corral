@@ -1,4 +1,4 @@
-import { useStore } from "../store";
+import { type AppState, useStore } from "../store";
 import type { GhState, GithubCapability } from "../types";
 import { invoke } from "./tauri";
 
@@ -72,24 +72,56 @@ export function githubIsProblem(state: GhState): boolean {
   return state !== "ready" && state !== "no_remote";
 }
 
-/** In-flight dedupe: the PR pane's empty state, Settings and the prepare flow
- * can all ask at once, and each call is a few subprocesses on the backend
- * (cached there for a minute, so this only saves the IPC round trip). */
-let pending: Promise<GithubCapability> | null = null;
+/** Probes in flight, keyed by project (the empty string is the machine-wide
+ * one), so two surfaces asking the same question at once share an answer and
+ * one, and repeated answers are reused for a moment rather than re-asked on
+ * every worktree switch. A `github_capability` call is cheap on the backend
+ * (the `gh` probe itself is cached for a minute), but it still crosses IPC and
+ * walks the repo's remotes — and `syncSelectedWorktree` asks on every
+ * selection. */
+const inFlight = new Map<string, Promise<GithubCapability>>();
+const settled = new Map<string, { at: number; cap: GithubCapability }>();
+
+/** How long a settled per-question answer is reused on the frontend. Matches
+ * the backend's own `gh` probe TTL: past it, the backend would re-probe
+ * anyway, so there is nothing newer to skip. */
+const ANSWER_TTL_MS = 60_000;
+
+/** The cache key for a probe: one per project (or the machine). Kept next to
+ * `fetchGithubCapability` so `forgetGithubCapability` invalidates exactly what
+ * the fetch would have used. */
+function probeKey(project?: string): string {
+  return project ?? "";
+}
+
+/** Drop every cached answer, so the next fetch really asks the backend. Used
+ * by Settings' Re-check: the point of that button is "I just ran `gh auth
+ * login`, look again", and the frontend's reuse window would otherwise hold
+ * the old verdict for up to `ANSWER_TTL_MS` before the (equally short) backend
+ * cache took over. */
+export function forgetGithubCapability(): void {
+  settled.clear();
+}
 
 /** Probe GitHub availability for `project` (or the machine, when omitted).
  * Never rejects: a probe corral can't complete is reported as an unknown
  * capability, so a UI surface shows its normal state instead of an error that
- * says nothing. */
+ * says nothing.
+ *
+ * Answers are shared while in flight and reused for `ANSWER_TTL_MS` after —
+ * per question, never across projects, since a per-project answer carries the
+ * repo-level `no_remote` downgrade and sharing it would leak one repo's
+ * verdict onto another. */
 export function fetchGithubCapability(
   project?: string,
 ): Promise<GithubCapability> {
-  if (pending && project === undefined) {
-    // Only the machine-wide probe is shared: a per-project one carries a
-    // different answer's `no_remote` downgrade, so sharing it would leak one
-    // repo's verdict onto another.
-    return pending;
+  const key = probeKey(project);
+  const cached = settled.get(key);
+  if (cached && Date.now() - cached.at < ANSWER_TTL_MS) {
+    return Promise.resolve(cached.cap);
   }
+  const shared = inFlight.get(key);
+  if (shared) return shared;
   // `Promise.resolve()` around the call on purpose: the return value is
   // unwrapped before use (a quick install/selection path can produce it
   // synchronously), and a host that hands back `undefined` — a mocked
@@ -113,10 +145,14 @@ export function fetchGithubCapability(
       };
       return unknown;
     })
+    .then((found) => {
+      settled.set(key, { at: Date.now(), cap: found });
+      return found;
+    })
     .finally(() => {
-      if (project === undefined) pending = null;
+      if (inFlight.get(key) === call) inFlight.delete(key);
     });
-  if (project === undefined) pending = call;
+  inFlight.set(key, call);
   return call;
 }
 
@@ -126,16 +162,36 @@ export function openGithubSettings(): void {
   useStore.setState({ settingsOpen: true, settingsSection: "github" });
 }
 
-/** Probe `project`'s GitHub availability into `AppState.github`. Fired on
- * worktree selection (`syncSelectedWorktree`) and when Settings opens; not
- * awaited by either, since every surface that reads it has a neutral state
- * for `null`. A newer probe simply overwrites an older one — the answer is
- * machine-wide except for the repo-level `no_remote` downgrade, and the most
- * recent question is the one on screen. */
+/** Probe `project`'s GitHub availability into `AppState.github`, tagged with
+ * the project it describes. Fired on worktree selection
+ * (`syncSelectedWorktree`) and when Settings opens; not awaited by either,
+ * since every surface that reads it has a neutral state for `null`.
+ *
+ * The tag is what makes the store's one slot safe to share: a probe for
+ * worktree A can settle after the user has moved to worktree B, and B's
+ * surfaces must not explain themselves with A's verdict (`githubFor` is the
+ * read side). A newer probe for the *same* project overwrites an older one;
+ * the newer question is the one on screen. */
 export function refreshGithubCapability(project?: string): void {
   void fetchGithubCapability(project).then((cap) => {
-    useStore.setState({ github: cap });
+    useStore.setState({ github: { project: project ?? null, cap } });
   });
+}
+
+/** The capability `AppState.github` holds, but only when it was asked about
+ * `project` — `null` while a different project's answer is in the slot (or
+ * before any answer). Surfaces explaining a worktree read this rather than
+ * `s.github` directly, so a stale answer can't describe the wrong repo.
+ *
+ * Asking about the *machine* (`project` omitted) is tagged `null` and matches
+ * no project: Settings reads the slot without this gate, because it is the
+ * one surface that deliberately shows the machine-wide cache. */
+export function githubFor(
+  slot: AppState["github"],
+  project: string,
+): GithubCapability | null {
+  if (!slot || slot.project !== project) return null;
+  return slot.cap;
 }
 
 /** The "why is there no PR tab?" hint for a selected worktree, or `null` when

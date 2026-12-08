@@ -1,5 +1,6 @@
 import { GitPullRequest } from "lucide-react";
 import {
+  githubFor,
   githubHeadline,
   githubNeedsGh,
   githubPrHint,
@@ -20,7 +21,7 @@ import { Button } from "./Button";
  * app-run wrote is a live answer, while the coarse poll's `pr_state` can be
  * minutes old and says nothing about whether a read is failing (DEV-69). */
 export function useGithubPrHint(wt: Worktree): GithubCapability | null {
-  const cap = useStore((s) => s.github);
+  const cap = useStore((s) => githubFor(s.github, wt.project));
   const prKnown = useStore((s) => prRecordKnown(wt, s.prByWtId));
   return githubPrHint(cap, wt, prKnown);
 }

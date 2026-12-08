@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { GithubSlot } from "../store";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { MainHead } from "./MainHead";
@@ -233,17 +234,28 @@ describe("MainHead GitHub warning", () => {
     status: { has_remote: true } as Worktree["status"],
   };
 
+  /** `AppState.github` holds one answer plus the project it describes. */
+  function slot(
+    state: "ready" | "missing" | "unauthenticated" | "broken" | "no_remote",
+    project: string | null = "corral",
+  ): GithubSlot {
+    return {
+      project,
+      cap: {
+        state,
+        path: "/usr/bin/gh",
+        version: "2.105.0",
+        detail: state === "ready" ? "Signed in." : "Not signed in.",
+        account: state === "ready" ? "octocat" : null,
+      },
+    };
+  }
+
   it("warns in the worktree's own chrome when gh can't be used, and offers the fix", () => {
     useStore.setState({
       worktrees: [remoteWt],
       selectedId: "corral/hulling",
-      github: {
-        state: "unauthenticated",
-        path: "/usr/bin/gh",
-        version: "2.105.0",
-        detail: "Not signed in.",
-        account: null,
-      },
+      github: slot("unauthenticated"),
     });
     render(<MainHead />);
     fireEvent.click(screen.getByTitle(/GitHub CLI not signed in/));
@@ -259,13 +271,30 @@ describe("MainHead GitHub warning", () => {
     useStore.setState({
       worktrees: [remoteWt],
       selectedId: "corral/hulling",
-      github: {
-        state: "ready",
-        path: "/usr/bin/gh",
-        version: "2.105.0",
-        detail: "Signed in.",
-        account: "octocat",
-      },
+      github: slot("ready"),
+    });
+    const { container } = render(<MainHead />);
+    expect(container.querySelector('[title*="GitHub"]')).toBeNull();
+  });
+
+  it("does not describe this worktree with another project's verdict", () => {
+    // A probe for `backend` can settle after the user moved to `corral`;
+    // showing its "not signed in" over corral would be a lie about a repo
+    // nothing has asked about yet.
+    useStore.setState({
+      worktrees: [remoteWt],
+      selectedId: "corral/hulling",
+      github: slot("unauthenticated", "backend"),
+    });
+    const { container } = render(<MainHead />);
+    expect(container.querySelector('[title*="GitHub"]')).toBeNull();
+  });
+
+  it("ignores the machine-wide answer too — it says nothing about this repo", () => {
+    useStore.setState({
+      worktrees: [remoteWt],
+      selectedId: "corral/hulling",
+      github: slot("unauthenticated", null),
     });
     const { container } = render(<MainHead />);
     expect(container.querySelector('[title*="GitHub"]')).toBeNull();

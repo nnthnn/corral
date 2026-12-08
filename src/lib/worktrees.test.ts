@@ -43,13 +43,22 @@ const session = (overrides: Partial<SessionInfo> = {}): SessionInfo => ({
   ...overrides,
 });
 
-const unauthenticatedGh = {
-  state: "unauthenticated" as const,
-  path: "/usr/bin/gh",
-  version: "2.105.0",
-  detail: "Not signed in.",
-  account: null,
-};
+/** `AppState.github` for `project` — one answer plus the project it is about. */
+function ghSlot(
+  state: "ready" | "unauthenticated" | "missing",
+  project = "corral",
+) {
+  return {
+    project,
+    cap: {
+      state,
+      path: "/usr/bin/gh",
+      version: "2.105.0",
+      detail: state === "ready" ? "Signed in." : "Not signed in.",
+      account: null,
+    },
+  };
+}
 
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
@@ -70,13 +79,7 @@ describe("askAgentToPreparePullRequest", () => {
   it("refuses to prepare a PR when gh is missing, and says where to fix it", async () => {
     const submitTo = setRunningAgent();
     useStore.setState({
-      github: {
-        state: "missing",
-        path: null,
-        version: null,
-        detail: "Not found on PATH.",
-        account: null,
-      },
+      github: ghSlot("missing"),
     });
 
     await askAgentToPreparePullRequest(wt);
@@ -98,10 +101,7 @@ describe("askAgentToPreparePullRequest", () => {
     // An unprobed machine must not be treated as broken: the user may be
     // signing in while the agent works. (A repo with a ready gh and no
     // GitHub remote is the same arm — nothing here blocks a usable gh.)
-    for (const github of [
-      null,
-      { ...unauthenticatedGh, state: "ready" as const },
-    ]) {
+    for (const github of [null, ghSlot("ready")]) {
       useStore.setState(useStore.getInitialState());
       const submitTo = setRunningAgent();
       useStore.setState({ github });
