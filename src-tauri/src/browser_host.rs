@@ -888,8 +888,8 @@ fn bounds(x: f64, y: f64, width: f64, height: f64) -> browser_window::Bounds {
 }
 
 #[tauri::command]
-pub fn browser_ui_ready(
-    state: State<BrowserHosts>,
+pub async fn browser_ui_ready(
+    state: State<'_, BrowserHosts>,
     session: String,
     x: f64,
     y: f64,
@@ -897,13 +897,21 @@ pub fn browser_ui_ready(
     height: f64,
 ) -> Result<(), String> {
     let host = host_for(state.inner(), &session)?;
-    host.window.ui_ready(bounds(x, y, width, height));
+    tauri::async_runtime::spawn_blocking(move || {
+        host.window.ui_ready(bounds(x, y, width, height));
+    });
     Ok(())
 }
 
+/// `async` for the same reason as [`browser_ui_ready`]: `set_bounds` runs
+/// `apply_active`, which repositions the page webviews. That path doesn't
+/// round-trip like `refresh_titles` does, so it can't deadlock — but it
+/// still blocks its caller until the main loop takes the work, and this
+/// fires on every resize. Both commands go through `spawn_blocking` so a
+/// resize and the first `ui_ready` can't be applied out of order.
 #[tauri::command]
-pub fn browser_ui_bounds(
-    state: State<BrowserHosts>,
+pub async fn browser_ui_bounds(
+    state: State<'_, BrowserHosts>,
     session: String,
     x: f64,
     y: f64,
@@ -911,9 +919,6 @@ pub fn browser_ui_bounds(
     height: f64,
 ) -> Result<(), String> {
     let host = host_for(state.inner(), &session)?;
-    // Unlike `refresh_titles` this does reach the main loop (`apply_active`
-    // repositions the page webviews), and it fires on every window resize —
-    // so keep it off the async runtime's workers.
     tauri::async_runtime::spawn_blocking(move || {
         host.window.set_bounds(bounds(x, y, width, height));
     });
@@ -1038,19 +1043,20 @@ pub fn browser_reload(
 /// Refresh the tab strip's titles from each page's current `document.title`.
 /// Called by the chrome page on a slow timer — see
 /// [`browser_window::BrowserWindow::refresh_titles`] for why this is
-/// frontend-driven.
+/// frontend-driven and why it must not run on the main thread.
 ///
-/// Owns a watcher thread per call rather than waiting inline. Waiting here
-/// (as the I/O commands above do through `chrome_rpc`) would make this a
-/// *synchronous* round trip from the input handler — it runs on the main
-/// thread — to the main loop, on a command the page repeats every two
-/// seconds. The thread just parks on each callback and exits; an idle tab
-/// strip costs one thread per tick.
+/// `async` + `spawn_blocking`, not a body that just calls it: a non-`async`
+/// command body runs on the input handler (the main thread), which is the
+/// deadlock this command used to hang the app on. `refresh_titles` parks on
+/// each callback, so it belongs on the blocking pool, where an unresponsive
+/// page costs a pool worker instead of an unbounded detached thread.
 #[tauri::command]
-pub fn browser_refresh_titles(state: State<BrowserHosts>, session: String) -> Result<(), String> {
+pub async fn browser_refresh_titles(
+    state: State<'_, BrowserHosts>,
+    session: String,
+) -> Result<(), String> {
     let host = host_for(state.inner(), &session)?;
-    let generation = host.window.generation();
-    std::thread::spawn(move || host.window.refresh_titles(generation));
+    tauri::async_runtime::spawn_blocking(move || host.window.refresh_titles());
     Ok(())
 }
 
