@@ -67,7 +67,9 @@ beforeEach(() => {
 });
 
 describe("askAgentToPreparePullRequest", () => {
-  function setRunningAgent(submitTo = vi.fn(async () => true)) {
+  function setRunningAgent(
+    submitTo = vi.fn(async (_id: string, _prompt: string) => true),
+  ) {
     useStore.setState({
       selectedId: "corral/hulling",
       sessions: new Map([["corral/hulling", session()]]),
@@ -130,25 +132,49 @@ describe("askAgentToPreparePullRequest", () => {
     });
   });
 
-  it("treats a PR known only from the poll's pr_state as an update", async () => {
-    setRunningAgent();
+  it("sends push-only instructions for an update, without asking for a new PR", async () => {
+    // DEV-73: "Push updates" used to send the same "create or update" prompt
+    // as "Open PR", so the agent went off to open another PR. The kind is the
+    // caller's decision now, and an update must never ask to create one.
+    const submitTo = setRunningAgent();
     vi.mocked(invoke).mockResolvedValueOnce("/tmp/pr-instructions.md");
 
-    await askAgentToPreparePullRequest({
-      ...wt,
-      pr_state: {
-        number: 7,
-        url: "https://github.com/x/y/pull/7",
-        state: "open",
-        is_draft: false,
-        version: null,
-        review_decision: "",
-      },
-    });
+    await askAgentToPreparePullRequest(wt, "update");
 
     expect(useStore.getState().preparingPr.get("corral/hulling")?.kind).toBe(
       "update",
     );
+    expect(invoke).toHaveBeenCalledWith("save_text_attachment", {
+      text: expect.stringContaining("Push updates to the pull request"),
+    });
+    const attachment = vi
+      .mocked(invoke)
+      .mock.calls.find((call) => call[0] === "save_text_attachment")?.[1] as {
+      text: string;
+    };
+    expect(attachment.text).not.toContain("Create the GitHub pull request");
+    const prompt = submitTo.mock.calls[0]?.[1] as unknown as string;
+    expect(prompt).toContain("do not open a new PR");
+  });
+
+  it("sends create instructions for a create, and defaults to create", async () => {
+    for (const kind of [undefined, "create"] as const) {
+      useStore.setState(useStore.getInitialState());
+      setRunningAgent();
+      vi.mocked(invoke).mockResolvedValueOnce("/tmp/pr-instructions.md");
+
+      await askAgentToPreparePullRequest(wt, kind);
+
+      expect(useStore.getState().preparingPr.get("corral/hulling")?.kind).toBe(
+        "create",
+      );
+      const attachment = vi
+        .mocked(invoke)
+        .mock.calls.find((call) => call[0] === "save_text_attachment")?.[1] as {
+        text: string;
+      };
+      expect(attachment.text).toContain("Create the GitHub pull request");
+    }
   });
 
   it("does not redirect the prompt if selection changes while saving the attachment", async () => {

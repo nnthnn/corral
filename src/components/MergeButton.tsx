@@ -163,7 +163,7 @@ export function useMergeButtonContent(
       <Button
         variant="primary"
         disabled={preparingPr}
-        onClick={() => askAgentToPreparePullRequest(wt)}
+        onClick={() => askAgentToPreparePullRequest(wt, "create")}
       >
         {preparingPr ? "Preparing PR…" : "Open PR"}
       </Button>
@@ -173,7 +173,7 @@ export function useMergeButtonContent(
       <Button
         variant="primary"
         disabled={preparingPr}
-        onClick={() => askAgentToPreparePullRequest(wt)}
+        onClick={() => askAgentToPreparePullRequest(wt, "update")}
       >
         {preparingPr ? "Preparing PR…" : "Push updates"}
       </Button>

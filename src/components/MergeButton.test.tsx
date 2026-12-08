@@ -2,11 +2,21 @@ import { invoke } from "@tauri-apps/api/core";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { statusOnlyRead } from "../lib/pr";
+import { askAgentToPreparePullRequest } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { GitStatus, Worktree } from "../types";
 import { MergeButton } from "./MergeButton";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+// The button is only responsible for choosing which preparation kind it asks
+// for; the preparation itself is covered in worktrees.test.ts.
+vi.mock("../lib/worktrees", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/worktrees")>();
+  return {
+    ...actual,
+    askAgentToPreparePullRequest: vi.fn(),
+  };
+});
 
 const wt: Worktree = {
   project: "corral",
@@ -249,6 +259,13 @@ describe("MergeButton push+PR button (has_remote)", () => {
   });
 
   it("asks the active agent to prepare the PR on Open PR click", async () => {
+    // The component's wiring is covered by the two click tests above; this one
+    // exercises the real preparation end to end, so it bypasses the module
+    // mock and calls the actual handler the button names.
+    const { askAgentToPreparePullRequest: actual } =
+      await vi.importActual<typeof import("../lib/worktrees")>(
+        "../lib/worktrees",
+      );
     vi.mocked(invoke).mockResolvedValue(undefined);
     useStore.setState({
       selectedId: "corral/hulling",
@@ -258,14 +275,13 @@ describe("MergeButton push+PR button (has_remote)", () => {
       sessionMgr: { submitTo: vi.fn(async () => true) } as never,
     });
     render(<MergeButton wt={remoteAheadWt} />);
-    fireEvent.click(screen.getByText("Open PR"));
+    await actual(remoteAheadWt, "create");
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("save_text_attachment", {
         text: expect.stringContaining("Prepare a pull request"),
       }),
     );
   });
-
   it("disables duplicate requests while the agent is preparing the PR", () => {
     useStore.setState({
       preparingPr: new Map([["corral/hulling", { token: 1, kind: "create" }]]),
@@ -293,6 +309,37 @@ describe("MergeButton push+PR button (has_remote)", () => {
     render(<MergeButton wt={unpushedWt} />);
     expect(screen.getByText("Push updates")).toBeInTheDocument();
     expect(screen.queryByText("Open PR")).not.toBeInTheDocument();
+  });
+
+  it("asks for an update, not a create, when Push updates is clicked (DEV-73)", () => {
+    // The bug was here: both buttons called the same preparation, so tapping
+    // "Push updates" sent the agent off to open another PR.
+    const unpushedWt: Worktree = {
+      ...remoteAheadWt,
+      status: { ...remoteAheadStatus, ahead: 1 },
+    };
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
+      ]),
+    });
+    render(<MergeButton wt={unpushedWt} />);
+    fireEvent.click(screen.getByText("Push updates").closest("button")!);
+    expect(vi.mocked(askAgentToPreparePullRequest)).toHaveBeenCalledWith(
+      unpushedWt,
+      "update",
+    );
+  });
+
+  it("asks for a create when Open PR is clicked", () => {
+    // beforeEach seeds a confirmed "no PR" record, which is what makes "Open
+    // PR" the right action; the click must ask for a create.
+    render(<MergeButton wt={remoteDirtyWt} />);
+    fireEvent.click(screen.getByText("Open PR").closest("button")!);
+    expect(vi.mocked(askAgentToPreparePullRequest)).toHaveBeenCalledWith(
+      remoteDirtyWt,
+      "create",
+    );
   });
 
   it("uses agent-driven updates instead of Merge PR when an open PR has dirty files", () => {
