@@ -106,7 +106,8 @@ export function checksBlockedNote(checks: CheckRun[] | undefined): string {
   return "Waiting on checks…";
 }
 
-/** Squash-merges `wt`'s open PR on GitHub. Mirrors `mergeWorktree`
+/** Merges `wt`'s open PR on GitHub (a merge commit — see
+ * `corral_core::checks::merge_pr`). Mirrors `mergeWorktree`
  * in `lib/worktrees.ts`: guards against a double-click re-entering while a
  * call is already in flight, and reloads worktree state afterward either
  * way (a rejection can still leave the PR worth re-reading).
