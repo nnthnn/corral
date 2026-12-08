@@ -203,7 +203,7 @@ interface CommandMap {
    * `#[serde(skip)]` and never travels with the settings blob. */
   linear_set_api_key: { args: { key: string }; result: undefined };
   linear_clear_api_key: { args: undefined; result: undefined };
-  /** Where the key is stored: "your system keychain" or the file fallback. */
+  /** Where the key is stored ("owner-only file in corral's config directory"). */
   linear_key_storage: { args: undefined; result: string };
   open_in_zed: {
     args: { path: string; editorCommand: string };

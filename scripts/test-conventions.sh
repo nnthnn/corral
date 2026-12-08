@@ -16,7 +16,6 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fixtures="$root/rules/__fixtures__"
-config="$root/sgconfig.yml"
 
 if ! command -v ast-grep >/dev/null 2>&1; then
   echo "error: ast-grep is not installed (see rules/README.md)" >&2
@@ -31,11 +30,27 @@ for fixture in "$fixtures"/*.rs "$fixtures"/*.tsx; do
 
   # Lines the fixture marks as violations.
   expected="$(grep -n -E '//\s*BAD\b' "$fixture" | cut -d: -f1 | sort -n)"
-  # Lines ast-grep actually reported (JSON stream, one object per line).
+  # The rule this fixture is for: the one whose id contains the fixture's bare
+  # name, e.g. `credential-inline.rs` -> `rules/rs-credential-inline.yml` and
+  # `xterm-fit.tsx` -> `rules/ts-xterm-fit-needs-box-model.yml`. Requiring
+  # exactly one also catches a fixture whose rule was renamed or deleted.
+  base="$(basename "$fixture" | sed -E 's/\.[^.]+$//')"
+  mapfile -t matches < <(grep -l "^id: .*${base}" rules/*.yml)
+  if [ "${#matches[@]}" -ne 1 ]; then
+    echo "FAIL $name: expected one rule whose id contains '$base', found ${#matches[@]}" >&2
+    status=1
+    continue
+  fi
+  rule="${matches[0]}"
+  # Lines ast-grep actually reported (JSON stream, one object per line), from
+  # this fixture's own rule. Not every rule in the config: a fixture is the
+  # fixture for one rule, and a line it calls GOOD for that rule may be a real
+  # finding for a sibling (a `Settings` credential field is GOOD for the
+  # "outside Settings" rule and BAD for its opposite).
   # `|| true`: with `--json`, a non-zero exit only means "found matches" (or
   # "found nothing and warned"), and `pipefail` would otherwise abort the loop.
-  actual="$(
-    { ast-grep scan --config "$config" --json=stream "$fixture" 2>/dev/null || true; } |
+    actual="$(
+    { ast-grep scan --rule "$rule" --json=stream "$fixture" 2>/dev/null || true; } |
       node -e '
         const chunks = [];
         process.stdin.on("data", (c) => chunks.push(c));

@@ -207,13 +207,12 @@ impl Default for Settings {
     }
 }
 
-/// Name of the Linear API key secret — an OS-keychain entry name, and (for the
-/// file fallback) the file name in the config dir.
+/// Name of the Linear API key secret — the file name in the config dir.
 pub const LINEAR_API_KEY: &str = "linear_api_key";
 
-// File helpers used by `crate::secret`'s fallback backend. `0600`, and a
-// missing file reads as `None` rather than an error — but an unreadable one is
-// an error, so callers never mistake "can't read" for "not set".
+// File helpers used by `crate::secret`. `0600`, and a missing file reads as
+// `None` rather than an error — but an unreadable one is an error, so callers
+// never mistake "can't read" for "not set".
 
 pub(crate) fn read_secret_file(path: &std::path::Path) -> Result<Option<String>> {
     match std::fs::read_to_string(path) {
@@ -252,8 +251,8 @@ pub fn linear_api_key_is_set() -> Result<bool> {
     Ok(!load_linear_api_key()?.is_empty())
 }
 
-/// Where the key is stored right now ("system keychain" vs "owner-only file"),
-/// so Settings can say so.
+/// Where the key is stored (an owner-only file in the config dir), so Settings
+/// can say so.
 pub fn linear_api_key_storage_description() -> Result<&'static str> {
     Ok(secret::backend_description(&paths::config_root()?))
 }
@@ -559,10 +558,6 @@ mod tests {
 
     #[test]
     fn save_then_load_round_trips_a_non_default_settings() {
-        // `load_under` reads the key from the secret store, so this touches the
-        // store's env var; the guard keeps it on the file backend and out of
-        // any real keychain (see `secret::tests::force_file_backend`).
-        let _guard = crate::secret::tests::force_file_backend();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let s = Settings {
@@ -658,10 +653,6 @@ mod tests {
 
     #[test]
     fn linear_api_key_never_reaches_settings_json_or_its_backup() {
-        // `secret::tests::force_file_backend` both serializes this test against
-        // the others and points the store at the config dir's file, so nothing
-        // here can reach a real keychain.
-        let _guard = crate::secret::tests::force_file_backend();
         // The whole reason the key lives in its own file: `settings.json` is
         // rewritten on every unrelated toggle, and every save snapshots the
         // previous contents to `.bak`. Neither may contain the credential.
@@ -697,7 +688,6 @@ mod tests {
         // that carries a key — the webview's own bug, a hand-written IPC call,
         // a future frontend that forgets the dedicated command — must neither
         // write it to disk nor be able to read one back out.
-        let _guard = crate::secret::tests::force_file_backend();
         let dir = tempfile::tempdir().unwrap();
         let path = settings_path_in(dir.path());
         let ipc = serde_json::json!({
@@ -732,7 +722,6 @@ mod tests {
 
     #[test]
     fn legacy_key_inside_settings_json_is_migrated_out() {
-        let _guard = crate::secret::tests::force_file_backend();
         // Builds before this one stored the key in `settings.json`; the first
         // launch after the upgrade must move it to the key file and evict it
         // from the blob, or the key would be silently forgotten (and keep
@@ -755,7 +744,6 @@ mod tests {
 
     #[test]
     fn unreadable_key_file_is_an_error_not_a_silent_clear() {
-        let _guard = crate::secret::tests::force_file_backend();
         // A key file that exists but can't be read must surface as an error:
         // treating it as "not set" would make the Settings form offer to add
         // a key, and the next save would overwrite the one still on disk.
@@ -770,7 +758,6 @@ mod tests {
 
     #[test]
     fn legacy_key_file_moves_into_the_secret_store() {
-        let _guard = crate::secret::tests::force_file_backend();
         // The layout shipped before the keyring work wrote a plain
         // `linear_api_key` file. Upgrading must adopt it (rather than treating
         // the store as empty) and put it behind `secret`.
@@ -892,14 +879,11 @@ mod tests {
 
     #[test]
     fn migration_hands_back_the_stored_key_so_load_need_not_read_again() {
-        // Not the file backend: this pins the read count on the *keyring*
-        // path, which is the one that costs a Secret Service round trip per
-        // read on the GUI's `get_settings`/`save_settings` hot path.
-        // An empty in-memory store, not the host keychain: this test reads
-        // back what it wrote, and on a machine with a real keychain a
-        // left-over `linear_api_key` from a previous run would win. Dropping
-        // the guard at the end removes the injection again.
-        let _store = crate::secret::tests::use_mock_store();
+        // Pins the read count on `load` itself: the migration ends up having
+        // read the key anyway, so it hands the value back rather than making
+        // the loader start over (one read per `get_settings`/`save_settings`,
+        // not two). The temp dir is the whole store now, so nothing here can
+        // see a real config, let alone a keychain.
         let dir = tempfile::tempdir().unwrap();
         let path = settings_path_in(dir.path());
         std::fs::write(

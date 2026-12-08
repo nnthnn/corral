@@ -71,9 +71,9 @@ export function SettingsForm() {
   const [hasStoredLinearKey, setHasStoredLinearKey] = useState(
     initial.linear_api_key_set ?? false,
   );
-  // "Your system keychain" vs "owner-only file" — the backend picks at
-  // runtime, so the hint has to say which one is actually in play rather than
-  // claiming the stronger guarantee on every machine.
+  // Where the key actually lives ("owner-only file in corral's config
+  // directory"). Asked of the backend rather than hard-coded, so the hint
+  // can't drift from storage.
   const [linearKeyStorage, setLinearKeyStorage] = useState<string | null>(null);
   const [extraInstructions, setExtraInstructions] = useState(
     initial.extra_instructions,
@@ -628,7 +628,7 @@ export function SettingsForm() {
               Settings → Security &amp; access → Personal API keys.{" "}
               {linearKeyStorage
                 ? `This key is ${linearKeyStorage}.`
-                : "Stored in your system keychain when one is available."}
+                : "Stored in an owner-only file in corral's config directory."}
             </p>
           </div>
           <div className={styles.column}>

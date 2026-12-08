@@ -11,5 +11,7 @@ pub struct Settings {
 }
 
 pub struct NotSettings {
-    pub api_key: String, // GOOD: only `Settings` is checked
+    // GOOD: only `Settings` is checked. (`rs-credential-inline` reports it;
+    // this fixture's BAD/GOOD lines are counted against this rule alone.)
+    pub api_key: String,
 }

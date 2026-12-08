@@ -8,7 +8,7 @@ some platform.
 
 ```
 rules/
-├── rs-keyring-hop-on-runtime.yml      the keyring thread hop must stay off the runtime
+├── rs-credential-inline.yml           no credential fields outside Settings
 ├── rs-settings-credential-field.yml   no credentials in Settings / settings.json
 ├── ts-xterm-fit-needs-box-model.yml   xterm FitAddon parents must be content-box
 └── __fixtures__/                      deliberate violations, fed to conventions-test
@@ -59,8 +59,10 @@ verifies it:
 - `<path>` — a file that must exist,
 - `<literal>` — text it must still contain (the anchor the rule is written
   against),
-- `<glob>` or `0` — scanning that path with the rule must report ≥ 1 hit, or
-  exactly `0` (for a rule that is *supposed* to be silent on the real tree).
+- `<glob>`, `0`, or another count — scanning that path with the rule must
+  report ≥ 1 hit, or exactly that many on the real tree (`0` for a rule that is
+  *supposed* to be silent there; any other number for a rule whose current hits
+  are audited exceptions, each explained in the rule's header).
 
 A rule with no `SG-COVERS:` line must report at least one hit somewhere in
 `crates src-tauri/src src`.
@@ -70,8 +72,11 @@ A rule with no `SG-COVERS:` line must report at least one hit somewhere in
 1. Write the YAML in `rules/`, starting its comment with the `AGENTS.md`
    sentence it enforces and the bug that motivated it.
 2. Add an `SG-COVERS:` line saying what proves it still matches real code.
-3. Add a fixture to `rules/__fixtures__/` marking offending lines `// BAD` and
-   near-misses `// GOOD`.
+3. Add a fixture to `rules/__fixtures__/`, named after the rule's id minus its
+   `rs-`/`ts-` prefix (`rs-credential-inline` → `credential-inline.rs`),
+   marking offending lines `// BAD` and near-misses `// GOOD`. The fixture is
+   scanned with **its own rule only**, so a `GOOD` line that a sibling rule
+   reports is fine.
 4. `just conventions-test && just conventions-check` before `just conventions`.
 
 ## Quirks worth knowing
