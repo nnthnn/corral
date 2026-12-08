@@ -47,6 +47,7 @@ const prInfo = (number: number): PrInfo => ({
   state: "open",
   is_draft: false,
   version: null,
+  review_decision: "",
 });
 
 const prDetails = (number: number): PrDetails => ({

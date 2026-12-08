@@ -158,6 +158,7 @@ describe("onSessionStatus", () => {
         state: "open",
         is_draft: false,
         version: null,
+        review_decision: "",
       },
       details: {
         number: 7,
@@ -228,6 +229,7 @@ describe("onSessionStatus", () => {
       state: "open",
       is_draft: false,
       version: null,
+      review_decision: "",
     };
     // Answer by command name, not by call order: `pr_status` is issued at the
     // same time as `refresh_worktree_status`, and their relative timing is not
@@ -278,6 +280,7 @@ describe("onSessionStatus", () => {
       state: "closed",
       is_draft: false,
       version: null,
+      review_decision: "",
     });
 
     onSessionStatus("corral/hulling", true);
@@ -306,6 +309,7 @@ describe("onSessionStatus", () => {
         state: "open",
         is_draft: false,
         version: null,
+        review_decision: "",
       },
       details: {
         number: 7,
@@ -339,6 +343,7 @@ describe("onSessionStatus", () => {
       state: "open",
       is_draft: false,
       version: null,
+      review_decision: "",
     };
     useStore.setState({
       worktrees: [{ ...wt, status: dirtyStatus }],

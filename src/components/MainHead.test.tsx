@@ -211,6 +211,7 @@ describe("MainHead", () => {
             state: "open",
             is_draft: false,
             version: null,
+            review_decision: "",
           },
         },
       ],

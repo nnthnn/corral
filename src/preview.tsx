@@ -399,6 +399,7 @@ const PR_PREVIEW_INFO: PrInfo = {
   state: "open",
   is_draft: false,
   version: null,
+  review_decision: "",
 };
 
 const PR_PREVIEW_DETAILS: PrDetails = {

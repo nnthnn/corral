@@ -183,6 +183,7 @@ mod tests {
             state: PrState::Open,
             is_draft: false,
             version: Some("sha-1".to_string()),
+            review_decision: String::new(),
         }
     }
 

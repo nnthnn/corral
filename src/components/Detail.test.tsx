@@ -144,6 +144,7 @@ describe("Detail", () => {
               state: "merged",
               is_draft: false,
               version: null,
+              review_decision: "",
             }),
           },
         ],
@@ -193,6 +194,7 @@ describe("Detail", () => {
         state: "merged",
         is_draft: false,
         version: null,
+        review_decision: "",
       },
       status: {
         branch: "feat/hulling",
@@ -256,6 +258,7 @@ describe("Detail", () => {
               state: "merged",
               is_draft: false,
               version: null,
+              review_decision: "",
             }),
           },
         ],
@@ -280,6 +283,7 @@ describe("Detail", () => {
               state: "open",
               is_draft: false,
               version: null,
+              review_decision: "",
             }),
           },
         ],
@@ -293,6 +297,7 @@ describe("Detail", () => {
         state: "merged",
         is_draft: false,
         version: null,
+        review_decision: "",
       },
       status: {
         branch: "feat/hulling",
@@ -328,6 +333,7 @@ describe("Detail", () => {
       state: "merged" as const,
       is_draft: false,
       version: null,
+      review_decision: "",
     };
     useStore.setState({
       prByWtId: new Map([
@@ -374,6 +380,7 @@ describe("Detail", () => {
         state: "open",
         is_draft: false,
         version: null,
+        review_decision: "",
       },
       status: {
         branch: "feat/hulling",

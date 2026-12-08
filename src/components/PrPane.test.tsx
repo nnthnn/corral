@@ -94,6 +94,9 @@ const PR_INFO: PrInfo = {
   state: "open",
   is_draft: false,
   version: null,
+  // The verdict lives on the status (that's what a status-only sync carries and
+  // what `PrPane` renders), so it matches `details` below for the same PR.
+  review_decision: "REVIEW_REQUIRED",
 };
 
 const details: PrDetails = {
@@ -254,6 +257,7 @@ describe("PrPane", () => {
 
                 is_draft: false,
                 version: null,
+                review_decision: "",
               },
 
               details: details,
@@ -283,6 +287,7 @@ describe("PrPane", () => {
 
                 is_draft: false,
                 version: null,
+                review_decision: "",
               },
 
               details: details,
@@ -437,7 +442,7 @@ describe("PrPane", () => {
           "corral/hulling",
           {
             read: {
-              info: PR_INFO,
+              info: { ...PR_INFO, review_decision: "" },
 
               details: {
                 ...details,
@@ -566,8 +571,7 @@ describe("PrPane", () => {
           "corral/hulling",
           {
             read: {
-              info: PR_INFO,
-
+              info: { ...PR_INFO, review_decision: "" },
               details: { ...details, review_decision: "", reviews: [] },
             },
           },
@@ -590,8 +594,7 @@ describe("PrPane", () => {
           "corral/hulling",
           {
             read: {
-              info: PR_INFO,
-
+              info: { ...PR_INFO, review_decision: "" },
               details: { ...details, review_decision: "", reviews: [] },
             },
           },
@@ -614,8 +617,7 @@ describe("PrPane", () => {
           "corral/hulling",
           {
             read: {
-              info: PR_INFO,
-
+              info: { ...PR_INFO, review_decision: "" },
               details: { ...details, review_decision: "", reviews: [] },
             },
           },
@@ -669,6 +671,7 @@ describe("PrPane", () => {
 
                 is_draft: true,
                 version: null,
+                review_decision: "",
               },
 
               details: details,
@@ -697,6 +700,7 @@ describe("PrPane", () => {
 
                 is_draft: false,
                 version: null,
+                review_decision: "",
               },
 
               details: details,
@@ -720,6 +724,7 @@ describe("PrPane", () => {
             state: "open",
             is_draft: false,
             version: null,
+            review_decision: "",
           },
         }}
       />,
@@ -745,6 +750,7 @@ describe("PrPane", () => {
 
                 is_draft: false,
                 version: null,
+                review_decision: "",
               },
 
               details: { ...details, review_decision: "", reviews: [] },
@@ -799,6 +805,7 @@ describe("PrPane", () => {
             state: "open",
             is_draft: false,
             version: null,
+            review_decision: "",
           },
           pr_checks: { total: 3, pending: 0, failed: 2 },
         }}
@@ -824,8 +831,7 @@ describe("PrPane", () => {
           "corral/hulling",
           {
             read: {
-              info: PR_INFO,
-
+              info: { ...PR_INFO, review_decision: "" },
               details: { ...details, review_decision: "", reviews: [] },
             },
           },
@@ -867,6 +873,7 @@ describe("PrPane", () => {
             state: "open",
             is_draft: false,
             version: null,
+            review_decision: "",
           },
           pr_checks: { total: 3, pending: 2, failed: 0 },
         }}
@@ -898,6 +905,7 @@ describe("PrPane", () => {
             state: "merged",
             is_draft: false,
             version: null,
+            review_decision: "",
           },
         }}
       />,
@@ -917,6 +925,7 @@ describe("PrPane", () => {
             state: "merged",
             is_draft: false,
             version: null,
+            review_decision: "",
           },
         }}
       />,
@@ -942,6 +951,7 @@ describe("PrPane", () => {
 
                 is_draft: true,
                 version: null,
+                review_decision: "",
               },
 
               details: details,
@@ -971,6 +981,7 @@ describe("PrPane", () => {
 
                 is_draft: false,
                 version: null,
+                review_decision: "",
               },
 
               details: details,
@@ -999,6 +1010,7 @@ describe("PrPane", () => {
 
                 is_draft: false,
                 version: null,
+                review_decision: "",
               },
 
               details: details,
@@ -1156,6 +1168,7 @@ describe("PrPane", () => {
 
               is_draft: false,
               version: null,
+              review_decision: "",
             }),
           },
         ],
@@ -1274,6 +1287,7 @@ describe("PrPane", () => {
 
               is_draft: false,
               version: null,
+              review_decision: "",
             }),
           },
         ],
@@ -1391,8 +1405,7 @@ describe("PrPane", () => {
           "corral/hulling",
           {
             read: {
-              info: PR_INFO,
-
+              info: { ...PR_INFO, review_decision: "" },
               details: { ...details, review_decision: "", reviews: [] },
             },
           },
@@ -1409,6 +1422,7 @@ describe("PrPane", () => {
             state: "open",
             is_draft: false,
             version: null,
+            review_decision: "",
           },
           pr_checks: { total: 2, pending: 0, failed: 0 },
         }}
@@ -1432,8 +1446,7 @@ describe("PrPane", () => {
           "corral/hulling",
           {
             read: {
-              info: PR_INFO,
-
+              info: { ...PR_INFO, review_decision: "" },
               details: { ...details, review_decision: "", reviews: [] },
             },
           },
@@ -1457,6 +1470,7 @@ describe("PrPane", () => {
             state: "open",
             is_draft: false,
             version: null,
+            review_decision: "",
           },
           pr_checks: { total: 2, pending: 0, failed: 1 },
         }}
@@ -1537,6 +1551,7 @@ describe("PrPane loading vs failed vs none", () => {
 
                 is_draft: false,
                 version: null,
+                review_decision: "",
               },
 
               details,
@@ -1601,8 +1616,7 @@ describe("PrPane loading vs failed vs none", () => {
           "corral/hulling",
           {
             read: {
-              info: PR_INFO,
-
+              info: { ...PR_INFO, review_decision: "" },
               details: { ...details, review_decision: "", reviews: [] },
             },
           },
@@ -1642,6 +1656,34 @@ describe("PrPane loading vs failed vs none", () => {
     const commentsColumn = screen.getByRole("button", { name: "Comments" });
     expect(commentsColumn.textContent).toContain("1 comment");
     expect(screen.getByText("Add feature")).toBeInTheDocument();
+  });
+
+  it("renders a status-only record's verdict, so a push's dismissal isn't masked", async () => {
+    // DEV-84 review, Finding 3: the verdict is carried on the status half
+    // (`PrInfo.review_decision`), which is all a status-only sync stores.
+    // `resolvePr` withholds that record's details, so reading the verdict from
+    // `details` here left a dismissed pre-push approval on screen — the exact
+    // symptom DEV-84 was opened for.
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            // A status-only record: no title/body/reviews, and a status-only
+            // verdict — GitHub re-asks for review after a push.
+            read: statusOnlyRead({
+              ...PR_INFO,
+              review_decision: "REVIEW_REQUIRED",
+            }),
+          },
+        ],
+      ]),
+    });
+    render(<PrPane wt={wt} />);
+    // The verdict is rendered, and it's the status's, not a blank from the
+    // empty details placeholder.
+    expect(screen.getByText("Approval required")).toBeInTheDocument();
+    expect(screen.queryByText("Ready to merge")).not.toBeInTheDocument();
   });
 
   it("says the comment count is loading, not 0 comments, before details land", async () => {

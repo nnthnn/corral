@@ -155,6 +155,7 @@ describe("fetchPrDetails", () => {
     state: "open" as const,
     is_draft: false,
     version: "sha-1",
+    review_decision: "",
   };
 
   beforeEach(() => {
@@ -263,6 +264,7 @@ describe("mergePr", () => {
       state: "open" as const,
       is_draft: false,
       version: null,
+      review_decision: "",
     };
     const details = {
       number: 7,

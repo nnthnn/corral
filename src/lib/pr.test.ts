@@ -35,6 +35,7 @@ function pr(overrides: Partial<PrInfo> = {}): PrInfo {
     state: "open",
     is_draft: false,
     version: "sha-1",
+    review_decision: "",
     ...overrides,
   };
 }
@@ -322,9 +323,12 @@ describe("prDetailsMissing", () => {
     //
     // Gating the park on `hasDetails(read)` — "no details to show" — never
     // fired for this shape, because a kept record has a title by definition.
-    // The record can still be one `resolvePr` withholds (here its two halves
-    // name different PRs), and then the pane read "missing" forever: a
-    // permanent "Loading…" plus one `gh pr view` every backoff window.
+    // The fixture's two halves name different PRs, which is *synthetic*:
+    // `syncPr` can't write that (both halves come from one `gh pr view`) and
+    // `resolvePr` withholds such a record's details. The rule pinned here is
+    // `prDetailsMissing`'s — "a record carrying this version's mark is answered,
+    // whatever the pane can show of it" — not anything a user can reach
+    // (DEV-84 review, Finding 2).
     const kept = {
       read: { info: pr(), details: { ...details(7), number: 8 } },
       pendingFor: "7:open:ready",
@@ -661,8 +665,12 @@ describe("syncPr", () => {
       ]),
     });
     // The status-only answer a push produces: new head, dismissed approval,
-    // blank details (the read didn't ask for them).
-    const pushed = { ...read({ version: "sha-2" }), details: details(7) };
+    // blank details (the read didn't ask for them). The verdict rides the
+    // **status** half — `PrInfo.review_decision` — or no surface could see it.
+    const pushed = {
+      info: pr({ version: "sha-2", review_decision: "REVIEW_REQUIRED" }),
+      details: details(7),
+    };
     pushed.details.title = "";
     pushed.details.head_sha = null;
     mockInvoke(() => Promise.resolve(pushed));
@@ -670,7 +678,7 @@ describe("syncPr", () => {
     const result = await syncPr(wt, { details: false });
 
     expect(result).toEqual({
-      info: pr({ version: "sha-2" }),
+      info: pr({ version: "sha-2", review_decision: "REVIEW_REQUIRED" }),
       details: true,
       stored: true,
       wantDetails: false,
@@ -681,11 +689,11 @@ describe("syncPr", () => {
     expect(record?.read?.details.title).toBe("Add feature");
     expect(record?.read?.info.version).toBe("sha-2");
     expect(record?.pendingFor).toBe("7:open:ready");
-    // …so a MergeButton reading `resolvePr` never sees the old approval: the
-    // status it renders is the commit the approval was just dismissed on.
-    expect(resolvePr(wt, useStore.getState().prByWtId).info?.version).toBe(
-      "sha-2",
-    );
+    // …and the verdict every surface reads is the status's, so a MergeButton
+    // never sees the old approval: `resolvePr` exposes it on `info`.
+    const resolved = resolvePr(wt, useStore.getState().prByWtId);
+    expect(resolved.info?.version).toBe("sha-2");
+    expect(resolved.info?.review_decision).toBe("REVIEW_REQUIRED");
   });
 
   it("a status-only sync keeps details it already had for the same PR version", async () => {

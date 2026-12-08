@@ -87,6 +87,7 @@ describe("selectWorktree", () => {
       state: "open",
       is_draft: false,
       version: null,
+      review_decision: "",
     };
     useStore.setState({
       worktrees: [wt],
@@ -297,6 +298,7 @@ describe("removeWorktree", () => {
       state: "open",
       is_draft: false,
       version: null,
+      review_decision: "",
     };
     useStore.setState({
       deleteTarget: wt,

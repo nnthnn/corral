@@ -87,6 +87,7 @@ describe("askAgentToPreparePullRequest", () => {
         state: "open",
         is_draft: false,
         version: null,
+        review_decision: "",
       },
     });
 
@@ -454,6 +455,7 @@ describe("fetchPrStatus", () => {
         state: "open",
         is_draft: false,
         version: null,
+        review_decision: "",
       },
       details: {
         number: 7,
@@ -476,6 +478,7 @@ describe("fetchPrStatus", () => {
             state: "open",
             is_draft: false,
             version: null,
+            review_decision: "",
           },
           details: {
             number: 7,
@@ -507,6 +510,7 @@ describe("fetchPrStatus", () => {
         state: "open",
         is_draft: false,
         version: null,
+        review_decision: "",
       },
       details: {
         number: 7,
@@ -548,6 +552,7 @@ describe("fetchPrStatus", () => {
       // The commit the cached details were read for: a status refresh that
       // still names it keeps them.
       version: "sha-1",
+      review_decision: "",
     };
     useStore.setState({
       prByWtId: new Map([
@@ -601,6 +606,7 @@ describe("fetchPrStatus", () => {
       state: "merged",
       is_draft: false,
       version: null,
+      review_decision: "",
     });
     await pending;
     expect(useStore.getState().prByWtId.has("corral/hulling")).toBe(false);

@@ -219,12 +219,12 @@ export interface ResolvedPr {
 /** A record that answered the status but carries no details to show — the
  * "there is a PR, its title/body aren't in hand yet" form. The placeholder
  * details are the empty-title shape `hasDetails` withholds, so everything that
- * reads a record treats this as status-only. `head_sha` is the status's own
- * (a status read asks for `headRefOid`); `review_decision` is left empty
- * because a caller building this by hand has no verdict to offer. Exported for
- * tests and fixtures; `syncPr` never has to build one, because the backend's
- * one read answers both halves and a caller that only wants the status simply
- * doesn't ask for details to be stored. */
+ * reads a record treats this as status-only. `head_sha` and `review_decision`
+ * are the status's own (a status read asks for both), so the placeholder stays
+ * honest about which commit it describes and which verdict applies to it.
+ * Exported for tests and fixtures; `syncPr` never has to build one, because the
+ * backend's one read answers both halves and a caller that only wants the
+ * status simply doesn't ask for details to be stored. */
 export function statusOnlyRead(info: PrInfo): PrRead {
   return {
     info,
@@ -234,7 +234,7 @@ export function statusOnlyRead(info: PrInfo): PrRead {
       title: "",
       body: "",
       author: "",
-      review_decision: "",
+      review_decision: info.review_decision,
       comments: [],
       reviews: [],
     },

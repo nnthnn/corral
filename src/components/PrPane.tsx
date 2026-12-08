@@ -749,7 +749,13 @@ export function PrPane({
   for (const review of details?.reviews ?? []) {
     reviewers.set(review.author.toLowerCase(), review);
   }
-  const reviewDecision = details?.review_decision ?? "";
+  // The verdict is read from the *status* (`PrInfo.review_decision`), not the
+  // details: a push can change it without changing the number or state, and a
+  // status-only sync carries the fresh verdict while `resolvePr` withholds a
+  // status-only record's details. Reading the details copy here left a
+  // dismissed pre-push approval on screen (DEV-84). `prInfo` may come from the
+  // coarse poll, which reports the same field.
+  const reviewDecision = prInfo?.review_decision ?? "";
   const approved = reviewDecision === "APPROVED";
   const changesRequested = reviewDecision === "CHANGES_REQUESTED";
   const approvalRequired = reviewDecision === "REVIEW_REQUIRED";

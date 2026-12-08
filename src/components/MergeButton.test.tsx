@@ -206,6 +206,7 @@ const openPrInfo = {
   state: "open" as const,
   is_draft: false,
   version: null,
+  review_decision: "",
 };
 
 const mergedPrInfo = { ...openPrInfo, state: "merged" as const };

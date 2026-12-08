@@ -243,6 +243,7 @@ describe("useGlobalShortcuts", () => {
                 state: "open",
                 is_draft: false,
                 version: null,
+                review_decision: "",
               }),
             },
           ],

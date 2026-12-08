@@ -33,6 +33,13 @@ pub struct PrInfo {
     pub url: String,
     pub state: PrState,
     pub is_draft: bool,
+    /// GitHub's review decision for the PR's current head commit: `APPROVED`,
+    /// `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or empty when no review is
+    /// required. Part of the status (not the details) because a push can change
+    /// it without changing number or state — it is the one verdict a push moves
+    /// — so the status-only read must carry it too (DEV-84).
+    #[serde(default)]
+    pub review_decision: String,
     /// The PR's current head commit. GitHub's review decision — and every
     /// review a details answer carries — applies to *this* commit: a push
     /// moves it while the number stays put, so this is the other half of
@@ -125,6 +132,10 @@ impl GhPrView {
             // rather than discarded, so the frontend can tell one version of
             // the PR from the next (DEV-84).
             version: self.head_ref_oid.clone(),
+            // The verdict is the status's too: a status-only sync must be able
+            // to refresh an approval a push dismissed, so this cannot live on
+            // the details half alone (DEV-84).
+            review_decision: self.review_decision.clone(),
         };
         let details = checks::pr_details_from_view(GhPrDetailsWithComments {
             number: self.number as u64,
@@ -401,6 +412,9 @@ mod tests {
         let (info, _, details) = pr_view_from_json(json).unwrap();
         assert_eq!(info.version.as_deref(), Some("abc"));
         assert_eq!(details.head_sha.as_deref(), Some("abc"));
+        // The verdict is on the *status*, which is what a status-only sync
+        // stores and what every surface reads it from (DEV-84).
+        assert_eq!(info.review_decision, "APPROVED");
         assert_eq!(details.review_decision, "APPROVED");
         // …and the rest of the details half is still the placeholder.
         assert_eq!(details.title, "");

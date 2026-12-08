@@ -70,6 +70,7 @@ describe("worktreeTabIds", () => {
     state: "open",
     is_draft: false,
     version: null,
+    review_decision: "",
   };
 
   it("includes the PR tab from the polled pr_state before a live fetch has run", () => {

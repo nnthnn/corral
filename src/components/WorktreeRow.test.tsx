@@ -50,6 +50,7 @@ describe("WorktreeRow", () => {
         state: "merged",
         is_draft: false,
         version: null,
+        review_decision: "",
       },
     };
     render(
@@ -163,6 +164,7 @@ describe("WorktreeRow", () => {
             state: "open",
             is_draft: false,
             version: null,
+            review_decision: "",
           },
         }}
         filterText=""
@@ -207,6 +209,7 @@ describe("WorktreeRow", () => {
             state: "open",
             is_draft: false,
             version: null,
+            review_decision: "",
           },
         }}
         filterText=""
@@ -249,6 +252,7 @@ describe("WorktreeRow", () => {
             state: "open",
             is_draft: true,
             version: null,
+            review_decision: "",
           },
         }}
         filterText=""

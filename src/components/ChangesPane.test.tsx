@@ -335,6 +335,7 @@ describe("ChangesPane", () => {
               state: "merged",
               is_draft: false,
               version: null,
+              review_decision: "",
             }),
           },
         ],
@@ -404,6 +405,7 @@ describe("ChangesPane", () => {
               state: "merged",
               is_draft: false,
               version: null,
+              review_decision: "",
             }),
           },
         ],
@@ -489,6 +491,7 @@ describe("ChangesPane", () => {
                 state: "merged",
                 is_draft: false,
                 version: null,
+                review_decision: "",
               }),
             },
           ],
@@ -696,6 +699,7 @@ describe("ChangesPane PR button", () => {
     state: "open" as const,
     is_draft: false,
     version: null,
+    review_decision: "",
   };
 
   it("shows no PR button when the worktree has no known PR", () => {

@@ -95,6 +95,7 @@ describe("rebaseButtonState", () => {
           state: "merged",
           is_draft: false,
           version: null,
+          review_decision: "",
         },
         false,
       ),
@@ -116,6 +117,7 @@ describe("rebaseButtonState", () => {
           state: "merged",
           is_draft: false,
           version: null,
+          review_decision: "",
         },
         false,
       ),
@@ -178,6 +180,7 @@ describe("RebaseButton", () => {
       state: "merged",
       is_draft: false,
       version: null,
+      review_decision: "",
     };
     useStore.setState({
       prByWtId: new Map([["p/f", { read: statusOnlyRead(prInfo) }]]),
@@ -203,6 +206,7 @@ describe("RebaseButton", () => {
       state: "open",
       is_draft: false,
       version: null,
+      review_decision: "",
     };
     useStore.setState({
       prByWtId: new Map([["p/f", { read: statusOnlyRead(prInfo) }]]),
@@ -257,6 +261,7 @@ describe("RebaseButton", () => {
             state: "merged",
             is_draft: false,
             version: null,
+            review_decision: "",
           },
         }}
         mode="chat"
