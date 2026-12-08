@@ -282,8 +282,8 @@ fn load_under(path: &std::path::Path) -> Result<Settings> {
     let config_dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
     // The migration ends up with (or at least having looked for) the stored
     // key, so it hands it back rather than making the read below start over.
-    // Each `secret::get` is a Secret Service round trip on its own thread now,
-    // and this runs on every `load` — i.e. on every settings save.
+    // This runs on every `load` — i.e. on every settings save — so an avoidable
+    // second read is worth skipping, even though it's only a file read now.
     let stored = migrate_legacy_linear_key(config_dir);
     // The key lives in the secret store rather than in `settings.json`, so
     // load it the same way `save_under` persists it. A *missing* key is "not

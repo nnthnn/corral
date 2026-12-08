@@ -356,10 +356,13 @@ export async function askAgentToPreparePullRequest(
  * Status only: a thin wrapper over `syncPr(wt, { details: false })` (lib/pr.ts),
  * the one PR fetch. Its callers ask "is there a PR, and is it open/draft/
  * merged" — worktree selection, session events, the post-preparation check —
- * and none of them need title/body/comments, so they must not pay for a `gh
- * pr view` (which, for a worktree whose PR tab was never opened, would be
- * every switch). Anything that renders the record (`PrPane`, the polling
- * hook) or follows a mutation (merge/ready) calls `syncPr` directly instead.
+ * and none of them need title/body/comments. The `gh pr view` costs the same
+ * whether or not details are stored, so `details: false` skips *keeping* them
+ * rather than skipping the request: the record retains details already read
+ * for this same PR version, and otherwise stores status only. `PrPane` and
+ * `usePrChecksPolling` read them back on demand (`prDetailsMissing`).
+ * Anything that renders the record (`PrPane`, the polling hook) or follows a
+ * mutation (merge/ready) calls `syncPr` directly instead.
  * Only meaningful for a worktree with a remote — callers gate on
  * `wt.status?.has_remote` before calling this (see `selectWorktree`). */
 export function fetchPrStatus(
