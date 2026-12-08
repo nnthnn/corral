@@ -93,6 +93,12 @@ struct Host {
     /// it so an agent that gave up on a hung page doesn't keep the command
     /// queue blocked for the full timeout.
     cancel: AtomicBool,
+    /// Serializes the chrome page's title refresh. Each refresh waits on a
+    /// webview eval, and a page whose JS loop never yields never answers, so a
+    /// refresh can park for good. Without this, every two seconds would start
+    /// another one and the parked eval would burn a blocking-pool thread each
+    /// time — see [`browser_refresh_titles`]. Held only by that command.
+    title_refresh: Mutex<()>,
 }
 
 /// Payload for the frontend `browser-preview` event.
@@ -128,6 +134,7 @@ pub fn spawn(
         window,
         closed: AtomicBool::new(false),
         cancel: AtomicBool::new(false),
+        title_refresh: Mutex::new(()),
     });
 
     if let Some(hosts) = app.try_state::<BrowserHosts>()
@@ -1047,16 +1054,43 @@ pub fn browser_reload(
 ///
 /// `async` + `spawn_blocking`, not a body that just calls it: a non-`async`
 /// command body runs on the input handler (the main thread), which is the
-/// deadlock this command used to hang the app on. `refresh_titles` parks on
-/// each callback, so it belongs on the blocking pool, where an unresponsive
-/// page costs a pool worker instead of an unbounded detached thread.
+/// deadlock this command used to hang the app on.
+///
+/// At most one refresh is in flight per session. The eval can't be given a
+/// timeout (`eval_with_callback` has none, and the callback either runs or
+/// never does), so a page whose JS loop never yields leaves `refresh_titles`
+/// parked forever. Without the gate, that page would park another blocking
+/// worker every two seconds — forever, and the pool is shared with every
+/// other `spawn_blocking` in the app. A refresh that finds one already
+/// running must not queue on the same thread doing the waiting: that would
+/// park *on the worker* and consume one per tick just the same.
+///
+/// A skipped tick costs nothing worth missing: the tab titles are two seconds
+/// stale at worst, and the next tick picks them up once the page responds.
 #[tauri::command]
 pub async fn browser_refresh_titles(
     state: State<'_, BrowserHosts>,
     session: String,
 ) -> Result<(), String> {
     let host = host_for(state.inner(), &session)?;
-    tauri::async_runtime::spawn_blocking(move || host.window.refresh_titles());
+    tauri::async_runtime::spawn_blocking(move || {
+        // `try_lock`, never `lock`: this is a `spawn_blocking` body, so
+        // waiting would park a worker instead of the main thread. A poison
+        // from an unrelated panic is recovered, not propagated: the strip
+        // skipping one refresh beats losing titles for the session.
+        let _gate = match host.title_refresh.try_lock() {
+            Ok(gate) => gate,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                tracing::debug!(
+                    "browser_host: {} title refresh still in flight; skipping this tick",
+                    host.id
+                );
+                return;
+            }
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        };
+        host.window.refresh_titles();
+    });
     Ok(())
 }
 
@@ -1083,6 +1117,26 @@ mod tests {
         assert!(resolve_preview_path(root, "../outside.png").is_none());
         assert!(resolve_preview_path(root, "a/../../outside.png").is_none());
         assert!(resolve_preview_path(root, "").is_none());
+    }
+
+    /// The title-refresh gate must *skip* when a refresh is already running,
+    /// not queue behind it: queueing is what burned a blocking-pool thread per
+    /// two-second tick while a wedged page held the eval. Hold the guard as a
+    /// wedged refresh would and check a second attempt bails out immediately.
+    #[test]
+    fn title_refresh_gate_skips_instead_of_waiting() {
+        let gate = Mutex::new(());
+        let held = gate.try_lock().unwrap();
+
+        // A concurrent tick finds the gate held and must give up.
+        assert!(matches!(
+            gate.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+
+        // Once the in-flight refresh finishes, the next tick goes through.
+        drop(held);
+        assert!(gate.try_lock().is_ok());
     }
 
     /// `Host::shutdown` only removes itself from the registry when the entry
