@@ -85,7 +85,9 @@ interface CommandMap {
     result: RebaseResult;
   };
   pr_read: {
-    args: { project: string; feature: string };
+    /** `details: false` asks for the status fields only — the details half
+     * comes back blank (see `corral_core::pr::read_pr_status`). */
+    args: { project: string; feature: string; details?: boolean };
     result: PrRead | null;
   };
   pr_checks: {

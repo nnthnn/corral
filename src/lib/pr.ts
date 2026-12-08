@@ -48,13 +48,21 @@ export function pollSaysMerged(
   return wt.pr_state?.state === "merged";
 }
 
-/** The `PrInfo` a "finished worktree" decision may use for `wt` — the one rule
- * `Detail`, `MergeButton`'s remove arm and `RebaseButton` share, so they can't
- * disagree about whether a worktree is done.
+/** The `PrInfo` a "finished worktree" *removal* decision may use for `wt` —
+ * the one rule `MergeButton`'s remove arm and `RebaseButton` share, so they
+ * can't disagree about whether a worktree is done.
  *
  * A PR the record names wins outright. Otherwise the poll's merge, if it
  * reports one (`pollSaysMerged`), keeps a finished worktree showing "Remove"
  * rather than inviting an agent to start on it again.
+ *
+ * Only those two callers may use the poll fallback, and only because being
+ * wrong is free there: `git branch -d` refuses an unmerged branch, and a
+ * rebase on a finished worktree is hidden by `isMergeComplete` either way.
+ * A surface that *tells* the user a worktree is done (`Detail`'s "Merged into
+ * main.") reads the live record's `read.info` directly instead — even
+ * `resolvePr` falls back to `pr_state`, and a stale poll would strand that
+ * caption on a claim nothing this app-run has confirmed.
  *
  * Every other action needs a live record (`prRecordKnown`): a poll-reported
  * *open* PR can hide a merge that already happened, so it is not evidence to
@@ -157,17 +165,20 @@ export function detailsAreCurrent(
 export interface PrEntry {
   /** The last answer for this worktree — `null` is a confirmed "no PR". */
   read: PrRead | null;
-  /** Which version of the PR `read`'s details were fetched for, as
-   * `detailsKey` — `undefined` until a sync has answered for this record.
+  /** Which version of the PR has already been answered — "nothing more to ask
+   * `gh` for this version" — as `detailsKey`. Absent until a sync answers.
    *
-   * A details answer can outlive the version it described: a reopen keeps the
-   * number but resets the review decision and review list, `gh pr ready`
-   * keeps number *and* state while flipping `is_draft`, and a push keeps
-   * those three while moving the head commit (DEV-84). `PrRead` carries no
-   * version scalar of its own, so this is what says whether the details on
-   * record still describe the PR the last status named. A status-only sync
-   * carries the mark forward with the details it kept; a details-capable one
-   * sets it to the version it just read. `force` never consults it. */
+   * Written by a details-capable sync (`syncPr` with `details: true`), which
+   * reads the title/body/comments/review decision for the version it names.
+   * Carried forward by a status-only sync only when it *keeps* those details
+   * for the same version; a status-only sync that has nothing to keep leaves
+   * the mark off, so `prDetailsMissing` still asks for them.
+   *
+   * This is what stops `usePrChecksPolling` from re-asking for details it
+   * already has: a push keeps the number but moves the head commit, a reopen
+   * resets the review decision, and `gh pr ready` flips `is_draft` — all three
+   * change the key and so re-allow the fetch (DEV-84). `force` never consults
+   * it. */
   pendingFor?: string;
 }
 
@@ -270,15 +281,17 @@ function detailsMatch(
  * - a merged or closed PR needs no details either: `resolvePr` withholds
  *   them, and there is no verdict left to load — `false`.
  *
- * The one bounded case is a read that kept a status-only record for a version
- * whose details were already asked for: `pendingFor` says so, and the retry
- * stops until the PR's version changes (`syncPr`). With one read per sync a
- * success can no longer answer "nothing" for a PR it just named, so no other
- * answer needs this damping.
+ * `false` once any answer for this version of the PR has landed:
+ * `PrEntry.pendingFor` records the versions a details-capable sync has
+ * answered, and the mark is only dropped when the PR's version changes — a new
+ * number, a new head commit (a push), a new state, or draft ↔ ready. A
+ * status-only sync that kept nothing leaves the mark off, so it can't park a
+ * fetch it never made.
  *
  * This says "the details are missing", not "fetch again right now": callers
- * with a timer (see `usePrChecksPolling`) must back off on repeated failure
- * or a permanently mismatched PR would cost one `gh pr view` per tick. */
+ * with a timer (see `usePrChecksPolling`) must also back off on repeated
+ * failure, or a read that keeps erroring would cost one `gh pr view` per
+ * tick. */
 export function prDetailsMissing(
   wt: Pick<Worktree, "project" | "feature" | "pr_state">,
   prByWtId: Map<string, PrEntry>,
@@ -287,13 +300,20 @@ export function prDetailsMissing(
   if (entry) {
     const read = entry.read;
     if (!read || !isLivePr(read.info)) return false;
-    // A status-only sync already answered for this version of the PR, and the
-    // details it carried weren't read for it: asking again is the point. The
-    // mark is dropped the moment the PR's version changes (`syncPr`) — a new
-    // number, a new head commit (a push), a new state, or draft ↔ ready.
-    if (entry.pendingFor === detailsKey(read.info) && !hasDetails(read)) {
-      return false;
-    }
+    // This version of the PR has already been answered to a details-capable
+    // caller, and asking again would only repeat it: the mark is written by a
+    // sync that read the details (`syncPr`), so a record carrying it is
+    // current by construction. It is dropped the moment the PR's version
+    // changes — a new number, a new head commit (a push), a new state, or
+    // draft ↔ ready — or a status-only sync keeps details for a *different*
+    // version.
+    //
+    // Checked on the mark alone, not on `hasDetails(read)`: the record a
+    // status-only sync keeps carries a real title *and* the mark, so gating on
+    // "no details to show" would never fire for the one form `syncPr` writes,
+    // and `prDetailsMissing` would say "missing" forever — a permanent
+    // "Loading…" in the pane plus one `gh pr view` every backoff window.
+    if (entry.pendingFor === detailsKey(read.info)) return false;
     return !detailsMatch(read);
   }
   return isLivePr(wt.pr_state ?? null);
@@ -516,6 +536,11 @@ export function syncPr(
   const pending = invoke("pr_read", {
     project: wt.project,
     feature: wt.feature,
+    // A status-only caller asks `gh` for the shorter field list as well as
+    // declining to *store* the details: `selectWorktree` and session events
+    // run on every switch, and a full `gh pr view` there is exactly the cost
+    // `details: false` exists to avoid.
+    details: wantDetails,
   })
     .then(
       (fresh: PrRead | null): PrSyncResult => {
@@ -545,12 +570,19 @@ export function syncPr(
         const read: PrRead = sameVersion
           ? { info: fresh.info, details: kept.details }
           : fresh;
-        // Which version this record's details describe: the one just read, or
-        // — for a status-only call that kept a version's details — the version
-        // they came from, along with whether that version was already
-        // answered. A status-only call that stored the read's own details,
-        // or a status-only record, carries no mark: it didn't answer anything
-        // a later details-capable sync could reuse.
+        // Which version this record's details describe.
+        //
+        // A details-capable read answers the version it just read, so it
+        // carries that version's mark. A status-only read keeps the mark it
+        // found *only* alongside details it also kept — that pair is the
+        // cached answer `prDetailsMissing` must stop retrying — and otherwise
+        // carries no mark at all. Writing the fresh version's mark on a
+        // status-only record would claim an answer it didn't ask for, and
+        // since `pendingFor` now means "this version is answered", that would
+        // park the details fetch forever on a status-only record.
+        //
+        // A resolved (merged/closed) PR has no `key`, so neither write applies;
+        // it is owed no details either way (`prDetailsMissing` short-circuits).
         const pendingFor = wantDetails
           ? key
           : sameVersion

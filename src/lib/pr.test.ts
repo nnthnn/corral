@@ -297,6 +297,39 @@ describe("prDetailsMissing", () => {
     ).toBe(false);
   });
 
+  it("stops asking once a details-capable sync answered this version", () => {
+    // The record a details-capable sync writes: a real title *and* the mark
+    // for the version it read. It is the answer the poll was waiting for, so
+    // asking again would only repeat it.
+    const answered = {
+      read: read(),
+      pendingFor: "7:sha-1:open:ready",
+    };
+    expect(
+      prDetailsMissing(worktree(), new Map([["corral/churning", answered]])),
+    ).toBe(false);
+  });
+
+  it("stops asking for details a status-only sync kept for this version", () => {
+    // The record a status-only sync writes when it *keeps* details it already
+    // had: a real title, and the mark for the version they were read for. It
+    // is the answer the poll was waiting for, so asking again would only
+    // repeat it.
+    //
+    // Gating the park on `hasDetails(read)` — "no details to show" — never
+    // fired for this shape, because a kept record has a title by definition.
+    // The record can still be one `resolvePr` withholds (here its two halves
+    // name different PRs), and then the pane read "missing" forever: a
+    // permanent "Loading…" plus one `gh pr view` every backoff window.
+    const kept = {
+      read: { info: pr(), details: { ...details(7), number: 8 } },
+      pendingFor: "7:sha-1:open:ready",
+    };
+    expect(
+      prDetailsMissing(worktree(), new Map([["corral/churning", kept]])),
+    ).toBe(false);
+  });
+
   it("treats a missing head commit as no evidence, not as a match", () => {
     // Two absent values say nothing about which commit the details describe,
     // so the poll keeps asking rather than the record passing for current.
@@ -729,6 +762,50 @@ describe("syncPr", () => {
       pendingFor: undefined,
     });
     expect(prDetailsMissing(wt, useStore.getState().prByWtId)).toBe(false);
+  });
+
+  it("a status-only sync that read no details asks for them rather than parking", async () => {
+    // What `selectWorktree` gets from a `details: false` read: the status
+    // fields only, so the details half is the blank placeholder. The record
+    // must not carry this version's mark — it didn't answer for it — or the
+    // poll would never ask, and the pane would sit on "Loading…" forever.
+    const statusOnly: PrRead = {
+      info: pr(),
+      details: { ...details(7), title: "", head_sha: null, author: "" },
+    };
+    mockInvoke(() => Promise.resolve(statusOnly));
+    const result = await syncPr(wt, { details: false });
+    // Status-only is not a "settled" answer for a retrying caller.
+    expect(result).toEqual({
+      info: pr(),
+      details: false,
+      stored: true,
+    });
+    expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
+      read: statusOnly,
+      pendingFor: undefined,
+    });
+    // …so the poll's next tick is allowed to fetch the details.
+    expect(prDetailsMissing(wt, useStore.getState().prByWtId)).toBe(true);
+  });
+
+  it("asks `gh` for the status fields only when details weren't wanted", async () => {
+    // The per-switch status refresh must stay the cheap `gh` call it was
+    // before the two reads were merged into one command.
+    mockInvoke(() => Promise.resolve(read()));
+    await syncPr(wt, { details: false });
+    expect(invoke).toHaveBeenCalledWith("pr_read", {
+      project: "corral",
+      feature: "churning",
+      details: false,
+    });
+    vi.mocked(invoke).mockClear();
+    await syncPr(wt);
+    expect(invoke).toHaveBeenCalledWith("pr_read", {
+      project: "corral",
+      feature: "churning",
+      details: true,
+    });
   });
 
   it("shares one in-flight read between identical callers", async () => {

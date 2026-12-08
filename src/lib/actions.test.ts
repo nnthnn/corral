@@ -175,6 +175,9 @@ describe("selectWorktree PR status wiring", () => {
     expect(invoke).toHaveBeenCalledWith("pr_read", {
       project: "corral",
       feature: "hulling",
+      // A status caller asks `gh` for the shorter field list, not just for a
+      // record that drops the details.
+      details: false,
     });
   });
 

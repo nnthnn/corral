@@ -525,6 +525,7 @@ describe("fetchPrStatus", () => {
     expect(invoke).toHaveBeenCalledWith("pr_read", {
       project: "corral",
       feature: "hulling",
+      details: false,
     });
   });
 

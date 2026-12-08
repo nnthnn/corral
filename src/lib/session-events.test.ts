@@ -187,6 +187,7 @@ describe("onSessionStatus", () => {
       expect(invoke).toHaveBeenCalledWith("pr_read", {
         project: "corral",
         feature: "hulling",
+        details: false,
       }),
     );
     await vi.waitFor(() =>

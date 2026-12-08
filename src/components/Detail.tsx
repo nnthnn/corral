@@ -1,7 +1,6 @@
 import { FolderGit2, FolderPlus, Loader2, Plus } from "lucide-react";
 import buckBodyFront from "../assets/buck/buck-body-front.png";
 import { agentButtonLabel, startAgent } from "../lib/agent-actions";
-import { settledPrInfo } from "../lib/pr";
 import { addProject, openNewProjectDialog } from "../lib/projects";
 import { focusFirstProjectCreate, openDeleteDialog } from "../lib/worktrees";
 import { useStore } from "../store";
@@ -76,20 +75,21 @@ export function Detail({
     wt ? s.justMergedIds.has(wtId(wt)) : false,
   );
   const prByWtId = useStore((s) => s.prByWtId);
-  // The PR this view may act on — the live record, or a poll-reported *merge*
-  // even without one (see `settledPrInfo`). A poll-reported open PR is still
-  // not trusted here: it could hide a merge, and this view would then say "No
-  // agent in this pen." instead of offering Remove (DEV-81). The selected
-  // worktree's own `syncPr` is on its way; the merged arm is the only thing
-  // that doesn't have to wait for it, because a `gh` that keeps failing
-  // (unauthenticated, offline) or a local-only worktree never sends one.
+  // Only a *live* answer decides that this worktree is finished — never the
+  // coarse poll's `pr_state`. `MergeButton` may honour a poll-reported merge
+  // because `git branch -d` refuses an unmerged branch, so being wrong there
+  // costs a refusal; this is a "done" caption with nothing behind it, and a
+  // poll that is minutes old (or reporting a merge of a *different* PR under a
+  // reused branch name) would strand the view on "Merged into main." with no
+  // affordance and no reason. The selected worktree's own `syncPr` is on its
+  // way; until it answers, this falls back to the local git rules in
+  // `isFullyMerged` (`merged_into_base`, `justMerged`), which is exactly what
+  // it did before `pr_state` existed.
   //
-  // Unlike `MergeButton`, this deliberately doesn't gate on `has_remote`:
-  // `syncSelectedWorktree` (lib/actions.ts) never asks `gh` without one, so a
-  // local-only worktree simply never has a `pr_state` or a record to settle —
-  // the gate would only hide the "Remove"-style decision from a worktree whose
-  // merge it was already decided elsewhere.
-  const prInfo = wt ? settledPrInfo(wt, prByWtId) : null;
+  // Read the record directly rather than `resolvePr`, whose poll fallback is
+  // documented (and right) for the tab/badge surfaces but is exactly the
+  // evidence this one must not use.
+  const prInfo = wt ? (prByWtId.get(wtId(wt))?.read?.info ?? null) : null;
   const projects = useStore((s) => s.projects);
   const starting =
     useStore((s) => (wt ? s.startingIds.has(wtId(wt)) : false)) ||
