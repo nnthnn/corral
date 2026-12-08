@@ -164,6 +164,13 @@ impl BrowserWindow {
         })
     }
 
+    /// The window-wide navigation generation. Bumped by every navigation and
+    /// by every tab opening, so a title read queued at generation N is only
+    /// applied if nothing has navigated since.
+    pub fn generation(&self) -> u64 {
+        self.state().generation
+    }
+
     pub fn tab_json(&self, tab_id: &str) -> Option<Value> {
         self.ensure_current_window();
         self.state()
@@ -281,9 +288,22 @@ impl BrowserWindow {
     /// slow timer) rather than a backend thread: `document.title` changes
     /// without a navigation in every single-page app, but the webview can only
     /// be asked from the main thread — so there's no cheaper place to do this
-    /// than a call the page already makes to update its own state. Silently
-    /// skips tabs whose document hasn't run the agent yet (mid-navigation).
-    pub fn refresh_titles(self: &Arc<Self>) {
+    /// than a call the page already makes to update its own state.
+    ///
+    /// Pushing the title *from the page* is deliberately not an option: the
+    /// chrome page is the only local webview (the page webviews are remote and
+    /// match no capability), so an in-page reporter would need an always-on IPC
+    /// channel there, whereas `invoke` calls are fire-and-forget and can't
+    /// stall. When a document hasn't run the agent yet (mid-navigation) the
+    /// evaluation yields `null` and the tab keeps its previous title.
+    ///
+    /// **Call this off the main thread.** `eval_with_callback` waits for the
+    /// main loop to take the evaluation. A non-`async` `#[tauri::command]`
+    /// body runs on the input handler, i.e. on the main thread, *inside* the
+    /// step that delivers a message to the main loop — so waiting for the
+    /// main loop to take another one deadlocks the app. `browser_refresh_titles`
+    /// therefore parks a thread of its own for this.
+    pub fn refresh_titles(self: &Arc<Self>, expected_generation: u64) {
         let tabs: Vec<(String, Webview)> = {
             let state = self.state();
             state
@@ -294,10 +314,13 @@ impl BrowserWindow {
         };
         for (tab_id, webview) in tabs {
             let weak = Arc::downgrade(self);
+            // Only act on a title if no navigation started since the read was
+            // queued: `document.title` can be evaluated against the old or the
+            // new document, and a stale answer would overwrite the title of
+            // the page that replaced it.
             let _ = webview.eval_with_callback("document.title", move |raw| {
                 if let Some(window) = weak.upgrade() {
-                    let title = serde_json::from_str::<String>(&raw).unwrap_or(raw);
-                    window.set_title(&tab_id, &title);
+                    window.set_title(&tab_id, expected_generation, &raw);
                 }
             });
         }
@@ -498,16 +521,6 @@ impl BrowserWindow {
         self.tab_json(tab_id).ok_or_else(tab_unavailable)
     }
 
-    fn ensure_ui(&self) -> Result<(), BrowserError> {
-        if self.state().ui_ready {
-            Ok(())
-        } else {
-            Err(js_error_str(
-                "corral's browser window is still starting; retry in a moment",
-            ))
-        }
-    }
-
     fn wait_for_ui(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
@@ -568,12 +581,22 @@ impl BrowserWindow {
         // the tab strip showing a stale title until the next navigation.
     }
 
-    fn set_title(&self, tab_id: &str, title: &str) {
+    fn set_title(&self, tab_id: &str, expected_generation: u64, raw: &str) {
+        // `raw` is WKWebView's JSON serialization of `document.title` (wry
+        // hands the callback that string verbatim). Anything that isn't a
+        // JSON string — `null` from a document that hasn't run the agent yet,
+        // an evaluation error, ... — leaves the title alone rather than
+        // painting `null`/an error string onto the tab.
+        let Some(title) = serde_json::from_str::<String>(raw.trim()).ok() else {
+            return;
+        };
         let changed = {
             let mut state = self.state();
             if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == tab_id) {
                 let title = title.chars().take(2048).collect::<String>();
-                if tab.title != title {
+                if tab.generation != expected_generation {
+                    false
+                } else if tab.title != title {
                     tab.title = title;
                     true
                 } else {
@@ -734,7 +757,6 @@ impl BrowserWindow {
         tab_id: &str,
         action: &Value,
     ) -> Result<(Value, Vec<Value>), BrowserError> {
-        self.ensure_ui()?;
         // The skill asks the caller to focus the tab first; focusing here as
         // well keeps a visible view to snapshot even if a model forgets.
         let _ = self.focus_tab(tab_id);

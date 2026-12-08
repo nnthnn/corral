@@ -911,7 +911,12 @@ pub fn browser_ui_bounds(
     height: f64,
 ) -> Result<(), String> {
     let host = host_for(state.inner(), &session)?;
-    host.window.set_bounds(bounds(x, y, width, height));
+    // Unlike `refresh_titles` this does reach the main loop (`apply_active`
+    // repositions the page webviews), and it fires on every window resize —
+    // so keep it off the async runtime's workers.
+    tauri::async_runtime::spawn_blocking(move || {
+        host.window.set_bounds(bounds(x, y, width, height));
+    });
     Ok(())
 }
 
@@ -1034,10 +1039,18 @@ pub fn browser_reload(
 /// Called by the chrome page on a slow timer — see
 /// [`browser_window::BrowserWindow::refresh_titles`] for why this is
 /// frontend-driven.
+///
+/// Owns a watcher thread per call rather than waiting inline. Waiting here
+/// (as the I/O commands above do through `chrome_rpc`) would make this a
+/// *synchronous* round trip from the input handler — it runs on the main
+/// thread — to the main loop, on a command the page repeats every two
+/// seconds. The thread just parks on each callback and exits; an idle tab
+/// strip costs one thread per tick.
 #[tauri::command]
 pub fn browser_refresh_titles(state: State<BrowserHosts>, session: String) -> Result<(), String> {
     let host = host_for(state.inner(), &session)?;
-    host.window.refresh_titles();
+    let generation = host.window.generation();
+    std::thread::spawn(move || host.window.refresh_titles(generation));
     Ok(())
 }
 
