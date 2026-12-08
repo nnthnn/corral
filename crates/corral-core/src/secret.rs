@@ -29,8 +29,8 @@
 //! didn't either on Linux (any same-user process can ask the session bus).
 //!
 //! Secrets are read and written with plain file I/O, so nothing here needs a
-//! dedicated thread or runtime — see `AGENTS.md` for why the old keyring
-//! backend did.
+//! dedicated thread or runtime: every caller can read or write the key file
+//! directly, from an `async` command body included.
 
 use std::path::Path;
 

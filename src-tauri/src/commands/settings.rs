@@ -47,3 +47,42 @@ pub async fn save_settings(
 pub fn linear_key_storage() -> &'static str {
     corral_core::settings::linear_api_key_storage_description()
 }
+
+/// Whether a pre-upgrade build left the Linear key in the **login Keychain**
+/// that this build can't read any more.
+///
+/// The keychain store was dropped in favour of the owner-only file (see
+/// `corral_core::secret`), so a user upgrading from a release that stored the
+/// key there has a key *somewhere* on their machine but nothing corral can
+/// read: Linear search would 401 with no explanation. This lets Settings say
+/// "re-enter your key" instead.
+///
+/// The service name mirrors what `secret::service_name` used to write
+/// (`dev.corral.desktop`, or `dev.corral.desktop.dev.<profile>`); the one form
+/// searched here is the live app's, which is the one an upgrade from a release
+/// build left behind. `security` only *looks*; it never prompts (reading an
+/// item owned by another code identity would, which is exactly why the probe
+/// is metadata-only — no `-w`, so the secret is never even fetched).
+///
+/// macOS only: Linux's Secret Service has no shell-free metadata probe, and a
+/// missed hint there is no worse than the status quo (the user sees Linear
+/// stop working and re-enters the key). `spawn_blocking` because this is a
+/// process spawn, not a syscall.
+#[tauri::command]
+pub async fn linear_key_in_system_keychain() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        tauri::async_runtime::spawn_blocking(|| {
+            std::process::Command::new("security")
+                .args(["find-generic-password", "-s", "dev.corral.desktop"])
+                .output()
+                .is_ok_and(|out| out.status.success())
+        })
+        .await
+        .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}

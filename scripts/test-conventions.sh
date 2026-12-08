@@ -43,7 +43,9 @@ for fixture in "$fixtures"/*.rs "$fixtures"/*.tsx; do
   # Escaped so a `.` in a fixture name matches a literal dot, not any char.
   base_re="$(printf '%s' "$base" | sed 's/[][\\.*^$]/\\&/g')"
   matches="$(grep -l "^id: .*${base_re}" rules/*.yml || true)"
-  found="$(printf '%s\n' "$matches" | grep -c '[^[:space:]]' || true)"
+  # `|| true` only absorbs grep's exit 1 ("no match"); a real failure (exit 2,
+  # unreadable rule) must still surface, so it isn't swallowed with the rest.
+  found="$(printf '%s\n' "$matches" | grep -c '[^[:space:]]')" || [ $? -eq 1 ]
   if [ "$found" -ne 1 ]; then
     echo "FAIL $name: expected one rule whose id contains '$base', found $found" >&2
     status=1

@@ -205,6 +205,10 @@ interface CommandMap {
   linear_clear_api_key: { args: undefined; result: undefined };
   /** Where the key is stored ("owner-only file in corral's config directory"). */
   linear_key_storage: { args: undefined; result: string };
+  /** macOS only, best-effort: whether a pre-upgrade build left the key in the
+   * login Keychain, which this build can't read. Drives the "re-enter it"
+   * hint in Settings. */
+  linear_key_in_system_keychain: { args: undefined; result: boolean };
   open_in_zed: {
     args: { path: string; editorCommand: string };
     result: undefined;

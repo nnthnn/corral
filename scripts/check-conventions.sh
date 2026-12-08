@@ -7,16 +7,15 @@
 # has drifted off the tree matches nothing — which looks exactly like a clean
 # tree. Each rule declares its evidence in a header line:
 #
-#   SG-COVERS: <path> | <literal> | <glob|0>
+#   SG-COVERS: <path> | <literal> | <count>
 #
 #     <path>     a file that must exist
 #     <literal>  text that file must still contain — the anchor the rule is
 #                written against (a fn name, an attribute, a class utility)
-#     <glob>|N   scanning <glob> with this rule must report >= 1 hit, or
-#                exactly N on the whole tree (`0` for a rule that is *supposed*
-#                to be silent on its own source; any other number for a rule
-#                whose current hits are audited exceptions, each explained in
-#                the rule's header)
+#     <count>    how many hits the rule must report on the whole tree (`0` for
+#                a rule that is *supposed* to be silent on its own source; any
+#                other number for a rule whose current hits are audited
+#                exceptions, each explained in the rule's header)
 #
 # A rule without an `SG-COVERS:` line must report at least one hit somewhere in
 # the scanned paths.

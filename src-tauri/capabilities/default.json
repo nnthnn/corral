@@ -55,6 +55,7 @@
     "allow-linear-set-api-key",
     "allow-linear-clear-api-key",
     "allow-linear-key-storage",
+    "allow-linear-key-in-system-keychain",
     "allow-open-in-zed",
     "allow-open-terminal",
     "allow-get-settings",
