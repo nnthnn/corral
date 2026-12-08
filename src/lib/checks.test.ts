@@ -181,7 +181,7 @@ describe("fetchPrDetails", () => {
     expect(useStore.getState().prByWtId.get("corral/hulling")).toEqual({
       read: { info: prInfo, details },
       // Which version of the PR these details answered for.
-      pendingFor: "7:sha-1:open:ready",
+      pendingFor: "7:open:ready",
     });
   });
 

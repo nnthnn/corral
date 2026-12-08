@@ -87,68 +87,70 @@ export function isLivePr(info: PrInfo | null): info is PrInfo {
 }
 
 /** The key `PrEntry.pendingFor` records — the identity of one *version* of a
- * PR: its number, its head commit, its state, and whether it's a draft.
+ * PR: its number, its state, and whether it's a draft.
  *
- * Every `PrInfo` field that a details answer depends on has to be in here, or
- * the answer outlives the version it described: a reopen keeps the number but
- * resets the review decision and review list, "mark ready for review"
- * (`gh pr ready`) keeps both number and state (`open`) while flipping
- * `is_draft`, and a *push* keeps all three while moving the head commit — the
- * review decision is per-head-commit, so an approval on the pre-push commit
- * says nothing about this one (DEV-84). A missing `version` (a `gh` that
- * didn't report `headRefOid`) contributes nothing rather than a placeholder
- * that would make every read look like a new version.
+ * Kept to the fields that genuinely *invalidate* an answer: the number (a
+ * closed PR replaced by a new one), the state (a reopen resets the review
+ * decision and review list), and `is_draft` ("mark ready for review" —
+ * `gh pr ready` — keeps number and state while flipping it).
  *
- * Built here and nowhere else: `detailsAreCurrent` derives the mark a record
- * *should* carry from its own `read`, and `syncPr` records the mark for the
- * version it just read, so the two can't spell the key differently.
+ * The head commit is deliberately **not** in here (DEV-84). A push moves it
+ * without changing anything the answer says, and GitHub only dismisses
+ * approvals on a push when the repository enables "dismiss stale approvals"
+ * *and* the push changes code:
+ * <https://docs.github.com/en/pull-requests/collaborating-with-your-team/about-pull-request-reviews>.
+ * A message-only amend or a no-op rebase keeps the approval while moving the
+ * sha, so keying on it would throw away a valid approval and show "Review
+ * required" over a PR GitHub still considers approved — and leaving the key
+ * alone costs nothing, because the one verdict a push can change is re-read on
+ * every sync: `read_pr_status` asks for `headRefOid`/`reviewDecision` with the
+ * status fields, and `syncPr` re-pairs that fresh status with any retained
+ * details.
  *
- * Withheld for a resolved (merged/closed) PR: there is nothing left to fetch
- * for it, so a later sync must not read it as a cached answer worth keeping. */
-function detailsKey(info: PrInfo): string | undefined {
+ * Built here and nowhere else: `syncPr` records this mark, and
+ * `prDetailsMissing` compares against it. */
+export function detailsKey(info: PrInfo): string | undefined {
   if (!isLivePr(info)) return undefined;
-  const parts = [String(info.number)];
-  if (info.version) parts.push(info.version);
-  parts.push(info.state, info.is_draft ? "draft" : "ready");
-  return parts.join(":");
+  return `${info.number}:${info.state}:${info.is_draft ? "draft" : "ready"}`;
 }
 
-/** Whether a record's `read` already answers the version `info` names — the
- * one "is the cache current?" predicate every surface shares, so they can't
- * disagree about whether the details (and the review decision in them)
- * describe the PR as it is now.
+/** Whether a status-only sync may carry a record's `details` forward into
+ * `fresh`'s version — the one "may these two halves still be shown together?"
+ * predicate `syncPr` uses, so a status refresh can't cost a surface a title it
+ * was already showing, and can't marry one version's title to another's
+ * status.
  *
- * "Version" is every `PrInfo` field the details answer depends on, matching
- * `detailsKey`: the number, the state, `is_draft`, and the head commit. A
- * draft → ready toggle (`gh pr ready`) keeps number, state and commit but
- * resets nothing about the *title* — yet `detailsKey` treats it as a new
- * version, so this must too, or `syncPr` keeps a draft's details for the
- * ready PR and the two rules disagree.
+ * What it checks:
+ * - the details are real (`hasDetails`) and name the same PR number (the
+ *   record was one `gh pr view`, so a mismatch can only be a record assembled
+ *   by hand — cheap, and the last guard against showing one PR's body beside
+ *   another's);
+ * - the *version* is unchanged by `detailsKey`: number, state and draft flag.
+ *   A reopen or `gh pr ready` resets what the answer says, so those details
+ *   must be re-read rather than kept.
  *
- * The head commit is what makes this more than the old number check: a push
- * keeps number, state and draft flag, and moves only the commit, while
- * GitHub's review decision (which gates `MergeButton`) resets with it
- * (DEV-84). A `null` `head_sha`/`version` on either side is "no evidence", not
- * a match: two absent values prove nothing about the PR, so this is false.
+ * What it deliberately does **not** check is the head commit. GitHub only
+ * dismisses approvals on a code-changing push in a repo with stale-approval
+ * dismissal enabled, so a moved head is not evidence that the answer changed
+ * (see `detailsKey`); and the one verdict a push *can* change is re-read on
+ * every sync regardless, because `read_pr_status` asks for
+ * `headRefOid`/`reviewDecision` and `syncPr` re-pairs that fresh `info` with
+ * the retained details. Dropping the body on a moved head would blank the
+ * title/body for a second `gh` round-trip and briefly show "Loading…" over a
+ * PR whose prose did not change.
  *
- * A resolved (merged/closed) `info` has no details worth matching — nothing is
- * owed for it, `resolvePr` withholds whatever was read — so it is never
- * current. */
+ * A resolved (merged/closed) `fresh` keeps nothing: `resolvePr` withholds its
+ * details anyway and nothing is owed for it. */
 export function detailsAreCurrent(
   entry: PrEntry | undefined,
-  info: PrInfo,
+  fresh: PrInfo,
 ): boolean {
   const read = entry?.read;
   if (!read) return false;
-  if (read.info.number !== info.number || !isLivePr(info)) return false;
-  return (
-    read.details.number === info.number &&
-    read.info.state === info.state &&
-    read.info.is_draft === info.is_draft &&
-    !!read.details.head_sha &&
-    !!info.version &&
-    read.details.head_sha === info.version
-  );
+  if (!isLivePr(fresh) || !isLivePr(read.info)) return false;
+  if (read.info.number !== fresh.number || read.details.number !== fresh.number)
+    return false;
+  return detailsKey(read.info) === detailsKey(fresh);
 }
 
 /** Everything this app-run knows about one worktree's PR, keyed like `wtId`
@@ -176,14 +178,16 @@ export interface PrEntry {
    * Written by a details-capable sync (`syncPr` with `details: true`), which
    * reads the title/body/comments/review decision for the version it names.
    * Carried forward by a status-only sync only when it *keeps* those details
-   * for the same version; a status-only sync that has nothing to keep leaves
-   * the mark off, so `prDetailsMissing` still asks for them.
+   * (`detailsAreCurrent`) — and, since a kept record re-pairs the fresh status
+   * half with those details, a push that moved the head commit still carries
+   * the mark: the fresh `reviewDecision` is GitHub's answer for the new
+   * commit, so no re-read is owed. A status-only sync that has nothing to keep
+   * leaves the mark off, so `prDetailsMissing` still asks for these.
    *
    * This is what stops `usePrChecksPolling` from re-asking for details it
-   * already has: a push keeps the number but moves the head commit, a reopen
-   * resets the review decision, and `gh pr ready` flips `is_draft` — all three
-   * change the key and so re-allow the fetch (DEV-84). `force` never consults
-   * it. */
+   * already has: a reopen resets the review decision and `gh pr ready` flips
+   * `is_draft`, and both change the key. A push does not — see `detailsKey`
+   * (DEV-84). `force` never consults it. */
   pendingFor?: string;
 }
 
@@ -215,16 +219,18 @@ export interface ResolvedPr {
 /** A record that answered the status but carries no details to show — the
  * "there is a PR, its title/body aren't in hand yet" form. The placeholder
  * details are the empty-title shape `hasDetails` withholds, so everything that
- * reads a record treats this as status-only. Exported for tests and fixtures;
- * `syncPr` never has to build one, because the backend's one read answers both
- * halves and a caller that only wants the status simply doesn't ask for
- * details to be stored. */
+ * reads a record treats this as status-only. `head_sha` is the status's own
+ * (a status read asks for `headRefOid`); `review_decision` is left empty
+ * because a caller building this by hand has no verdict to offer. Exported for
+ * tests and fixtures; `syncPr` never has to build one, because the backend's
+ * one read answers both halves and a caller that only wants the status simply
+ * doesn't ask for details to be stored. */
 export function statusOnlyRead(info: PrInfo): PrRead {
   return {
     info,
     details: {
       number: info.number,
-      head_sha: null,
+      head_sha: info.version,
       title: "",
       body: "",
       author: "",
@@ -578,20 +584,20 @@ export function syncPr(
         // keeps the details already stored when they still describe *this*
         // version of the PR rather than adopting the ones this read happened
         // to carry (which are what a status-only sync explicitly didn't ask
-        // to store). "This version" is `detailsAreCurrent` — number *and*
-        // head commit — the same rule every reader uses: a push keeps the
-        // number and moves the commit, so its predecessor's review decision
-        // must not survive a refresh (DEV-84).
+        // to store). "This version" is `detailsAreCurrent`: same number, same
+        // state and draft flag — a reopen or `gh pr ready` resets what the
+        // answer says. A push is deliberately not a new version (see
+        // `detailsKey`), and the verdict it might change travels with the
+        // status half, which this read just fetched.
         const kept: PrRead | undefined =
           !wantDetails &&
           hasDetails(cached?.read ?? null) &&
           detailsAreCurrent(cached, fresh.info)
             ? (cached?.read ?? undefined)
             : undefined;
-        // `kept` is only ever set once `detailsAreCurrent` has established
-        // that the cached halves name this same number, state, draft flag and
-        // head commit — exactly the fields `detailsKey` is built from — so
-        // there is no second "same version?" check to make here.
+        // `kept` re-pairs the fresh status with the retained body/comments, so
+        // the record's `info` — and with it the head commit and the review
+        // decision every surface reads — is always the one just fetched.
         const read: PrRead = kept
           ? { info: fresh.info, details: kept.details }
           : fresh;
@@ -606,20 +612,23 @@ export function syncPr(
         // since `pendingFor` now means "this version is answered", that would
         // park the details fetch forever on a status-only record.
         //
+        // `detailsKey` omits the head commit (a push moves it without
+        // invalidating the answer — see there), so the mark `cached` carried
+        // is still the right mark for `fresh` when the other three fields
+        // match; `detailsAreCurrent` has established exactly that.
+        //
         // A resolved (merged/closed) PR has no `key`, so neither write applies;
         // it is owed no details either way (`prDetailsMissing` short-circuits).
         const pendingFor = wantDetails
           ? key
           : kept
-            ? cached?.pendingFor
+            ? (cached?.pendingFor ?? key)
             : undefined;
         // A record that only answered the status has nothing to *show*, so
         // it is not "done" for a retrying caller; `prDetailsMissing` decides
         // from the mark above whether asking again is worth it. A resolved
         // (merged/closed) PR is owed nothing at all: there is no verdict left
-        // to load, and `resolvePr` withholds whatever was read for it. The
-        // kept details are settled only if they're for the commit just read,
-        // which `detailsAreCurrent` already established.
+        // to load, and `resolvePr` withholds whatever was read for it.
         const settled = detailsMatch(read) || !isLivePr(fresh.info);
         const stored = store({ read, pendingFor });
         return { info: read.info, details: settled, wantDetails, stored };

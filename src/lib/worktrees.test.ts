@@ -555,7 +555,7 @@ describe("fetchPrStatus", () => {
           "corral/hulling",
           {
             read: { info: openInfo, details: cached },
-            pendingFor: "7:sha-1:open:ready",
+            pendingFor: "7:open:ready",
           },
         ],
       ]),
@@ -569,7 +569,7 @@ describe("fetchPrStatus", () => {
     // surface the title it was already showing.
     expect(useStore.getState().prByWtId.get("corral/hulling")).toMatchObject({
       read: { info: { state: "open" }, details: cached },
-      pendingFor: "7:sha-1:open:ready",
+      pendingFor: "7:open:ready",
     });
   });
 

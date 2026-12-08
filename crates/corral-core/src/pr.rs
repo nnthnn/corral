@@ -74,10 +74,14 @@ struct GhPrView {
     /// PR). `None` when GitHub didn't report one.
     #[serde(rename = "headRefOid", default)]
     head_ref_oid: Option<String>,
-    // The details half, absent from a status-only read (`read_pr_status`).
+    // The details half, absent from a status-only read (`read_pr_status`)
+    // *except* `reviewDecision`: that one belongs to the status — a push can
+    // change it without changing number or state, and the frontend keeps a
+    // status-only record's verdict on screen (`detailsKey` in
+    // `src/lib/pr.ts`, DEV-84) — so `read_pr_status` asks for it too.
     // Defaulted rather than required so one wire shape serves both field
-    // lists: the details then parse as the same empty placeholder the
-    // frontend's `statusOnlyRead` builds.
+    // lists: the rest parse as the same empty placeholder the frontend's
+    // `statusOnlyRead` builds.
     #[serde(default)]
     title: String,
     #[serde(default)]
@@ -180,7 +184,9 @@ pub fn read_pr(dir: &Path) -> Result<Option<PrRead>> {
 /// lineage check, same `Ok(None)` convention — the `details` in the result are
 /// blank (empty title/body, no comments), the same placeholder the frontend's
 /// `statusOnlyRead` builds, because nothing asked for them. Callers must not
-/// render them.
+/// render them. `reviewDecision` is *not* one of those: it is part of the
+/// status (see `read_pr_impl`), so a status-only read still says whether the
+/// PR is approved for the commit it names.
 pub fn read_pr_status(dir: &Path) -> Result<Option<PrRead>> {
     read_pr_impl(dir, false)
 }
@@ -191,8 +197,12 @@ pub fn read_pr_status(dir: &Path) -> Result<Option<PrRead>> {
 fn read_pr_impl(dir: &Path, with_details: bool) -> Result<Option<PrRead>> {
     // The status fields every caller needs, plus the details block only a
     // details-capable caller asked for (see `read_pr_status`'s doc comment).
-    const STATUS_FIELDS: &str = "number,url,state,isDraft,headRefOid";
-    const DETAILS_FIELDS: &str = "title,body,author,reviewDecision,comments,reviews";
+    // `reviewDecision` sits with the status, not the details: it is the one
+    // verdict a push can change without changing number or state, and the
+    // frontend must not keep a status-only record's approval on screen after a
+    // push dismissed it — see `detailsKey` in `src/lib/pr.ts` (DEV-84).
+    const STATUS_FIELDS: &str = "number,url,state,isDraft,headRefOid,reviewDecision";
+    const DETAILS_FIELDS: &str = "title,body,author,comments,reviews";
     let fields = if with_details {
         format!("{STATUS_FIELDS},{DETAILS_FIELDS}")
     } else {
@@ -378,6 +388,23 @@ mod tests {
         assert_eq!(details.review_decision, "");
         assert!(details.comments.is_empty());
         assert!(details.reviews.is_empty());
+    }
+
+    #[test]
+    fn a_status_only_answer_still_carries_the_review_decision() {
+        // `read_pr_status` asks for `reviewDecision` with the status fields:
+        // it is the one verdict a push can change without changing number or
+        // state, and the frontend keeps a status-only record's status half on
+        // screen (DEV-84). If it ever drifts back into the details half, a
+        // status sync would silently stop refreshing the approval.
+        let json = r#"{"number":9,"url":"https://x","state":"OPEN","isDraft":false,"headRefOid":"abc","reviewDecision":"APPROVED"}"#;
+        let (info, _, details) = pr_view_from_json(json).unwrap();
+        assert_eq!(info.version.as_deref(), Some("abc"));
+        assert_eq!(details.head_sha.as_deref(), Some("abc"));
+        assert_eq!(details.review_decision, "APPROVED");
+        // …and the rest of the details half is still the placeholder.
+        assert_eq!(details.title, "");
+        assert!(details.comments.is_empty());
     }
 
     #[test]

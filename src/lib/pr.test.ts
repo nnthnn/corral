@@ -43,7 +43,11 @@ function pr(overrides: Partial<PrInfo> = {}): PrInfo {
  * shape the backend returns and the only shape a record holds. */
 function read(overrides: Partial<PrInfo> = {}, title = "Add feature"): PrRead {
   const info = pr(overrides);
-  return { info, details: details(info.number, title) };
+  // `gh pr view` reports the head commit on both halves of one answer. Keep
+  // the fixture honest; a test that wants an answer without `headRefOid` still
+  // overrides `details.head_sha`.
+  const d = { ...details(info.number, title), head_sha: info.version };
+  return { info, details: d };
 }
 
 function details(number: number, title = "Add feature"): PrDetails {
@@ -303,7 +307,7 @@ describe("prDetailsMissing", () => {
     // asking again would only repeat it.
     const answered = {
       read: read(),
-      pendingFor: "7:sha-1:open:ready",
+      pendingFor: "7:open:ready",
     };
     expect(
       prDetailsMissing(worktree(), new Map([["corral/churning", answered]])),
@@ -323,7 +327,7 @@ describe("prDetailsMissing", () => {
     // permanent "Loading…" plus one `gh pr view` every backoff window.
     const kept = {
       read: { info: pr(), details: { ...details(7), number: 8 } },
-      pendingFor: "7:sha-1:open:ready",
+      pendingFor: "7:open:ready",
     };
     expect(
       prDetailsMissing(worktree(), new Map([["corral/churning", kept]])),
@@ -338,27 +342,21 @@ describe("prDetailsMissing", () => {
     // this separately; nothing does now.
     const draft = {
       read: read({ is_draft: true }),
-      pendingFor: "7:sha-1:open:draft",
+      pendingFor: "7:open:draft",
     };
     expect(detailsAreCurrent(draft, pr({ is_draft: false }))).toBe(false);
     expect(detailsAreCurrent(draft, pr({ is_draft: true }))).toBe(true);
   });
 
-  it("treats a missing head commit as no evidence, not as a match", () => {
-    // Two absent values say nothing about which commit the details describe,
-    // so the poll keeps asking rather than the record passing for current.
-    // A `gh` that omits `headRefOid` must not strand the pane on a title it
-    // can't verify.
-    const bothAbsent = new Map([
-      // `details(7)` carries `head_sha: null`, and `pr()` names no version.
-      [
-        "corral/churning",
-        { read: { info: pr(), details: { ...details(7), head_sha: null } } },
-      ] as const,
-    ]);
-    expect(detailsAreCurrent(bothAbsent.get("corral/churning"), pr())).toBe(
-      false,
-    );
+  it("treats an unknown head commit as no evidence, not a mismatch", () => {
+    // A `gh` that omits `headRefOid` says nothing about which commit the
+    // details describe — there is nothing to contradict them, so they may be
+    // kept. The version fields (`detailsKey`) are still checked above, so an
+    // unverifiable commit can't excuse a reopen or a draft → ready toggle.
+    const bothAbsent = {
+      read: { info: pr(), details: { ...details(7), head_sha: null } },
+    };
+    expect(detailsAreCurrent(bothAbsent, pr())).toBe(true);
   });
 });
 
@@ -410,7 +408,7 @@ describe("syncPr", () => {
       read: answer,
       // The version these details answered for, so a later sync knows not to
       // treat a status-only refresh as covering it.
-      pendingFor: "7:sha-1:open:ready",
+      pendingFor: "7:open:ready",
     });
   });
 
@@ -457,7 +455,7 @@ describe("syncPr", () => {
     // the merge for a head GitHub has already merged. `resolvePr` withholds
     // them and the poll stops owing them. With one read this still costs the
     // single `gh pr view` any refresh costs; nothing is skipped.
-    const open = { read: read(), pendingFor: "7:sha-1:open:ready" };
+    const open = { read: read(), pendingFor: "7:open:ready" };
     useStore.setState({ prByWtId: new Map([["corral/churning", open]]) });
     const merged = read({ state: "merged" });
     mockInvoke(() => Promise.resolve(merged));
@@ -477,7 +475,7 @@ describe("syncPr", () => {
   });
 
   it("keeps the record when the read fails, and never rejects", async () => {
-    const record = { read: read(), pendingFor: "7:sha-1:open:ready" };
+    const record = { read: read(), pendingFor: "7:open:ready" };
     useStore.setState({ prByWtId: new Map([["corral/churning", record]]) });
     mockInvoke(() => Promise.reject(new Error("gh not authed")));
     await expect(syncPr(wt)).resolves.toEqual({
@@ -511,7 +509,7 @@ describe("syncPr", () => {
           "corral/churning",
           {
             read: statusOnlyRead(pr({ is_draft: true, version: "sha-draft" })),
-            pendingFor: "7:sha-draft:open:draft",
+            pendingFor: "7:open:draft",
           },
         ],
       ]),
@@ -523,7 +521,7 @@ describe("syncPr", () => {
     expect(result.details).toBe(true);
     expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
       read: read(),
-      pendingFor: "7:sha-1:open:ready",
+      pendingFor: "7:open:ready",
     });
   });
 
@@ -535,7 +533,7 @@ describe("syncPr", () => {
       prByWtId: new Map([
         [
           "corral/churning",
-          { read: statusOnlyRead(pr()), pendingFor: "7:sha-1:open:ready" },
+          { read: statusOnlyRead(pr()), pendingFor: "7:open:ready" },
         ],
       ]),
     });
@@ -644,24 +642,29 @@ describe("syncPr", () => {
     });
   });
 
-  it("re-reads details once a push moves the PR's head commit", async () => {
-    // DEV-84: an approval submitted before a push keeps gating `MergeButton`
-    // for the rest of the app run, because the push changes neither the
-    // number nor the state — only the head commit, and GitHub's review
-    // decision belongs to the head commit. A status-only sync (selection,
-    // session events) must not carry the pre-push details forward.
+  it("takes a push's fresh review decision from the status half, not the kept body", async () => {
+    // DEV-84's scenario: an approval is given, then a code-changing push
+    // dismisses it GitHub-side. A status-only sync (selection, session
+    // events) must not leave the pre-push "APPROVED" on screen.
+    //
+    // The push doesn't invalidate the *details* (GitHub only dismisses on a
+    // code-changing push in a repo with stale-approval dismissal configured —
+    // see `detailsKey`), so the title/body are kept. But `read_pr_status` asks
+    // for `headRefOid` *and* `reviewDecision`, so `syncPr` re-pairs the fresh
+    // status with them: the record's `review_decision` is GitHub's verdict for
+    // the new commit, and the mark stays (nothing is owed a re-read).
     const approved = read({ version: "sha-1" });
     approved.details.review_decision = "APPROVED";
     useStore.setState({
       prByWtId: new Map([
-        [
-          "corral/churning",
-          { read: approved, pendingFor: "7:sha-1:open:ready" },
-        ],
+        ["corral/churning", { read: approved, pendingFor: "7:open:ready" }],
       ]),
     });
-    const pushed = read({ version: "sha-2" });
-    pushed.details.review_decision = "REVIEW_REQUIRED";
+    // The status-only answer a push produces: new head, dismissed approval,
+    // blank details (the read didn't ask for them).
+    const pushed = { ...read({ version: "sha-2" }), details: details(7) };
+    pushed.details.title = "";
+    pushed.details.head_sha = null;
     mockInvoke(() => Promise.resolve(pushed));
 
     const result = await syncPr(wt, { details: false });
@@ -672,15 +675,17 @@ describe("syncPr", () => {
       stored: true,
       wantDetails: false,
     });
-    // The pre-push details — and the approval in them — are gone: the push's
-    // own answer stands, so a MergeButton can't keep gating on it.
-    expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
-      read: pushed,
-      pendingFor: undefined,
-    });
-    expect(
-      resolvePr(wt, useStore.getState().prByWtId).details?.review_decision,
-    ).toBe("REVIEW_REQUIRED");
+    const record = useStore.getState().prByWtId.get("corral/churning");
+    // The body survives a push that didn't dismiss the review (a no-op rebase,
+    // a message-only amend), re-paired with the *new* commit…
+    expect(record?.read?.details.title).toBe("Add feature");
+    expect(record?.read?.info.version).toBe("sha-2");
+    expect(record?.pendingFor).toBe("7:open:ready");
+    // …so a MergeButton reading `resolvePr` never sees the old approval: the
+    // status it renders is the commit the approval was just dismissed on.
+    expect(resolvePr(wt, useStore.getState().prByWtId).info?.version).toBe(
+      "sha-2",
+    );
   });
 
   it("a status-only sync keeps details it already had for the same PR version", async () => {
@@ -690,10 +695,7 @@ describe("syncPr", () => {
     const previous = read();
     useStore.setState({
       prByWtId: new Map([
-        [
-          "corral/churning",
-          { read: previous, pendingFor: "7:sha-1:open:ready" },
-        ],
+        ["corral/churning", { read: previous, pendingFor: "7:open:ready" }],
       ]),
     });
     mockInvoke(() => Promise.resolve(read({}, "Fresh title")));
@@ -706,25 +708,25 @@ describe("syncPr", () => {
     });
     expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
       read: { info: pr(), details: previous.details },
-      pendingFor: "7:sha-1:open:ready",
+      pendingFor: "7:open:ready",
     });
   });
 
-  it("a status-only sync doesn't keep details it can't tie to the head commit", async () => {
-    // A `gh` that omitted `headRefOid`, or a record whose halves disagree:
-    // "no evidence" is not a match, so the details are not carried forward.
-    // Better to store what the status-only read answered than to keep a
-    // review decision nobody can tie to the commit on record.
+  it("a status-only sync doesn't keep details it can't tie to the PR number", async () => {
+    // A record whose halves name different PRs is not one `gh pr view`'s
+    // answer — "no evidence" for the body it holds, so the details are not
+    // carried forward. Better to store what the status-only read answered than
+    // to keep a body nobody can tie to this PR.
     const previous = read({ version: "sha-1" });
+    // The halves disagree — a record assembled by hand, never one `syncPr`
+    // would write, which is precisely why the guard exists.
+    previous.details = { ...previous.details, number: 8 };
     useStore.setState({
       prByWtId: new Map([
-        [
-          "corral/churning",
-          { read: previous, pendingFor: "7:sha-1:open:ready" },
-        ],
+        ["corral/churning", { read: previous, pendingFor: "7:open:ready" }],
       ]),
     });
-    const answer = read({ version: null });
+    const answer = read({ version: "sha-2" });
     answer.details = { ...details(7, "Fresh title"), head_sha: null };
     mockInvoke(() => Promise.resolve(answer));
     await syncPr(wt, { details: false });
@@ -734,16 +736,37 @@ describe("syncPr", () => {
     });
   });
 
+  it("keeps a body across a push GitHub didn't treat as invalidating the review", async () => {
+    // DEV-84's other direction: a message-only amend or a no-op rebase moves
+    // `headRefOid` without dismissing the approval. Dropping the details here
+    // would blank the title/body for a second `gh` round-trip and — worse —
+    // leave the split-second record with no details at all, which reads as
+    // "Loading…" over a PR that only changed a commit message.
+    const previous = read({ version: "sha-1" });
+    previous.details.review_decision = "APPROVED";
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/churning", { read: previous, pendingFor: "7:open:ready" }],
+      ]),
+    });
+    const amended = read({ version: "sha-2" });
+    amended.details = { ...details(7), title: "", head_sha: null };
+    amended.details.review_decision = "APPROVED";
+    mockInvoke(() => Promise.resolve(amended));
+    await syncPr(wt, { details: false });
+    expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
+      read: { info: pr({ version: "sha-2" }), details: previous.details },
+      pendingFor: "7:open:ready",
+    });
+  });
+
   it("a status-only sync into a new PR version stores what it read", async () => {
     // `gh pr ready`: same number, same state, fresh draft flag. The kept
     // details were read for the draft, so they must not stand for this one.
     const previous = read({ is_draft: true });
     useStore.setState({
       prByWtId: new Map([
-        [
-          "corral/churning",
-          { read: previous, pendingFor: "7:sha-1:open:draft" },
-        ],
+        ["corral/churning", { read: previous, pendingFor: "7:open:draft" }],
       ]),
     });
     const ready = read();
@@ -759,10 +782,7 @@ describe("syncPr", () => {
     const previous = read();
     useStore.setState({
       prByWtId: new Map([
-        [
-          "corral/churning",
-          { read: previous, pendingFor: "7:sha-1:open:ready" },
-        ],
+        ["corral/churning", { read: previous, pendingFor: "7:open:ready" }],
       ]),
     });
     const merged = read({ state: "merged" });

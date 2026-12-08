@@ -1632,7 +1632,7 @@ describe("PrPane loading vs failed vs none", () => {
 
               details,
 
-              pendingFor: "7:sha-1:open:draft",
+              pendingFor: "7:open:draft",
             },
           },
         ],
