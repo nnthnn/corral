@@ -123,6 +123,20 @@ export interface PrInfo {
   url: string;
   state: PrState;
   is_draft: boolean;
+  /** The PR's current head commit (`headRefOid`), or `null` when `gh` didn't
+   * report one. A push moves it without changing the number.
+   * Informational: it is **not** part of the details cache key (DEV-84) — a
+   * message-only amend or no-op rebase moves it while GitHub keeps the approval
+   * — so nothing decides freshness from it. */
+  version: string | null;
+  /** GitHub's review decision for `version`: `APPROVED`, `CHANGES_REQUESTED`,
+   * `REVIEW_REQUIRED`, or `""` when no review is required.
+   *
+   * Part of the **status**, not the details: a push can change it without
+   * changing the number or state, and a status-only sync must carry the fresh
+   * verdict or a dismissed approval would keep gating Merge. Every surface reads
+   * the verdict from here (DEV-84). */
+  review_decision: string;
 }
 
 /** Everything one `gh pr view` said about a worktree's PR — the status the
@@ -171,12 +185,18 @@ export interface PrDetails {
    * consumer can tell whether they still belong to the PR that's open — a
    * branch can close a PR and open a new one under a new number. */
   number: number;
+  /** The head commit these details describe, from the same `gh pr view` that
+   * produced them — or `null` when `gh` didn't report one. Compared with
+   * `PrInfo.version` by `detailsAreCurrent` (DEV-84). */
+  head_sha: string | null;
   title: string;
   body: string;
   /** GitHub login of the PR's author. */
   author: string;
-  /** `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or empty when no
-   * review is required. */
+  /** The verdict from the same `gh pr view` a details read made. Survives on a
+   * retained details answer, but is **not** where surfaces read the current
+   * verdict — `PrInfo.review_decision` is, because it also rides a status-only
+   * sync (DEV-84). */
   review_decision: string;
   comments: PrComment[];
   /** Every submitted review, oldest first — the Approvals panel folds them

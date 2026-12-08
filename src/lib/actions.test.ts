@@ -86,6 +86,8 @@ describe("selectWorktree", () => {
       url: "https://github.com/owner/repo/pull/42",
       state: "open",
       is_draft: false,
+      version: null,
+      review_decision: "",
     };
     useStore.setState({
       worktrees: [wt],
@@ -174,6 +176,9 @@ describe("selectWorktree PR status wiring", () => {
     expect(invoke).toHaveBeenCalledWith("pr_read", {
       project: "corral",
       feature: "hulling",
+      // A status caller asks `gh` for the shorter field list, not just for a
+      // record that drops the details.
+      details: false,
     });
   });
 
@@ -292,6 +297,8 @@ describe("removeWorktree", () => {
       url: "https://github.com/owner/repo/pull/42",
       state: "open",
       is_draft: false,
+      version: null,
+      review_decision: "",
     };
     useStore.setState({
       deleteTarget: wt,

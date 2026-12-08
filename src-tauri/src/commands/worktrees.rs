@@ -250,14 +250,27 @@ pub async fn rebase_worktree(
 
 /// See `merge_worktree`'s doc comment — same reasoning: `gh pr view` is a
 /// real network call to the GitHub API and must not block the main thread.
+///
+/// `details: false` selects `read_pr_status`'s shorter `--json` field list.
+/// Callers that only gate UI on "is there a PR, and is it open/merged/draft"
+/// (worktree selection, session events) pass it so `gh` doesn't serialise a
+/// PR's title/body/comments/reviews for an answer that gets dropped — the
+/// details half comes back blank and those callers must not render it. Omitted
+/// means `true`, so a caller that doesn't care still gets everything.
 #[tauri::command]
 pub async fn pr_read(
     project: String,
     feature: String,
+    details: Option<bool>,
 ) -> Result<Option<corral_core::pr::PrRead>, String> {
+    let want_details = details.unwrap_or(true);
     let joined = tauri::async_runtime::spawn_blocking(move || {
         let path = corral_core::config::worktree_path(&project, &feature)?;
-        corral_core::pr::read_pr(&path)
+        if want_details {
+            corral_core::pr::read_pr(&path)
+        } else {
+            corral_core::pr::read_pr_status(&path)
+        }
     })
     .await
     .map_err(|e| e.to_string())?;

@@ -33,6 +33,26 @@ pub struct PrInfo {
     pub url: String,
     pub state: PrState,
     pub is_draft: bool,
+    /// GitHub's review decision for the PR's current head commit: `APPROVED`,
+    /// `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or empty when no review is
+    /// required. Part of the status (not the details) because a push can change
+    /// it without changing number or state — it is the one verdict a push moves
+    /// — so the status-only read must carry it too (DEV-84).
+    #[serde(default)]
+    pub review_decision: String,
+    /// The PR's current head commit. GitHub's review decision — and every
+    /// review a details answer carries — applies to *this* commit: a push
+    /// moves it while the number stays put, so this is the other half of
+    /// "is the cached details answer still about this PR?" (DEV-84).
+    ///
+    /// Serialised even when absent (`null`, not omitted): the frontend's
+    /// `PrInfo.version` is `string | null`, and `detailsAreCurrent` compares
+    /// it against `PrDetails.head_sha`, so a missing field arriving as
+    /// `undefined` would make the two halves different shapes. A `gh` that
+    /// doesn't report one leaves "no evidence" either way — falsy on both
+    /// sides, which that comparison already treats as no match.
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// Everything one `gh pr view` said about a worktree's PR: the status the app
@@ -61,10 +81,14 @@ struct GhPrView {
     /// PR). `None` when GitHub didn't report one.
     #[serde(rename = "headRefOid", default)]
     head_ref_oid: Option<String>,
-    // The details half, absent from a status-only read (`read_pr_status`).
+    // The details half, absent from a status-only read (`read_pr_status`)
+    // *except* `reviewDecision`: that one belongs to the status — a push can
+    // change it without changing number or state, and the frontend keeps a
+    // status-only record's verdict on screen (`detailsKey` in
+    // `src/lib/pr.ts`, DEV-84) — so `read_pr_status` asks for it too.
     // Defaulted rather than required so one wire shape serves both field
-    // lists: the details then parse as the same empty placeholder the
-    // frontend's `statusOnlyRead` builds.
+    // lists: the rest parse as the same empty placeholder the frontend's
+    // `statusOnlyRead` builds.
     #[serde(default)]
     title: String,
     #[serde(default)]
@@ -104,9 +128,18 @@ impl GhPrView {
             url: self.url,
             state,
             is_draft: self.is_draft,
+            // The same head oid the lineage check reads below — surfaced
+            // rather than discarded, so the frontend can tell one version of
+            // the PR from the next (DEV-84).
+            version: self.head_ref_oid.clone(),
+            // The verdict is the status's too: a status-only sync must be able
+            // to refresh an approval a push dismissed, so this cannot live on
+            // the details half alone (DEV-84).
+            review_decision: self.review_decision.clone(),
         };
         let details = checks::pr_details_from_view(GhPrDetailsWithComments {
             number: self.number as u64,
+            head_sha: self.head_ref_oid.clone(),
             title: self.title,
             body: self.body,
             author: self.author,
@@ -154,13 +187,17 @@ pub fn read_pr(dir: &Path) -> Result<Option<PrRead>> {
     read_pr_impl(dir, true)
 }
 
-/// `read_pr`, but for callers that only need the status (`pr_poll`'s sidebar
-/// badge): skips the details fields in the `--json` field list, so `gh` doesn't
-/// serialise a PR's title/body/comments/reviews over the pipe for an answer
-/// that gets discarded. Same parsing, same lineage check, same `Ok(None)`
-/// convention — the `details` in the result are blank (empty title/body, no
-/// comments), the same placeholder the frontend's `statusOnlyRead` builds,
-/// because nothing asked for them. Callers must not render them.
+/// `read_pr`, but for callers that only need the status — `pr_poll`'s sidebar
+/// badge, and the frontend's `syncPr(wt, { details: false })` by way of the
+/// `pr_read` command's `details: false`: skips the details fields in the
+/// `--json` field list, so `gh` doesn't serialise a PR's title/body/comments/
+/// reviews over the pipe for an answer that gets discarded. Same parsing, same
+/// lineage check, same `Ok(None)` convention — the `details` in the result are
+/// blank (empty title/body, no comments), the same placeholder the frontend's
+/// `statusOnlyRead` builds, because nothing asked for them. Callers must not
+/// render them. `reviewDecision` is *not* one of those: it is part of the
+/// status (see `read_pr_impl`), so a status-only read still says whether the
+/// PR is approved for the commit it names.
 pub fn read_pr_status(dir: &Path) -> Result<Option<PrRead>> {
     read_pr_impl(dir, false)
 }
@@ -171,8 +208,12 @@ pub fn read_pr_status(dir: &Path) -> Result<Option<PrRead>> {
 fn read_pr_impl(dir: &Path, with_details: bool) -> Result<Option<PrRead>> {
     // The status fields every caller needs, plus the details block only a
     // details-capable caller asked for (see `read_pr_status`'s doc comment).
-    const STATUS_FIELDS: &str = "number,url,state,isDraft,headRefOid";
-    const DETAILS_FIELDS: &str = "title,body,author,reviewDecision,comments,reviews";
+    // `reviewDecision` sits with the status, not the details: it is the one
+    // verdict a push can change without changing number or state, and the
+    // frontend must not keep a status-only record's approval on screen after a
+    // push dismissed it — see `detailsKey` in `src/lib/pr.ts` (DEV-84).
+    const STATUS_FIELDS: &str = "number,url,state,isDraft,headRefOid,reviewDecision";
+    const DETAILS_FIELDS: &str = "title,body,author,comments,reviews";
     let fields = if with_details {
         format!("{STATUS_FIELDS},{DETAILS_FIELDS}")
     } else {
@@ -222,12 +263,29 @@ mod tests {
     }
 
     #[test]
+    fn an_absent_head_oid_serialises_as_null_not_omitted() {
+        // The frontend declares `version`/`head_sha` as `string | null`, and
+        // `detailsAreCurrent` compares the two halves. Omitting the field
+        // would hand the frontend `undefined` instead — a different shape for
+        // the same "no evidence" answer, which is exactly the kind of drift
+        // that makes a comparison quietly read `false`.
+        let (info, _, details) = pr_view_from_json(&full_json("OPEN", false, None)).unwrap();
+        let read = PrRead { info, details };
+        let wire = serde_json::to_string(&read).unwrap();
+        assert!(wire.contains(r#""version":null"#), "{wire}");
+        assert!(wire.contains(r#""head_sha":null"#), "{wire}");
+    }
+
+    #[test]
     fn pr_view_from_json_maps_open_state() {
         let (info, head, _) = pr_view_from_json(&full_json("OPEN", false, None)).unwrap();
         assert_eq!(info.number, 42);
         assert_eq!(info.url, "https://github.com/x/y/pull/42");
         assert_eq!(info.state, PrState::Open);
         assert!(!info.is_draft);
+        // GitHub omitted `headRefOid`: "no evidence", not an empty string that
+        // would compare unequal to an equally absent `PrDetails.head_sha`.
+        assert_eq!(info.version, None);
         assert_eq!(head, None);
     }
 
@@ -251,7 +309,7 @@ mod tests {
 
     #[test]
     fn pr_view_from_json_reads_head_ref_oid() {
-        let (info, head, _) = pr_view_from_json(&full_json(
+        let (info, head, details) = pr_view_from_json(&full_json(
             "MERGED",
             false,
             Some("799cfd6903dfadd3aaef1effb3e6327db8379692"),
@@ -260,6 +318,17 @@ mod tests {
         assert_eq!(info.state, PrState::Merged);
         assert_eq!(
             head.as_deref(),
+            Some("799cfd6903dfadd3aaef1effb3e6327db8379692")
+        );
+        // The same oid reaches the frontend on both halves of the one answer:
+        // `PrInfo.version` is the status's copy, `PrDetails.head_sha` the
+        // details'. `detailsAreCurrent` compares them (DEV-84).
+        assert_eq!(
+            info.version.as_deref(),
+            Some("799cfd6903dfadd3aaef1effb3e6327db8379692")
+        );
+        assert_eq!(
+            details.head_sha.as_deref(),
             Some("799cfd6903dfadd3aaef1effb3e6327db8379692")
         );
     }
@@ -295,6 +364,10 @@ mod tests {
         assert_eq!(details.comments[0].body, "a thought");
         assert_eq!(details.comments[1].review_state, "CHANGES_REQUESTED");
         assert_eq!(details.reviews.len(), 1);
+        // No `headRefOid` in this answer: both halves stay `None` rather than
+        // being given a placeholder that could never match.
+        assert_eq!(info.version, None);
+        assert_eq!(details.head_sha, None);
     }
 
     #[test]
@@ -326,6 +399,26 @@ mod tests {
         assert_eq!(details.review_decision, "");
         assert!(details.comments.is_empty());
         assert!(details.reviews.is_empty());
+    }
+
+    #[test]
+    fn a_status_only_answer_still_carries_the_review_decision() {
+        // `read_pr_status` asks for `reviewDecision` with the status fields:
+        // it is the one verdict a push can change without changing number or
+        // state, and the frontend keeps a status-only record's status half on
+        // screen (DEV-84). If it ever drifts back into the details half, a
+        // status sync would silently stop refreshing the approval.
+        let json = r#"{"number":9,"url":"https://x","state":"OPEN","isDraft":false,"headRefOid":"abc","reviewDecision":"APPROVED"}"#;
+        let (info, _, details) = pr_view_from_json(json).unwrap();
+        assert_eq!(info.version.as_deref(), Some("abc"));
+        assert_eq!(details.head_sha.as_deref(), Some("abc"));
+        // The verdict is on the *status*, which is what a status-only sync
+        // stores and what every surface reads it from (DEV-84).
+        assert_eq!(info.review_decision, "APPROVED");
+        assert_eq!(details.review_decision, "APPROVED");
+        // …and the rest of the details half is still the placeholder.
+        assert_eq!(details.title, "");
+        assert!(details.comments.is_empty());
     }
 
     #[test]

@@ -143,6 +143,8 @@ describe("Detail", () => {
               url: "https://x",
               state: "merged",
               is_draft: false,
+              version: null,
+              review_decision: "",
             }),
           },
         ],
@@ -175,12 +177,15 @@ describe("Detail", () => {
     expect(screen.getByText("Merged into main.")).toBeInTheDocument();
   });
 
-  it("still offers Remove for a poll-only merged PR when no record answers", () => {
+  it("offers Remove for a poll-reported merge when no live record answers", () => {
     // DEV-81: the poll's `pr_state` can be minutes stale, so it never decides
-    // whether there's work left — except for removal, which is safe either
-    // way (`git branch -d` refuses an unmerged branch). A `gh` that keeps
-    // failing must not leave a finished worktree stuck on "No agent in this
-    // pen." for the whole app-run.
+    // whether *work* is left. Removal is the exception: `git branch -d`
+    // refuses an unmerged branch, so honouring a stale "merged" costs a
+    // refusal at worst. A squash merge lives here — local ancestry never
+    // catches up (`merged_into_base` false, commits still ahead) and a `gh`
+    // that keeps failing never writes a record — so without this the view
+    // says "No agent in this pen." while the sidebar and Changes pane offer
+    // Remove.
     const mergedPollOnly: Worktree = {
       ...wt,
       pr_state: {
@@ -188,7 +193,40 @@ describe("Detail", () => {
         url: "https://x",
         state: "merged",
         is_draft: false,
+        version: null,
+        review_decision: "",
       },
+      status: {
+        branch: "feat/hulling",
+        ahead: 0,
+        behind: 0,
+        staged: 0,
+        modified: 0,
+        untracked: 0,
+        added: 0,
+        removed: 0,
+        conflicts: 0,
+        // Squash merge: local ancestry never catches up.
+        commits_ahead_of_base: 3,
+        merged_into_base: false,
+        conflicts_with_base: false,
+        has_remote: true,
+        last_commit_message: "",
+        last_commit_time: 0,
+        base_added: 0,
+        base_removed: 0,
+      },
+    };
+    render(<Detail wt={mergedPollOnly} />);
+    expect(screen.getByText("Merged into main.")).toBeInTheDocument();
+    expect(screen.getByText("Remove")).toBeInTheDocument();
+  });
+
+  it("shows the merged state from a live record before the poll catches up", () => {
+    // A live `syncPr` answer is this app-run's own evidence, so it does show
+    // the finished state even when the coarse poll hasn't been refreshed.
+    const selected: Worktree = {
+      ...wt,
       status: {
         branch: "feat/hulling",
         ahead: 0,
@@ -209,9 +247,25 @@ describe("Detail", () => {
         base_removed: 0,
       },
     };
-    render(<Detail wt={mergedPollOnly} />);
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            read: statusOnlyRead({
+              number: 3,
+              url: "https://x",
+              state: "merged",
+              is_draft: false,
+              version: null,
+              review_decision: "",
+            }),
+          },
+        ],
+      ]),
+    });
+    render(<Detail wt={selected} />);
     expect(screen.getByText("Merged into main.")).toBeInTheDocument();
-    expect(screen.queryByText("No agent in this pen.")).not.toBeInTheDocument();
   });
 
   it("does not read a merged verdict from the poll's pr_state once a record says it's open", () => {
@@ -228,6 +282,8 @@ describe("Detail", () => {
               url: "https://x",
               state: "open",
               is_draft: false,
+              version: null,
+              review_decision: "",
             }),
           },
         ],
@@ -240,6 +296,8 @@ describe("Detail", () => {
         url: "https://x",
         state: "merged",
         is_draft: false,
+        version: null,
+        review_decision: "",
       },
       status: {
         branch: "feat/hulling",
@@ -274,6 +332,8 @@ describe("Detail", () => {
       url: "https://x",
       state: "merged" as const,
       is_draft: false,
+      version: null,
+      review_decision: "",
     };
     useStore.setState({
       prByWtId: new Map([
@@ -314,7 +374,14 @@ describe("Detail", () => {
     });
     const mergedLocallyStalePrState: Worktree = {
       ...wt,
-      pr_state: { number: 5, url: "https://x", state: "open", is_draft: false },
+      pr_state: {
+        number: 5,
+        url: "https://x",
+        state: "open",
+        is_draft: false,
+        version: null,
+        review_decision: "",
+      },
       status: {
         branch: "feat/hulling",
         ahead: 0,

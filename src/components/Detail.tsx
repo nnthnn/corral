@@ -76,19 +76,18 @@ export function Detail({
     wt ? s.justMergedIds.has(wtId(wt)) : false,
   );
   const prByWtId = useStore((s) => s.prByWtId);
-  // The PR this view may act on — the live record, or a poll-reported *merge*
-  // even without one (see `settledPrInfo`). A poll-reported open PR is still
-  // not trusted here: it could hide a merge, and this view would then say "No
-  // agent in this pen." instead of offering Remove (DEV-81). The selected
-  // worktree's own `syncPr` is on its way; the merged arm is the only thing
-  // that doesn't have to wait for it, because a `gh` that keeps failing
-  // (unauthenticated, offline) or a local-only worktree never sends one.
+  // The one rule for "is this worktree done" — shared with `MergeButton`'s
+  // remove arm and `RebaseButton`, so the three can't disagree. It deliberately
+  // honours a poll-reported *merge* (see `settledPrInfo`) because that is
+  // often the only evidence there is: a squash merge creates a commit local
+  // ancestry never sees, and a `gh` that is unauthenticated or offline never
+  // writes a record at all. Dropping that arm left the view on "No agent in
+  // this pen." — inviting a new agent onto a branch that is already merged —
+  // while the sidebar row and the Changes pane both offered Remove.
   //
-  // Unlike `MergeButton`, this deliberately doesn't gate on `has_remote`:
-  // `syncSelectedWorktree` (lib/actions.ts) never asks `gh` without one, so a
-  // local-only worktree simply never has a `pr_state` or a record to settle —
-  // the gate would only hide the "Remove"-style decision from a worktree whose
-  // merge it was already decided elsewhere.
+  // The poll's merge only decides here when the live record doesn't answer:
+  // `pollSaysMerged` yields to any record that names a PR, so this can't
+  // resurrect a merge GitHub has since reopened.
   const prInfo = wt ? settledPrInfo(wt, prByWtId) : null;
   const projects = useStore((s) => s.projects);
   const starting =

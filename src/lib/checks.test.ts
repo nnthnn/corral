@@ -154,6 +154,8 @@ describe("fetchPrDetails", () => {
     url: "https://github.com/x/y/pull/7",
     state: "open" as const,
     is_draft: false,
+    version: "sha-1",
+    review_decision: "",
   };
 
   beforeEach(() => {
@@ -168,6 +170,7 @@ describe("fetchPrDetails", () => {
       title: "t",
       body: "b",
       author: "octocat",
+      head_sha: "sha-1",
       review_decision: "REVIEW_REQUIRED",
       comments: [],
       reviews: [],
@@ -194,6 +197,7 @@ describe("fetchPrDetails", () => {
         title: "old branch's PR",
         body: "",
         author: "octocat",
+        head_sha: "sha-1",
         review_decision: "",
         comments: [],
         reviews: [],
@@ -259,12 +263,15 @@ describe("mergePr", () => {
       url: "https://x/pr/7",
       state: "open" as const,
       is_draft: false,
+      version: null,
+      review_decision: "",
     };
     const details = {
       number: 7,
       title: "t",
       body: "",
       author: "octocat",
+      head_sha: "sha-1",
       review_decision: "",
       comments: [],
       reviews: [],

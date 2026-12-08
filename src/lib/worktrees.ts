@@ -316,6 +316,14 @@ export async function askAgentToPreparePullRequest(
   const preparingPr = new Map(initial.preparingPr);
   preparingPr.set(id, {
     token,
+    // The one PR-reading surface that deliberately uses `resolvePr`'s *poll*
+    // fallback rather than `prRecordKnown`/`settledPrInfo`. The choice is
+    // create-vs-update, and being wrong is cheap and self-correcting: the
+    // agent is told to "create or update the PR" either way, so a stale
+    // "open" just makes it update a PR that exists. Waiting for a live read
+    // here would instead refuse to prepare a PR whenever `gh` is slow or
+    // failing — which is precisely when the user is asking the agent to go
+    // and do it.
     kind:
       resolvePr(wt, initial.prByWtId).info?.state === "open"
         ? "update"

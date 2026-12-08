@@ -334,6 +334,8 @@ describe("ChangesPane", () => {
               url: "https://example.com/pr/102",
               state: "merged",
               is_draft: false,
+              version: null,
+              review_decision: "",
             }),
           },
         ],
@@ -402,6 +404,8 @@ describe("ChangesPane", () => {
               url: "https://example.com/pr/102",
               state: "merged",
               is_draft: false,
+              version: null,
+              review_decision: "",
             }),
           },
         ],
@@ -486,6 +490,8 @@ describe("ChangesPane", () => {
                 url: "https://example.com/pr/102",
                 state: "merged",
                 is_draft: false,
+                version: null,
+                review_decision: "",
               }),
             },
           ],
@@ -692,6 +698,8 @@ describe("ChangesPane PR button", () => {
     url: "https://github.com/x/y/pull/7",
     state: "open" as const,
     is_draft: false,
+    version: null,
+    review_decision: "",
   };
 
   it("shows no PR button when the worktree has no known PR", () => {

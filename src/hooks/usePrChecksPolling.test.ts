@@ -46,6 +46,8 @@ const prInfo = (number: number): PrInfo => ({
   url: `https://x/pr/${number}`,
   state: "open",
   is_draft: false,
+  version: null,
+  review_decision: "",
 });
 
 const prDetails = (number: number): PrDetails => ({
@@ -53,6 +55,7 @@ const prDetails = (number: number): PrDetails => ({
   title: "t",
   body: "b",
   author: "octocat",
+  head_sha: "sha-1",
   review_decision: "REVIEW_REQUIRED",
   comments: [],
   reviews: [],
@@ -81,7 +84,7 @@ function syncReturning(details: boolean) {
     const prByWtId = new Map(useStore.getState().prByWtId);
     prByWtId.set(key, details ? detailsPresent(7) : detailsMissing(7));
     useStore.setState({ prByWtId });
-    return Promise.resolve({ info, details, stored: true });
+    return Promise.resolve({ info, details, stored: true, wantDetails: true });
   });
 }
 
@@ -234,6 +237,7 @@ describe("usePrChecksPolling", () => {
       info: prInfo(7),
       details: false,
       stored: false,
+      wantDetails: true,
     });
     renderHook(() => usePrChecksPolling(wt, true));
     await act(async () => {});
@@ -260,6 +264,7 @@ describe("usePrChecksPolling", () => {
         info: prInfo(7),
         details: attempts > 1,
         stored: true,
+        wantDetails: true,
       });
     });
     renderHook(() => usePrChecksPolling(wt, true));

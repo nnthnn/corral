@@ -94,6 +94,8 @@ describe("rebaseButtonState", () => {
           url: "https://github.com/x/y/pull/1",
           state: "merged",
           is_draft: false,
+          version: null,
+          review_decision: "",
         },
         false,
       ),
@@ -114,6 +116,8 @@ describe("rebaseButtonState", () => {
           url: "https://github.com/x/y/pull/1",
           state: "merged",
           is_draft: false,
+          version: null,
+          review_decision: "",
         },
         false,
       ),
@@ -175,6 +179,8 @@ describe("RebaseButton", () => {
       url: "https://github.com/o/r/pull/12",
       state: "merged",
       is_draft: false,
+      version: null,
+      review_decision: "",
     };
     useStore.setState({
       prByWtId: new Map([["p/f", { read: statusOnlyRead(prInfo) }]]),
@@ -199,6 +205,8 @@ describe("RebaseButton", () => {
       url: "https://github.com/o/r/pull/12",
       state: "open",
       is_draft: false,
+      version: null,
+      review_decision: "",
     };
     useStore.setState({
       prByWtId: new Map([["p/f", { read: statusOnlyRead(prInfo) }]]),
@@ -252,8 +260,27 @@ describe("RebaseButton", () => {
             url: "https://github.com/o/r/pull/12",
             state: "merged",
             is_draft: false,
+            version: null,
+            review_decision: "",
           },
         }}
+        mode="chat"
+      />,
+    );
+    expect(screen.queryByText("Rebase")).not.toBeInTheDocument();
+  });
+
+  it("stays hidden while the PR record is still unknown", () => {
+    // The gate at the top of `RebaseButton`, not `rebaseButtonState`: with no
+    // live record and no poll-reported merge there is nothing to decide from,
+    // so the button waits for `syncPr` rather than acting on a poll-reported
+    // open PR that could hide a merge (DEV-81). Pinned here because the
+    // decision moved out of the pure state function, where the rest of this
+    // suite looks for it — a future "why is this hidden?" should find it.
+    useStore.setState({ prByWtId: new Map() });
+    render(
+      <RebaseButton
+        wt={wtWith({ conflicts_with_base: true, has_remote: true })}
         mode="chat"
       />,
     );

@@ -68,6 +68,7 @@ function syncStores(info: PrInfo | null, fetchedDetails?: PrDetails | null) {
       info,
       details: !!info && !!fetchedDetails,
       stored: true,
+      wantDetails: true,
     });
   });
 }
@@ -92,6 +93,10 @@ const PR_INFO: PrInfo = {
   url: "https://x/pr/7",
   state: "open",
   is_draft: false,
+  version: null,
+  // The verdict lives on the status (that's what a status-only sync carries and
+  // what `PrPane` renders), so it matches `details` below for the same PR.
+  review_decision: "REVIEW_REQUIRED",
 };
 
 const details: PrDetails = {
@@ -99,6 +104,7 @@ const details: PrDetails = {
   title: "Add feature",
   body: "## Summary\n- did a thing",
   author: "octocat",
+  head_sha: "sha-1",
   review_decision: "REVIEW_REQUIRED",
   comments: [
     {
@@ -147,7 +153,12 @@ beforeEach(() => {
       const info = useStore
         .getState()
         .prByWtId.get(`${worktree.project}/${worktree.feature}`)?.read?.info;
-      return Promise.resolve({ info, details: true, stored: true });
+      return Promise.resolve({
+        info,
+        details: true,
+        stored: true,
+        wantDetails: true,
+      });
     });
   vi.mocked(checks.addCheckToChat).mockReset();
   vi.mocked(checks.addCommentsToChat).mockReset();
@@ -245,6 +256,8 @@ describe("PrPane", () => {
                 state: "open",
 
                 is_draft: false,
+                version: null,
+                review_decision: "",
               },
 
               details: details,
@@ -273,6 +286,8 @@ describe("PrPane", () => {
                 state: "open",
 
                 is_draft: false,
+                version: null,
+                review_decision: "",
               },
 
               details: details,
@@ -427,11 +442,12 @@ describe("PrPane", () => {
           "corral/hulling",
           {
             read: {
-              info: PR_INFO,
+              info: { ...PR_INFO, review_decision: "" },
 
               details: {
                 ...details,
 
+                head_sha: "sha-1",
                 review_decision: "",
 
                 reviews: [
@@ -468,6 +484,7 @@ describe("PrPane", () => {
               details: {
                 ...details,
 
+                head_sha: "sha-1",
                 review_decision: "",
 
                 reviews: [
@@ -554,8 +571,7 @@ describe("PrPane", () => {
           "corral/hulling",
           {
             read: {
-              info: PR_INFO,
-
+              info: { ...PR_INFO, review_decision: "" },
               details: { ...details, review_decision: "", reviews: [] },
             },
           },
@@ -578,8 +594,7 @@ describe("PrPane", () => {
           "corral/hulling",
           {
             read: {
-              info: PR_INFO,
-
+              info: { ...PR_INFO, review_decision: "" },
               details: { ...details, review_decision: "", reviews: [] },
             },
           },
@@ -602,8 +617,7 @@ describe("PrPane", () => {
           "corral/hulling",
           {
             read: {
-              info: PR_INFO,
-
+              info: { ...PR_INFO, review_decision: "" },
               details: { ...details, review_decision: "", reviews: [] },
             },
           },
@@ -656,6 +670,8 @@ describe("PrPane", () => {
                 state: "open",
 
                 is_draft: true,
+                version: null,
+                review_decision: "",
               },
 
               details: details,
@@ -683,6 +699,8 @@ describe("PrPane", () => {
                 state: "open",
 
                 is_draft: false,
+                version: null,
+                review_decision: "",
               },
 
               details: details,
@@ -705,6 +723,8 @@ describe("PrPane", () => {
             url: "https://x/pr/42",
             state: "open",
             is_draft: false,
+            version: null,
+            review_decision: "",
           },
         }}
       />,
@@ -729,6 +749,8 @@ describe("PrPane", () => {
                 state: "open",
 
                 is_draft: false,
+                version: null,
+                review_decision: "",
               },
 
               details: { ...details, review_decision: "", reviews: [] },
@@ -782,6 +804,8 @@ describe("PrPane", () => {
             url: "https://x/pr/9",
             state: "open",
             is_draft: false,
+            version: null,
+            review_decision: "",
           },
           pr_checks: { total: 3, pending: 0, failed: 2 },
         }}
@@ -807,8 +831,7 @@ describe("PrPane", () => {
           "corral/hulling",
           {
             read: {
-              info: PR_INFO,
-
+              info: { ...PR_INFO, review_decision: "" },
               details: { ...details, review_decision: "", reviews: [] },
             },
           },
@@ -849,6 +872,8 @@ describe("PrPane", () => {
             url: "https://x/pr/9",
             state: "open",
             is_draft: false,
+            version: null,
+            review_decision: "",
           },
           pr_checks: { total: 3, pending: 2, failed: 0 },
         }}
@@ -879,6 +904,8 @@ describe("PrPane", () => {
             url: "https://x/pr/3",
             state: "merged",
             is_draft: false,
+            version: null,
+            review_decision: "",
           },
         }}
       />,
@@ -897,6 +924,8 @@ describe("PrPane", () => {
             url: "https://x/pr/3",
             state: "merged",
             is_draft: false,
+            version: null,
+            review_decision: "",
           },
         }}
       />,
@@ -921,6 +950,8 @@ describe("PrPane", () => {
                 state: "open",
 
                 is_draft: true,
+                version: null,
+                review_decision: "",
               },
 
               details: details,
@@ -949,6 +980,8 @@ describe("PrPane", () => {
                 state: "open",
 
                 is_draft: false,
+                version: null,
+                review_decision: "",
               },
 
               details: details,
@@ -976,6 +1009,8 @@ describe("PrPane", () => {
                 state: "merged",
 
                 is_draft: false,
+                version: null,
+                review_decision: "",
               },
 
               details: details,
@@ -1028,7 +1063,12 @@ describe("PrPane", () => {
     ).not.toBeInTheDocument();
     expect(refreshButton.querySelector("svg")).toBeInTheDocument();
 
-    resolveDetails({ info: PR_INFO, details: true, stored: true });
+    resolveDetails({
+      info: PR_INFO,
+      details: true,
+      stored: true,
+      wantDetails: true,
+    });
     resolveChecksFn(true);
     await vi.waitFor(() => expect(refreshButton).not.toBeDisabled());
     expect(
@@ -1072,13 +1112,23 @@ describe("PrPane", () => {
 
     // The newer refresh answers first, with a fully loaded PR…
     await act(async () => {
-      settleNew({ info: PR_INFO, details: true, stored: true });
+      settleNew({
+        info: PR_INFO,
+        details: true,
+        stored: true,
+        wantDetails: true,
+      });
     });
     expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
     // …then the superseded one settles as a failure. It must not describe
     // the pane's current state.
     await act(async () => {
-      settleSlow({ info: undefined, details: false, stored: false });
+      settleSlow({
+        info: undefined,
+        details: false,
+        stored: false,
+        wantDetails: true,
+      });
     });
     expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
   });
@@ -1096,6 +1146,7 @@ describe("PrPane", () => {
       info: undefined,
       details: false,
       stored: false,
+      wantDetails: true,
     });
     render(<PrPane wt={wt} />);
     await vi.waitFor(() => expect(pr.syncPr).toHaveBeenCalled());
@@ -1116,6 +1167,8 @@ describe("PrPane", () => {
               state: "open",
 
               is_draft: false,
+              version: null,
+              review_decision: "",
             }),
           },
         ],
@@ -1125,6 +1178,7 @@ describe("PrPane", () => {
       info: undefined,
       details: false,
       stored: false,
+      wantDetails: true,
     });
     render(<PrPane wt={wt} />);
     expect(await screen.findByText(/Couldn't refresh/)).toBeInTheDocument();
@@ -1143,12 +1197,79 @@ describe("PrPane", () => {
       info: PR_INFO,
       details: false,
       stored: true,
+      wantDetails: true,
     });
     render(<PrPane wt={wt} />);
     expect(await screen.findByText(/Couldn't refresh/)).toBeInTheDocument();
     expect(
       screen.getAllByText(/Couldn't load the description/).length,
     ).toBeGreaterThan(0);
+  });
+
+  it("does not call a joined status-only refresh a failure", async () => {
+    // `syncPr(wt, { force: false })` joins an identical sync already in
+    // flight, which on first activation is often the status-only read
+    // `selectWorktree` just started. That answer has no details to show but
+    // nothing failed — the polling hook fetches them a tick later — so the
+    // pane must say "still loading", not "check your connection".
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
+      ]),
+    });
+    vi.mocked(pr.syncPr).mockResolvedValueOnce({
+      info: PR_INFO,
+      details: false,
+      stored: true,
+      wantDetails: false,
+    });
+    render(<PrPane wt={wt} />);
+    expect(
+      await screen.findByText(/Loading the description and comments/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Couldn't load the description/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("stops saying Loading once no details fetch is owed for this version", async () => {
+    // The pane's own refresh is not the only fetcher: `usePrChecksPolling`
+    // retries the details, and when that read fails it parks the retry
+    // without touching `LastSync`. A joined status-only answer plus a parked
+    // poll is exactly that shape — the record answered the status, so
+    // `pendingFor` is set and `prDetailsMissing` says nothing more is coming.
+    // The pane must stop promising a load rather than sit on "Loading…" for
+    // the whole backoff window (the infinite-spinner bug this branch exists
+    // to kill).
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          { read: statusOnlyRead(PR_INFO), pendingFor: "7:open:ready" },
+        ],
+      ]),
+    });
+    vi.mocked(pr.syncPr).mockResolvedValueOnce({
+      info: PR_INFO,
+      details: false,
+      stored: true,
+      wantDetails: false,
+    });
+    render(<PrPane wt={wt} />);
+    // The header caption and the description's own line both live in the
+    // failure state now, so more than one node carries it.
+    expect(
+      (await screen.findAllByText(/Couldn't load the description and comments/))
+        .length,
+    ).toBeGreaterThan(0);
+    expect(
+      screen.queryByText(/Loading the description and comments/),
+    ).not.toBeInTheDocument();
+    // The Comments column follows the same rule, so the two agree.
+    expect(
+      screen.getByRole("button", { name: "Comments" }).textContent,
+    ).toContain("Couldn't load");
   });
 
   it("clears the error banner once a later refresh succeeds", async () => {
@@ -1165,6 +1286,8 @@ describe("PrPane", () => {
               state: "open",
 
               is_draft: false,
+              version: null,
+              review_decision: "",
             }),
           },
         ],
@@ -1174,6 +1297,7 @@ describe("PrPane", () => {
       info: undefined,
       details: false,
       stored: false,
+      wantDetails: true,
     });
     render(<PrPane wt={wt} />);
     await screen.findByText(/Couldn't refresh/);
@@ -1209,6 +1333,7 @@ describe("PrPane", () => {
       info: PR_INFO,
       details: false,
       stored: true,
+      wantDetails: true,
     });
     render(<PrPane wt={wt} />);
     await vi.waitFor(() =>
@@ -1247,6 +1372,7 @@ describe("PrPane", () => {
       info: PR_INFO,
       details: false,
       stored: true,
+      wantDetails: true,
     });
     const { rerender } = render(<PrPane wt={wt} />);
     await screen.findByText(/Couldn't refresh/);
@@ -1279,8 +1405,7 @@ describe("PrPane", () => {
           "corral/hulling",
           {
             read: {
-              info: PR_INFO,
-
+              info: { ...PR_INFO, review_decision: "" },
               details: { ...details, review_decision: "", reviews: [] },
             },
           },
@@ -1296,6 +1421,8 @@ describe("PrPane", () => {
             url: "https://x/pr/9",
             state: "open",
             is_draft: false,
+            version: null,
+            review_decision: "",
           },
           pr_checks: { total: 2, pending: 0, failed: 0 },
         }}
@@ -1319,8 +1446,7 @@ describe("PrPane", () => {
           "corral/hulling",
           {
             read: {
-              info: PR_INFO,
-
+              info: { ...PR_INFO, review_decision: "" },
               details: { ...details, review_decision: "", reviews: [] },
             },
           },
@@ -1343,6 +1469,8 @@ describe("PrPane", () => {
             url: "https://x/pr/9",
             state: "open",
             is_draft: false,
+            version: null,
+            review_decision: "",
           },
           pr_checks: { total: 2, pending: 0, failed: 1 },
         }}
@@ -1361,6 +1489,7 @@ describe("PrPane", () => {
       info: undefined,
       details: false,
       stored: false,
+      wantDetails: true,
     });
     vi.mocked(checks.fetchPrChecks).mockResolvedValue(false);
     render(<PrPane wt={wt} />);
@@ -1383,6 +1512,7 @@ describe("PrPane loading vs failed vs none", () => {
       info: null,
       details: false,
       stored: true,
+      wantDetails: true,
     });
     render(<PrPane wt={wt} />);
     await vi.waitFor(() => expect(pr.syncPr).toHaveBeenCalled());
@@ -1420,6 +1550,8 @@ describe("PrPane loading vs failed vs none", () => {
                 state: "open",
 
                 is_draft: false,
+                version: null,
+                review_decision: "",
               },
 
               details,
@@ -1484,8 +1616,7 @@ describe("PrPane loading vs failed vs none", () => {
           "corral/hulling",
           {
             read: {
-              info: PR_INFO,
-
+              info: { ...PR_INFO, review_decision: "" },
               details: { ...details, review_decision: "", reviews: [] },
             },
           },
@@ -1527,6 +1658,34 @@ describe("PrPane loading vs failed vs none", () => {
     expect(screen.getByText("Add feature")).toBeInTheDocument();
   });
 
+  it("renders a status-only record's verdict, so a push's dismissal isn't masked", async () => {
+    // DEV-84 review, Finding 3: the verdict is carried on the status half
+    // (`PrInfo.review_decision`), which is all a status-only sync stores.
+    // `resolvePr` withholds that record's details, so reading the verdict from
+    // `details` here left a dismissed pre-push approval on screen — the exact
+    // symptom DEV-84 was opened for.
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            // A status-only record: no title/body/reviews, and a status-only
+            // verdict — GitHub re-asks for review after a push.
+            read: statusOnlyRead({
+              ...PR_INFO,
+              review_decision: "REVIEW_REQUIRED",
+            }),
+          },
+        ],
+      ]),
+    });
+    render(<PrPane wt={wt} />);
+    // The verdict is rendered, and it's the status's, not a blank from the
+    // empty details placeholder.
+    expect(screen.getByText("Approval required")).toBeInTheDocument();
+    expect(screen.queryByText("Ready to merge")).not.toBeInTheDocument();
+  });
+
   it("says the comment count is loading, not 0 comments, before details land", async () => {
     // A status that arrives with no details: the record knows the PR exists
     // (`info` set, `details: null`) and the refresh is still in flight.
@@ -1549,7 +1708,7 @@ describe("PrPane loading vs failed vs none", () => {
     expect(screen.queryByText("No comments yet.")).not.toBeInTheDocument();
     expect(screen.queryByText("0 comments")).not.toBeInTheDocument();
 
-    settle({ info: PR_INFO, details: true, stored: true });
+    settle({ info: PR_INFO, details: true, stored: true, wantDetails: true });
     // Unmounted before the in-flight refresh can record its outcome: leaving
     // it to land is React state on a component that's already gone.
     unmount();
@@ -1569,6 +1728,7 @@ describe("PrPane loading vs failed vs none", () => {
       info: mergedInfo,
       details: false,
       stored: true,
+      wantDetails: true,
     });
     render(<PrPane wt={wt} />);
     await vi.waitFor(() => expect(pr.syncPr).toHaveBeenCalled());
@@ -1596,6 +1756,7 @@ describe("PrPane loading vs failed vs none", () => {
       info: mergedInfo,
       details: false,
       stored: true,
+      wantDetails: true,
     });
     render(<PrPane wt={wt} />);
     await vi.waitFor(() => expect(pr.syncPr).toHaveBeenCalled());
@@ -1632,6 +1793,36 @@ describe("prDetailsState", () => {
 
   it("says Loading while a live PR's details are still on their way", () => {
     expect(prDetailsState({ ...known, info: PR_INFO }, null)).toBe("missing");
+  });
+
+  it("stops saying Loading once nothing owes a details fetch", () => {
+    // `fetchOwed` is `prDetailsMissing`'s answer. The polling hook retries
+    // the details and parks the retry on failure without touching the pane's
+    // own `LastSync`, so the pane has to consult the store: with no fetch
+    // coming, "Loading…" is a promise no one is keeping.
+    expect(prDetailsState({ ...known, info: PR_INFO }, null, false)).toBe(
+      "failed",
+    );
+    // A refresh that failed still reads as failed either way.
+    expect(
+      prDetailsState(
+        { ...known, info: PR_INFO },
+        { ...settled, noDetails: true },
+        false,
+      ),
+    ).toBe("failed");
+    // And nothing owed never turns a resolved PR or a present record into a
+    // failure.
+    expect(
+      prDetailsState({ ...known, info: PR_INFO, details }, null, false),
+    ).toBe("ready");
+    expect(
+      prDetailsState(
+        { ...known, info: { ...PR_INFO, state: "merged" } },
+        null,
+        false,
+      ),
+    ).toBe("none");
   });
 
   it("reads a failed status or a details-less answer as failed", () => {
