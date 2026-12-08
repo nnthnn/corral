@@ -23,6 +23,7 @@ import {
   fetchPrChecks,
   markPrReady,
 } from "../lib/checks";
+import { githubFor, githubPrHint } from "../lib/github";
 import {
   isLivePr,
   prDetailsMissing,
@@ -41,6 +42,7 @@ import type {
 } from "../types";
 import { checksWereFetched, relativeTime, wtId } from "../utils";
 import { Button } from "./Button";
+import { GithubUnavailable } from "./GithubUnavailable";
 import { LassoSpinner } from "./LassoSpinner";
 import { MarkdownPreview } from "./MarkdownPreview";
 
@@ -517,6 +519,20 @@ export function PrPane({
   // with the status still answering) is a "couldn't load" for the body and
   // comments, not for the status the pane is still showing.
   const [lastSync, setLastSync] = useState<LastSync | null>(null);
+  // Why there is no PR view, when the answer is GitHub itself rather than
+  // "none opened yet" — see `githubPrHint`. `null` leaves the pane's normal
+  // (possibly empty) shell alone.
+  //
+  // `prKnown: false` deliberately, unlike the tab and the header warning:
+  // this pane's own mount refresh writes a record even when `gh` failed —
+  // `syncPr` stores `{ read: null }` for a read that answered "no PR", and
+  // leaves whatever was there when the read errored — so the mere existence
+  // of a record says nothing about whether GitHub is reachable. What decides
+  // it here is whether a PR is actually on screen, which is `prInfo` below.
+  // `githubFor` (not `s.github`): the slot holds whichever project answered
+  // last, and this pane must not caption this worktree with another's verdict.
+  const githubCap = useStore((s) => githubFor(s.github, wt.project));
+  const githubWhy = githubPrHint(githubCap, wt, false);
   // Which refresh owns the pane. Only the newest one may record its outcome:
   // an earlier fetch still in flight — a tab deactivated and reactivated, or
   // a Refresh button pressed over a slow one — settles *after* its successor,
@@ -939,6 +955,28 @@ export function PrPane({
   // fetch settles, and a verdict banner with no Checks column under it reads
   // as "this PR has no checks" rather than "they're still loading".
   const showSummary = !!details || !!prInfo || checksKnown;
+
+  // No PR and GitHub is the reason: say so instead of drawing an empty "Pull
+  // request" shell whose checks column sits on "Loading…" with no fetch behind
+  // it. This pane is reachable without a PR when the tab's GitHub notice sent
+  // the user here (see `TabBar`), or when a PR vanished under an open tab.
+  //
+  // Keyed on `prInfo` alone, not `showSummary`: with `gh` missing, `pr_checks`
+  // *succeeds* with an empty list, which is a perfectly good "the PR has no
+  // checks" answer for a PR that doesn't exist. `refreshing` keeps a
+  // just-pressed Refresh from flashing the notice before its answer lands.
+  //
+  // An early return (rather than a band above the shell) because everything
+  // below fences off sections of a PR that isn't there: checks, comments,
+  // review — none of them have anything to say. It shares the pane's scrolling
+  // container, so the notice sits where the PR would have.
+  if (githubWhy && !prInfo && !refreshing) {
+    return (
+      <div className="pr-pane h-full min-h-0 overflow-y-auto">
+        <GithubUnavailable cap={githubWhy} />
+      </div>
+    );
+  }
 
   return (
     <div className="pr-pane h-full min-h-0 overflow-y-auto">

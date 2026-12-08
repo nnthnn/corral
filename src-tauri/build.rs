@@ -71,6 +71,7 @@ fn main() {
             "merge_worktree",
             "rebase_worktree",
             "pr_read",
+            "github_capability",
             "pr_checks",
             "check_log",
             "merge_pr",

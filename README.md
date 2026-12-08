@@ -22,8 +22,8 @@ on each other. Claude Code, OpenCode, and Pi are all supported.
 > `gh` installed and signed in (`gh auth login`) in a repo with a GitHub
 > remote. corral never stores a GitHub token. Everything else — worktrees,
 > agent sessions, Run/Setup, diffs, files, local merges — works without `gh`;
-> when it's missing or signed out, GitHub surfaces simply stay unavailable
-> rather than blocking the app.
+> when it's missing or signed out, GitHub surfaces say so and point at
+> Settings → GitHub, rather than silently staying unavailable.
 
 ![corral's three-pane shell: an agent working in one worktree, with the Changes
 pane listing that branch's diff](docs/assets/corral-overview.png)
@@ -209,7 +209,9 @@ Implemented:
   its own tab, with best-effort auto-detection of the project's dev command.
 - **Git/PR integration**: fast-forward merge a worktree's branch into its
   base, or push and open/update a GitHub PR via `gh` (optional — see the note
-  at the top), with live CI checks in the PR tab.
+  at the top), with live CI checks in the PR tab. When `gh` is missing or
+  signed out, the PR tab says so (and Settings → GitHub shows the resolved
+  state) instead of quietly not appearing.
 - **Linear tickets + attachments**: look up a ticket by ID or title (recently
   updated tickets are listed by default) from the header or the command
   palette, and attach its body to the running agent. Drop files on the

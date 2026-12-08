@@ -1,9 +1,10 @@
 import clsx from "clsx";
-import { X } from "lucide-react";
+import { GitPullRequest, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { closeTab } from "../lib/actions";
 import { checksArePending } from "../lib/checks";
-import { resolvePr } from "../lib/pr";
+import { githubFor, githubHeadline, githubPrHint } from "../lib/github";
+import { prRecordKnown, resolvePr } from "../lib/pr";
 import {
   currentWt,
   sessionStatus,
@@ -36,6 +37,20 @@ export function TabBar() {
   );
   const prByWtId = useStore((s) => s.prByWtId);
   const prInfo = wt ? resolvePr(wt, prByWtId).info : null;
+  // Why there's no PR tab, when GitHub is the reason (missing/signed-out
+  // `gh`, or a repo with no GitHub remote). The PR tab used to just never
+  // appear in that case — indistinguishable from "no PR opened yet" (DEV-69).
+  //
+  // One notice at the end of the strip explains *why* GitHub work is
+  // unavailable, and clicking it opens the PR pane's fuller version — a pane
+  // that can't otherwise be reached without a PR. The rule is the shared
+  // `githubPrHint`, derived here from the same three inputs `PrPane` asks
+  // `useGithubPrHint` for, so the notice and the pane can't disagree.
+  const githubCap = useStore((s) =>
+    wt ? githubFor(s.github, wt.project) : null,
+  );
+  const prKnown = useStore((s) => (wt ? prRecordKnown(wt, s.prByWtId) : false));
+  const githubWhy = wt ? githubPrHint(githubCap, wt, prKnown) : null;
   const prChecksPending = useStore((s) =>
     wt ? checksArePending(s.checksByWtId.get(wtId(wt))) : false,
   );
@@ -46,10 +61,12 @@ export function TabBar() {
     (s) => !!wt && s.provisioning.get(wtId(wt))?.running === true,
   );
 
-  if (tabIds.length <= 1) return null;
+  // The PR tab is offered only for a known PR (`worktreeTabIds`); the notice
+  // is the one thing to add even when nothing else is showing.
+  if (tabIds.length <= 1 && !githubWhy) return null;
 
   return (
-    <nav className={NAV_CLASS}>
+    <nav className={clsx(NAV_CLASS, "items-center")}>
       {tabIds.map((id) => {
         const closable = id === "diff" || id === "file";
         return (
@@ -99,6 +116,17 @@ export function TabBar() {
           </div>
         );
       })}
+      {githubWhy && !prInfo && (
+        <button
+          type="button"
+          title="GitHub features aren't available — open the explanation"
+          onClick={() => useStore.setState({ activeTab: "pr" })}
+          className="ml-auto inline-flex min-w-0 cursor-pointer items-center gap-1.5 border-none bg-transparent pl-3 text-left text-sub text-warning [font:inherit] hover:text-text"
+        >
+          <GitPullRequest size={13} className="shrink-0" />
+          <span className="truncate">{githubHeadline(githubWhy)}</span>
+        </button>
+      )}
     </nav>
   );
 }

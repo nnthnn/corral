@@ -4,6 +4,12 @@ import { orderProjects, wtId } from "../utils";
 import { selectWorktree } from "./actions";
 import { startAgent } from "./agent-actions";
 import { loadAll } from "./data";
+import {
+  githubFor,
+  githubHeadline,
+  githubNeedsGh,
+  openGithubSettings,
+} from "./github";
 import { resolvePr, syncPr } from "./pr";
 import { toggleSetting } from "./settings";
 import { invoke } from "./tauri";
@@ -301,6 +307,22 @@ export async function askAgentToPreparePullRequest(
   const id = wtId(wt);
   const initial = useStore.getState();
   if (initial.preparingPr.has(id)) return;
+  // A `gh` that is missing or signed out can't create a PR, so "prepare one"
+  // would hand the agent a job whose last step fails inside the terminal —
+  // the user watching a push succeed and then an opaque auth error. Say it up
+  // front instead, and point at Settings. Only the fixable states block: a
+  // usable `gh` (whether or not a remote exists — the agent may be about to
+  // add one) and an unprobed machine both proceed, because by the time the
+  // agent reaches `gh pr create`, a freshly-installed and signed-in CLI
+  // (which is exactly what the user may be doing in another window) works.
+  // `githubFor`, not the raw slot: an answer for some *other* project must not
+  // block this worktree's preparation.
+  const cap = githubFor(initial.github, wt.project);
+  if (cap && githubNeedsGh(cap)) {
+    showError(`${githubHeadline(cap)} — fix it in Settings, then try again.`);
+    openGithubSettings();
+    return;
+  }
   const session = initial.sessions.get(id);
   if (initial.selectedId !== id || !session?.running) {
     showError("Start the agent for this worktree before preparing a PR.");

@@ -41,6 +41,7 @@
     "allow-merge-worktree",
     "allow-rebase-worktree",
     "allow-pr-read",
+  "allow-github-capability",
     "allow-pr-checks",
     "allow-check-log",
     "allow-merge-pr",

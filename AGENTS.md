@@ -413,6 +413,32 @@ see: matching was a plain substring, so killing session `abc` also killed
   which only silences the check by making pnpm stop enforcing the pin.
 - **Every Tauri command must be registered** in `generate_handler![...]` in
   `lib.rs` *and* usually needs an ACL permission in `capabilities/default.json`.
+- **`gh` availability is probed once, in `corral-core::github`.** Every GitHub
+  feature is a `gh` subprocess, and a missing or signed-out `gh` used to be
+  invisible: `read_pr` maps the failure onto `Ok(None)` (a "no pull requests
+  found" stderr), so the PR tab just never appeared, exactly like a branch with
+  no PR (DEV-69). `github::probe()` (cached 60s) answers present/version/auth;
+  `github::capability(repo)` adds a per-repo `no_remote` verdict, which is
+  *benign* — callers stay quiet for it instead of blaming the user's `gh`.
+  `diagnostics::collect` uses the same probe for `doctor`'s `tool:gh` row (it
+  redacts the path itself), so the two can't describe one machine differently.
+  Surfaces: `github_capability` (Tauri command) → `AppState.github`, read by
+  Settings' GitHub section, the `TabBar` notice + `PrPane` empty state
+  (`githubPrHint` — only for a fixable state on a worktree with a remote, and
+  never once `prRecordKnown` has an answer), the header warning, and the
+  "Prepare a PR" pre-flight (blocks only `missing`/`unauthenticated`/`broken`,
+  not an unprobed machine — the agent may be racing a sign-in).
+  - **`AppState.github` is one slot, so it is tagged with the project it
+    answers for** (`{ project: string | null, cap }`, `null` = the machine-wide
+    question). Probes settle out of order — worktree A's can land after the
+    user is on B — so a worktree-facing surface must read it through
+    `githubFor(slot, project)` and never assume it describes the current
+    selection. Settings reads the slot directly, because it is the surface
+    that deliberately shows the machine-wide answer.
+  - `fetchGithubCapability` reuses an answer for 60s **per question**
+    (`inFlight`/`settled` maps keyed by project), because selection asks on
+    every switch; `forgetGithubCapability()` is what Settings' Re-check calls
+    so "I just ran `gh auth login`" is not answered from that window.
 - **Notifications on Linux:** do NOT gate `sendNotification` on the JS
   permission API (`isPermissionGranted`/`requestPermission`) — on Linux desktop
   it reports "not granted" even though the DBus send works. Request permission
