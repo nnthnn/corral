@@ -1,11 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { ChangedFile, Worktree } from "../types";
-import { DiffViewer } from "./DiffViewer";
+import { FileViewer } from "./FileViewer";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: vi.fn().mockResolvedValue(undefined),
+}));
 
 const wt: Worktree = {
   project: "corral",
@@ -23,19 +27,19 @@ beforeEach(() => {
   vi.mocked(invoke).mockReset();
 });
 
-describe("DiffViewer", () => {
+describe("FileViewer", () => {
   it("shows a loading indicator while diffContent is null", () => {
-    useStore.setState({ diffTab: { path: "src/main.rs" } });
-    render(<DiffViewer />);
+    useStore.setState({ fileTab: { path: "src/main.rs" } });
+    render(<FileViewer />);
     expect(screen.getByText("Loading…")).toBeInTheDocument();
   });
 
   it("renders diff lines with add/remove styling", () => {
     useStore.setState({
-      diffTab: { path: "src/main.rs" },
+      fileTab: { path: "src/main.rs" },
       diffContent: "+added line\n-removed line\n context line",
     });
-    const { container } = render(<DiffViewer />);
+    const { container } = render(<FileViewer />);
     const add = container.querySelector(".diff-line.add");
     const del = container.querySelector(".diff-line.del");
     expect(add).not.toBeNull();
@@ -46,20 +50,20 @@ describe("DiffViewer", () => {
 
   it("shows the error line when diffError is set", () => {
     useStore.setState({
-      diffTab: { path: "src/main.rs" },
+      fileTab: { path: "src/main.rs" },
       diffError: "not found",
     });
-    render(<DiffViewer />);
+    render(<FileViewer />);
     expect(screen.getByText("not found")).toHaveClass("err");
   });
 
   it("renders at the configured diff_font_size", () => {
     useStore.setState({
-      diffTab: { path: "src/main.rs" },
+      fileTab: { path: "src/main.rs" },
       diffContent: " context line",
       settings: { ...useStore.getState().settings, diff_font_size: 22 },
     });
-    const { container } = render(<DiffViewer />);
+    const { container } = render(<FileViewer />);
     expect(container.querySelector("pre.diff-body")).toHaveStyle({
       fontSize: "22px",
     });
@@ -67,10 +71,10 @@ describe("DiffViewer", () => {
 
   it("syntax-highlights code, keeping the add/del line class", () => {
     useStore.setState({
-      diffTab: { path: "src/main.rs" },
+      fileTab: { path: "src/main.rs" },
       diffContent: "+fn main() {}\n-context line",
     });
-    const { container } = render(<DiffViewer />);
+    const { container } = render(<FileViewer />);
     const add = container.querySelector(".diff-line.add");
     // "fn" is a Rust keyword and should be wrapped in a hljs token span.
     expect(add?.querySelector(".hljs-keyword")?.textContent).toBe("fn");
@@ -78,10 +82,10 @@ describe("DiffViewer", () => {
 
   it("hides unchanged lines when the toggle is on", () => {
     useStore.setState({
-      diffTab: { path: "src/main.rs" },
+      fileTab: { path: "src/main.rs" },
       diffContent: "+added\n unchanged\n-removed",
     });
-    const { container } = render(<DiffViewer />);
+    const { container } = render(<FileViewer />);
     expect(container.querySelector(".diff-line.ctx")).not.toBeNull();
 
     fireEvent.click(
@@ -95,14 +99,62 @@ describe("DiffViewer", () => {
 
   it("shows a note when hiding unchanged lines empties the diff", () => {
     useStore.setState({
-      diffTab: { path: "src/main.rs" },
+      fileTab: { path: "src/main.rs" },
       diffContent: " only context",
     });
-    render(<DiffViewer />);
+    render(<FileViewer />);
     fireEvent.click(
       screen.getByRole("button", { name: "Toggle unchanged lines" }),
     );
     expect(screen.getByText("No changed lines to show.")).toBeInTheDocument();
+  });
+
+  it("hides the prev/next arrows when the file isn't a Changes-list file", () => {
+    useStore.setState({
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      fileTab: { path: "README.md" },
+      fileContent: { kind: "text", text: "hi" },
+      changes: { base: "main", files: [] },
+    });
+    render(<FileViewer />);
+    expect(
+      screen.queryByRole("button", { name: "Next changed file (j / ↓)" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Previous changed file (k / ↑)" }),
+    ).toBeNull();
+  });
+
+  it("numbers each diff line and copies path:line on click", () => {
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      diffContent: "@@ -10,3 +10,3 @@\n ctx\n-old line\n+new line\n more",
+    });
+    render(<FileViewer />);
+    // Context takes both sides (new-side shown: 10, 11), the deletion shows
+    // its old-side number, and the addition its new one.
+    expect(
+      screen.getByRole("button", { name: "Copy src/main.rs:10" }),
+    ).toBeInTheDocument();
+    // The deletion and the addition both sit on line 11 (old vs new side).
+    expect(
+      screen.getAllByRole("button", { name: "Copy src/main.rs:11" }),
+    ).toHaveLength(2);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Copy src/main.rs:12" }),
+    );
+    expect(writeText).toHaveBeenCalledWith("src/main.rs:12");
+  });
+
+  it("copies the old-side number for a pure deletion", () => {
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      diffContent: "@@ -1,1 +1,0 @@\n-gone",
+    });
+    render(<FileViewer />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy src/main.rs:1" }));
+    expect(writeText).toHaveBeenCalledWith("src/main.rs:1");
   });
 
   describe("file navigation", () => {
@@ -148,15 +200,15 @@ describe("DiffViewer", () => {
       useStore.setState({
         worktrees: [wt],
         selectedId: "corral/hulling",
-        activeTab: "diff",
-        diffTab: { path: diffPath },
+        activeTab: "file",
+        fileTab: { path: diffPath },
         changes: { base: "main", files: [...files] },
       });
     }
 
     it("steps to the next file on j", async () => {
       select();
-      render(<DiffViewer />);
+      render(<FileViewer />);
       fireEvent.keyDown(window, { key: "j" });
       await vi.waitFor(() =>
         expect(invoke).toHaveBeenCalledWith("file_diff", {
@@ -169,7 +221,7 @@ describe("DiffViewer", () => {
 
     it("steps to the previous file on k", async () => {
       select();
-      render(<DiffViewer />);
+      render(<FileViewer />);
       fireEvent.keyDown(window, { key: "k" });
       await vi.waitFor(() =>
         expect(invoke).toHaveBeenCalledWith("file_diff", {
@@ -182,14 +234,14 @@ describe("DiffViewer", () => {
 
     it("does not wrap past the ends", () => {
       select("c.rs");
-      render(<DiffViewer />);
+      render(<FileViewer />);
       fireEvent.keyDown(window, { key: "j" });
       expect(invoke).not.toHaveBeenCalled();
     });
 
     it("ignores j/k typed into an input", () => {
       select();
-      render(<DiffViewer />);
+      render(<FileViewer />);
       const input = document.createElement("input");
       document.body.appendChild(input);
       fireEvent.keyDown(input, { key: "j" });

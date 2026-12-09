@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { FileTree } from "./FileTree";
+import styles from "./FileTree.module.css";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -42,8 +43,13 @@ describe("FileTree", () => {
         [
           "corral/hulling:",
           [
-            { name: "src", path: "src", is_dir: true },
-            { name: "README.md", path: "README.md", is_dir: false },
+            { name: "src", path: "src", is_dir: true, git_state: "tracked" },
+            {
+              name: "README.md",
+              path: "README.md",
+              is_dir: false,
+              git_state: "tracked",
+            },
           ],
         ],
       ]),
@@ -53,14 +59,76 @@ describe("FileTree", () => {
     expect(screen.getByText("README.md")).toBeInTheDocument();
   });
 
+  it("colors entries by git state and marks untracked/ignored ones", () => {
+    useStore.setState({
+      fileTree: new Map([
+        [
+          "corral/hulling:",
+          [
+            {
+              name: "a.txt",
+              path: "a.txt",
+              is_dir: false,
+              git_state: "tracked",
+            },
+            {
+              name: "b.txt",
+              path: "b.txt",
+              is_dir: false,
+              git_state: "untracked",
+            },
+            {
+              name: "c.log",
+              path: "c.log",
+              is_dir: false,
+              git_state: "ignored",
+            },
+          ],
+        ],
+      ]),
+    });
+    render(<FileTree />);
+    expect(
+      screen
+        .getByText("a.txt")
+        .closest(".file-row")
+        ?.querySelector(`.${styles.tracked}`),
+    ).not.toBeNull();
+    expect(
+      screen
+        .getByText("b.txt")
+        .closest(".file-row")
+        ?.querySelector(`.${styles.untracked}`),
+    ).not.toBeNull();
+    expect(
+      screen
+        .getByText("c.log")
+        .closest(".file-row")
+        ?.querySelector(`.${styles.ignored}`),
+    ).not.toBeNull();
+    // Only the not-in-git states get the dot marker.
+    const dots = document.querySelectorAll(`.${styles.mark}`);
+    expect(dots).toHaveLength(2);
+    expect(screen.getByTitle("Untracked — not in git yet")).toBeInTheDocument();
+    expect(screen.getByTitle("Ignored by git")).toBeInTheDocument();
+  });
+
   it("fetches a directory's listing on first expand", () => {
     useStore.setState({
       fileTree: new Map([
-        ["corral/hulling:", [{ name: "src", path: "src", is_dir: true }]],
+        [
+          "corral/hulling:",
+          [{ name: "src", path: "src", is_dir: true, git_state: "tracked" }],
+        ],
       ]),
     });
     vi.mocked(invoke).mockResolvedValueOnce([
-      { name: "main.rs", path: "src/main.rs", is_dir: false },
+      {
+        name: "main.rs",
+        path: "src/main.rs",
+        is_dir: false,
+        git_state: "tracked",
+      },
     ]);
     render(<FileTree />);
     fireEvent.click(screen.getByText("src"));
@@ -74,10 +142,20 @@ describe("FileTree", () => {
   it("does not refetch an already-cached directory on re-expand", () => {
     useStore.setState({
       fileTree: new Map([
-        ["corral/hulling:", [{ name: "src", path: "src", is_dir: true }]],
+        [
+          "corral/hulling:",
+          [{ name: "src", path: "src", is_dir: true, git_state: "tracked" }],
+        ],
         [
           "corral/hulling:src",
-          [{ name: "main.rs", path: "src/main.rs", is_dir: false }],
+          [
+            {
+              name: "main.rs",
+              path: "src/main.rs",
+              is_dir: false,
+              git_state: "tracked",
+            },
+          ],
         ],
       ]),
     });
@@ -90,10 +168,20 @@ describe("FileTree", () => {
   it("collapses an expanded directory on second click", () => {
     useStore.setState({
       fileTree: new Map([
-        ["corral/hulling:", [{ name: "src", path: "src", is_dir: true }]],
+        [
+          "corral/hulling:",
+          [{ name: "src", path: "src", is_dir: true, git_state: "tracked" }],
+        ],
         [
           "corral/hulling:src",
-          [{ name: "main.rs", path: "src/main.rs", is_dir: false }],
+          [
+            {
+              name: "main.rs",
+              path: "src/main.rs",
+              is_dir: false,
+              git_state: "tracked",
+            },
+          ],
         ],
       ]),
     });
@@ -104,23 +192,33 @@ describe("FileTree", () => {
     expect(screen.queryByText("main.rs")).not.toBeInTheDocument();
   });
 
-  it("opens a file preview tab on click", () => {
+  it("opens a file preview tab on click", async () => {
     useStore.setState({
       fileTree: new Map([
         [
           "corral/hulling:",
-          [{ name: "README.md", path: "README.md", is_dir: false }],
+          [
+            {
+              name: "README.md",
+              path: "README.md",
+              is_dir: false,
+              git_state: "tracked",
+            },
+          ],
         ],
       ]),
     });
-    vi.mocked(invoke).mockResolvedValueOnce({ kind: "text", text: "hi" });
+    vi.mocked(invoke).mockImplementation((async (cmd: string) =>
+      cmd === "is_image_file" ? false : { kind: "text", text: "hi" }) as never);
     render(<FileTree />);
     fireEvent.click(screen.getByText("README.md"));
-    expect(invoke).toHaveBeenCalledWith("read_worktree_file", {
-      project: "corral",
-      feature: "hulling",
-      path: "README.md",
-    });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("read_worktree_file", {
+        project: "corral",
+        feature: "hulling",
+        path: "README.md",
+      }),
+    );
     expect(useStore.getState().fileTab).toEqual({ path: "README.md" });
     expect(useStore.getState().activeTab).toBe("file");
   });

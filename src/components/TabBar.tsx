@@ -25,7 +25,6 @@ const TAB_LABEL: Record<Exclude<TabId, "pr">, string> = {
   agent: "Agent",
   run: "Run",
   setup: "Setup",
-  diff: "Diff",
   file: "File",
 };
 
@@ -33,6 +32,7 @@ export function TabBar() {
   const wt = useStore(currentWt);
   const tabIds = useStore(useShallow((s) => worktreeTabIds(s)));
   const activeTab = useStore((s) => s.activeTab);
+  const fileTab = useStore((s) => s.fileTab);
   const working = useStore(
     (s) => !!wt && sessionStatus(s, wtId(wt))?.cls === "working",
   );
@@ -69,7 +69,7 @@ export function TabBar() {
   return (
     <nav className={clsx(NAV_CLASS, "items-center")}>
       {tabIds.map((id) => {
-        const closable = id === "diff" || id === "file";
+        const closable = id === "file";
         return (
           // biome-ignore lint/a11y/useSemanticElements: nests the real close <button> below, invalid inside a <button>
           <div
@@ -88,7 +88,10 @@ export function TabBar() {
               }
             }}
           >
-            <span className="tab-label inline-flex items-center gap-1.5">
+            <span
+              className="tab-label inline-flex items-center gap-1.5"
+              title={id === "file" ? fileTab?.path : undefined}
+            >
               {id === "agent" && working && <BullSpinner />}
               {id === "run" && runRunning && (
                 <WagonWheelSpinner className="size-3.5" />
@@ -99,7 +102,13 @@ export function TabBar() {
               {id === "pr" && prChecksPending && (
                 <LassoSpinner className="size-3.5" />
               )}
-              {id === "pr" ? `PR #${prInfo?.number}` : TAB_LABEL[id]}
+              {/* The File tab names the open file: it's the only file tab,
+               * and its body is a diff or a preview depending on the file. */}
+              {id === "pr"
+                ? `PR #${prInfo?.number}`
+                : id === "file" && fileTab
+                  ? fileTab.path.split("/").pop()
+                  : TAB_LABEL[id]}
             </span>
             {closable && (
               <Tooltip label="Close tab">

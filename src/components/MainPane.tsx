@@ -2,8 +2,7 @@ import clsx from "clsx";
 import { useEffect } from "react";
 import { currentWt, useStore } from "../store";
 import { AgentPane } from "./AgentPane";
-import { DiffViewer } from "./DiffViewer";
-import { FilePreview } from "./FilePreview";
+import { FileViewer } from "./FileViewer";
 import { MainHead } from "./MainHead";
 import { ProvisionPanel } from "./ProvisionPanel";
 import { PrPane } from "./PrPane";
@@ -54,18 +53,11 @@ export function MainPane() {
           {wt && <ProvisionPanel wt={wt} />}
         </div>
         <div
-          id="diff-pane"
-          className="tab-pane absolute inset-0"
-          hidden={activeTab !== "diff" || settingsOpen}
-        >
-          <DiffViewer />
-        </div>
-        <div
           id="file-pane"
           className="tab-pane absolute inset-0"
           hidden={activeTab !== "file" || settingsOpen}
         >
-          <FilePreview />
+          <FileViewer />
         </div>
         <div
           id="pr-pane"

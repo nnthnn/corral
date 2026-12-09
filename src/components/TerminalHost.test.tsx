@@ -95,7 +95,7 @@ describe("TerminalHost", () => {
 
   it("re-shows the terminal when returning to the agent tab", () => {
     has.mockReturnValue(true);
-    useStore.setState({ selectedId: "corral/hulling", activeTab: "diff" });
+    useStore.setState({ selectedId: "corral/hulling", activeTab: "file" });
     const { rerender } = render(<TerminalHost />);
     show.mockClear();
 

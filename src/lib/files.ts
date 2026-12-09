@@ -1,6 +1,7 @@
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { wtId } from "../utils";
+import { viewFor } from "./diff";
 import { invoke } from "./tauri";
 import { showError } from "./toasts";
 
@@ -58,6 +59,13 @@ export function isSvgPath(path: string): boolean {
   return /\.svg$/i.test(path);
 }
 
+/** True for markdown paths that get a rendered view. `.mdx` is deliberately
+ * excluded: it can contain JSX/expressions that a plain GFM renderer would
+ * mangle, so those stay in the highlighted source view. */
+export function isMarkdownPath(path: string): boolean {
+  return /\.(md|markdown)$/i.test(path);
+}
+
 /** Whether `path` is a raster image (PNG, JPEG, GIF, …) the preview renders
  * in an `<img>` — asked of the backend so this agrees exactly with what
  * `read_worktree_file` returns as `kind: "image"`, rather than duplicating
@@ -74,23 +82,27 @@ export async function isImageFile(path: string): Promise<boolean> {
   }
 }
 
-/** True for markdown paths that get a rendered view. `.mdx` is deliberately
- * excluded: it can contain JSX/expressions that a plain GFM renderer would
- * mangle, so those stay in the highlighted source view. */
-export function isMarkdownPath(path: string): boolean {
-  return /\.(md|markdown)$/i.test(path);
+/** Opens (or refocuses) the "File" tab's *preview* body for `path` and loads
+ * its content — the counterpart of `openDiff` in `lib/diff.ts`, including
+ * the same stale-response guard for rapid successive clicks. Callers that
+ * don't already know the file is a preview (the Changes list, the j/k walk)
+ * should call `openFileView` instead, which picks the body. */
+export async function openFile(wt: Worktree, path: string): Promise<void> {
+  useStore.setState({ fileTab: { path }, activeTab: "file" });
+  await loadFileView(wt, path);
 }
 
-/** Opens (or refocuses) the "File" tab for `path` and loads its content —
- * mirrors `openDiff` in `lib/diff.ts`, including the stale-response guard
- * for rapid successive clicks. */
-export async function openFile(wt: Worktree, path: string): Promise<void> {
+/** Fetches `path`'s previewable content into the open File tab. Assumes the
+ * tab already points at `path`. */
+export async function loadFileView(wt: Worktree, path: string): Promise<void> {
   const id = wtId(wt);
   useStore.setState({
     fileTab: { path },
     activeTab: "file",
     fileContent: null,
     fileError: null,
+    diffContent: null,
+    diffError: null,
   });
   // Compare the worktree too — see `openDiff`'s equivalent guard: the same
   // relative path can exist in two worktrees, so a path-only check can let a
@@ -110,3 +122,5 @@ export async function openFile(wt: Worktree, path: string): Promise<void> {
     if (isStillActive()) useStore.setState({ fileError: String(err) });
   }
 }
+
+export { viewFor };

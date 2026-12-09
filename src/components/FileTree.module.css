@@ -1,0 +1,28 @@
+@reference "../styles.css";
+
+/* Files-tree entry colors by git state. Shared here (single owner) rather
+ * than in `styles.css`; `FileTree` applies them to the icon and name so the
+ * reading order is: what a file is (icon), then how git sees it (color).
+ *
+ * - tracked    → the normal text color, indistinguishable from "just a file"
+ * - untracked  → amber, mirroring the Changes pane's "uncommitted" sync state
+ * - ignored    → muted and dimmed, so `node_modules`/`target` recede without
+ *                disappearing (they're still reachable and openable)
+ * - not_a_repo → muted, same as ignored */
+.tracked {
+  color: var(--color-text);
+}
+.untracked {
+  color: var(--color-warning);
+}
+.ignored,
+.not_a_repo {
+  color: color-mix(in srgb, var(--color-muted) 65%, transparent);
+}
+
+/* A small dot after the name, so the state is also visible when the name is
+ * truncated and so entries can be scanned for "not in git" at a glance. */
+.mark {
+  @apply inline-block size-1.5 flex-none rounded-full;
+  background-color: currentColor;
+}

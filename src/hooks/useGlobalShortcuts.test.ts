@@ -143,7 +143,7 @@ describe("useGlobalShortcuts", () => {
   it("Ctrl++/-/0 zoom diff_font_size instead of the terminal when the diff tab is active", () => {
     const increaseFontSize = vi.fn();
     useStore.setState({
-      activeTab: "diff",
+      activeTab: "file",
       settings: { ...DEFAULT_SETTINGS, diff_font_size: 16 },
       sessionMgr: { increaseFontSize } as never,
     });
@@ -165,7 +165,7 @@ describe("useGlobalShortcuts", () => {
 
   it("diff_font_size zoom clamps to 8-32", () => {
     useStore.setState({
-      activeTab: "diff",
+      activeTab: "file",
       settings: { ...DEFAULT_SETTINGS, diff_font_size: 32 },
     });
     renderHook(() => useGlobalShortcuts());
@@ -182,8 +182,8 @@ describe("useGlobalShortcuts", () => {
   it("Escape closes settings first, then the active non-agent tab", () => {
     useStore.setState({
       settingsOpen: true,
-      activeTab: "diff",
-      diffTab: { path: "x" },
+      activeTab: "file",
+      fileTab: { path: "x" },
     });
     renderHook(() => useGlobalShortcuts());
     // Dispatched on `document`, not `window` — handleEscape listens on
@@ -194,27 +194,27 @@ describe("useGlobalShortcuts", () => {
       new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
     );
     expect(useStore.getState().settingsOpen).toBe(false);
-    expect(useStore.getState().activeTab).toBe("diff"); // first Escape only closes settings
+    expect(useStore.getState().activeTab).toBe("file"); // first Escape only closes settings
 
     document.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
     );
     expect(useStore.getState().activeTab).toBe("agent");
-    expect(useStore.getState().diffTab).toBeNull();
+    expect(useStore.getState().fileTab).toBeNull();
   });
 
   it("Escape does not close a tab while a modal dialog is open", () => {
     useStore.setState({
       deleteTarget: wt("hulling"),
-      activeTab: "diff",
-      diffTab: { path: "x" },
+      activeTab: "file",
+      fileTab: { path: "x" },
     });
     renderHook(() => useGlobalShortcuts());
     document.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
     );
-    expect(useStore.getState().activeTab).toBe("diff");
-    expect(useStore.getState().diffTab).toEqual({ path: "x" });
+    expect(useStore.getState().activeTab).toBe("file");
+    expect(useStore.getState().fileTab).toEqual({ path: "x" });
   });
 
   it("Escape closes the palette before settings", () => {
@@ -248,7 +248,7 @@ describe("useGlobalShortcuts", () => {
             },
           ],
         ]),
-        diffTab: { path: "x" },
+        fileTab: { path: "x" },
         activeTab: "agent",
       });
       renderHook(() => useGlobalShortcuts());
@@ -261,7 +261,7 @@ describe("useGlobalShortcuts", () => {
       keydown("Tab");
       expect(useStore.getState().activeTab).toBe("pr");
       keydown("Tab");
-      expect(useStore.getState().activeTab).toBe("diff");
+      expect(useStore.getState().activeTab).toBe("file");
       keydown("Tab");
       expect(useStore.getState().activeTab).toBe("agent");
     });
@@ -270,13 +270,13 @@ describe("useGlobalShortcuts", () => {
       useStore.setState({
         worktrees: [wt("hulling")],
         selectedId: "corral/hulling",
-        diffTab: { path: "x" },
+        fileTab: { path: "x" },
         activeTab: "agent",
       });
       renderHook(() => useGlobalShortcuts());
 
       keydown("Tab", { shiftKey: true });
-      expect(useStore.getState().activeTab).toBe("diff");
+      expect(useStore.getState().activeTab).toBe("file");
     });
 
     it("skips tabs that aren't present, wrapping to the first visible tab", () => {

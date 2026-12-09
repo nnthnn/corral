@@ -9,6 +9,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
+/// How a [`FileEntry`] relates to git's index — what the Files tree colors
+/// entries by. Mirrors `git status --porcelain=v1`: a tracked path is what the
+/// `ls-files` index has, an untracked path is anything else that isn't
+/// ignored, and an ignored path is one gitignore rules hide from `git status`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GitState {
+    /// In the index (committed or staged), and not hidden by gitignore.
+    Tracked,
+    /// On disk at a path git would pick up, but not yet added.
+    Untracked,
+    /// On disk but hidden by gitignore rules.
+    Ignored,
+    /// Not inside a git repository at all (or git couldn't be asked).
+    NotARepo,
+}
+
 /// A single entry (file or directory) returned by [`list_dir`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FileEntry {
@@ -16,6 +33,10 @@ pub struct FileEntry {
     /// Path relative to the worktree root, forward-slash separated.
     pub path: String,
     pub is_dir: bool,
+    /// This path's state relative to git's index — see [`GitState`]. A
+    /// directory's state is the directory's own (a wholly-ignored dir is
+    /// `Ignored`), not a roll-up of its contents.
+    pub git_state: GitState,
 }
 
 /// Result of [`read_file`], serialized to the frontend as a discriminated
@@ -62,22 +83,31 @@ fn resolve_within(root: &Path, relative_path: &str) -> Result<PathBuf> {
 }
 
 /// Lists the immediate children of `root.join(relative_path)` (or `root`
-/// itself when `relative_path` is empty), gitignore-aware. Mirrors the
-/// `ignore::WalkBuilder` usage in `project.rs::scan_for_icon` and
-/// `worktree.rs::copy_matching_files`: `require_git(false)` so `.gitignore`
-/// rules are honored even when walking a subdirectory that isn't itself a
-/// git repo root, and dotfiles are shown (`hidden(false)`) since a general
-/// file explorer should surface `.gitignore`/`.github`/etc. The `.git`
-/// directory itself is always excluded — it's not swept up by gitignore
-/// rules (it's not normally gitignored) but showing its internals is noise,
-/// matching `copy_matching_files`'s explicit `.git` skip.
+/// itself when `relative_path` is empty).
+///
+/// **Shows everything**, gitignored files and directories included — a file
+/// explorer that hides `node_modules`/`target`/build output can't answer
+/// "where did that file go?", which is exactly when the tree is opened. The
+/// `.git` directory itself is still excluded: it's not swept up by gitignore
+/// rules and its internals are noise. `ignore::WalkBuilder` handles the
+/// traversal (`hidden(false)` so dotfiles show), while each entry's
+/// [`GitState`] comes from `git status --ignored`, so the highlighting agrees
+/// with git rather than re-implementing its ignore rules. Without a repository
+/// the entries are all [`GitState::NotARepo`].
 pub fn list_dir(root: &Path, relative_path: &str) -> Result<Vec<FileEntry>> {
     let dir = resolve_within(root, relative_path)?;
+    let git_state = GitStatusIndex::read(root);
 
     let mut entries = Vec::new();
     let walker = ignore::WalkBuilder::new(&dir)
         .max_depth(Some(1))
         .hidden(false)
+        // The tree shows ignored entries (flagged via `git_state`, not
+        // hidden), so the walker must not apply gitignore rules itself.
+        .ignore(false)
+        .git_ignore(false)
+        .git_global(false)
+        .git_exclude(false)
         .require_git(false)
         .build();
 
@@ -97,7 +127,13 @@ pub fn list_dir(root: &Path, relative_path: &str) -> Result<Vec<FileEntry>> {
             .unwrap_or(entry.path())
             .to_string_lossy()
             .replace('\\', "/");
-        entries.push(FileEntry { name, path, is_dir });
+        let state = git_state.state_of(&path);
+        entries.push(FileEntry {
+            name,
+            path,
+            is_dir,
+            git_state: state,
+        });
     }
 
     // Dirs first, then natural (numeric-aware) name order. Lowercased to keep
@@ -123,6 +159,118 @@ const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// How many leading bytes [`is_binary`] inspects for a null byte.
 const BINARY_SNIFF_BYTES: usize = 8192;
+
+/// A path index for answering [`FileEntry`]'s `git_state` in [`list_dir`],
+/// from one `git status --porcelain=v1 -z --ignored` scan.
+enum GitStatusIndex {
+    NotARepo,
+    /// Explicit paths git reported, split by `XY` code. A wholly-ignored or
+    /// wholly-untracked directory comes back as one `dir/` record, so lookups
+    /// also walk a path's ancestors.
+    Known {
+        tracked: std::collections::HashSet<String>,
+        untracked: std::collections::HashSet<String>,
+        ignored: std::collections::HashSet<String>,
+    },
+}
+
+impl GitStatusIndex {
+    /// One `git status` pass for the whole tree. `--untracked-files=all`
+    /// expands new directories to their files; `--ignored=traditional` picks
+    /// up ignored directories too. Best-effort: outside a repo, or if git
+    /// fails, everything reads as `NotARepo`.
+    fn read(root: &Path) -> Self {
+        let Ok(out) = crate::git::git_untrimmed(
+            root,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--ignored=traditional",
+            ],
+        ) else {
+            return Self::NotARepo;
+        };
+
+        let mut tracked = std::collections::HashSet::new();
+        let mut untracked = std::collections::HashSet::new();
+        let mut ignored = std::collections::HashSet::new();
+        // NUL-separated records: `XY <path>`, or for renames/copies
+        // `XY <old>\0<new>` — the bare second field is the destination.
+        let mut fields = out.split('\0');
+        while let Some(record) = fields.next() {
+            if record.len() < 4 {
+                continue;
+            }
+            let xy = &record[..2];
+            let mut path = record[3..].to_string();
+            if xy.starts_with('R') || xy.starts_with('C') {
+                if let Some(next) = fields.next() {
+                    path = next.to_string();
+                }
+            }
+            let key = path.trim_end_matches('/').to_string();
+            match xy {
+                "??" => untracked.insert(key),
+                "!!" => ignored.insert(key),
+                _ => tracked.insert(key),
+            };
+        }
+
+        Self::Known {
+            tracked,
+            untracked,
+            ignored,
+        }
+    }
+
+    /// `path`'s state. A path git named directly wins; otherwise the nearest
+    /// named ancestor explains it (a directory record covers everything under
+    /// it).
+    fn state_of(&self, path: &str) -> GitState {
+        let Self::Known {
+            tracked,
+            untracked,
+            ignored,
+        } = self
+        else {
+            return GitState::NotARepo;
+        };
+        let key = path.trim_end_matches('/').to_string();
+        // git reports directories with a trailing slash, so check both forms.
+        let direct = |set: &std::collections::HashSet<String>| {
+            set.contains(&key) || set.contains(&format!("{key}/"))
+        };
+        if direct(tracked) {
+            return GitState::Tracked;
+        }
+        if direct(untracked) {
+            return GitState::Untracked;
+        }
+        if direct(ignored) {
+            return GitState::Ignored;
+        }
+        // Ancestors: `node_modules/` as one record covers `node_modules/x/y`.
+        let mut prefix = String::new();
+        for component in path.split('/') {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(component);
+            let dir = format!("{prefix}/");
+            if ignored.contains(&dir) {
+                return GitState::Ignored;
+            }
+            if untracked.contains(&dir) {
+                return GitState::Untracked;
+            }
+        }
+        // Present on disk, inside a repo, but neither tracked nor surfaced by
+        // `git status`: treat as ignored — git wouldn't bring it in.
+        GitState::Ignored
+    }
+}
 
 /// Maps a path's extension to the MIME type of an image the preview can
 /// render in an `<img>`. `None` for everything else.
@@ -234,34 +382,90 @@ mod tests {
         );
     }
 
-    #[test]
-    fn list_dir_respects_gitignore() {
+    /// A tempdir with an initialized git repo, so `list_dir` can ask git for
+    /// the tracked/untracked/ignored split the tests assert on.
+    fn git_repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(dir.path())
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "git {args:?} failed"
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        dir
+    }
+
+    fn state_by_name(entries: &[FileEntry]) -> std::collections::HashMap<String, GitState> {
+        entries
+            .iter()
+            .map(|e| (e.name.clone(), e.git_state))
+            .collect()
+    }
+
+    #[test]
+    fn list_dir_shows_gitignored_entries_instead_of_hiding_them() {
+        // A file explorer that silently drops ignored files can't answer
+        // "where did that file go?", so they're listed and flagged instead.
+        let dir = git_repo();
         std::fs::write(dir.path().join(".gitignore"), "ignored.txt\n").unwrap();
         std::fs::write(dir.path().join("ignored.txt"), "x").unwrap();
         std::fs::write(dir.path().join("kept.txt"), "x").unwrap();
 
         let entries = list_dir(dir.path(), "").unwrap();
         let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert!(names.contains(&"ignored.txt"), "got: {names:?}");
         assert!(names.contains(&"kept.txt"));
-        assert!(!names.contains(&"ignored.txt"));
     }
 
     #[test]
-    fn list_dir_honors_a_root_gitignore_when_listing_a_subdirectory() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("sub")).unwrap();
-        std::fs::write(dir.path().join(".gitignore"), "ignored.txt\n").unwrap();
-        std::fs::write(dir.path().join("sub").join("ignored.txt"), "x").unwrap();
-        std::fs::write(dir.path().join("sub").join("kept.txt"), "x").unwrap();
-
-        let entries = list_dir(dir.path(), "sub").unwrap();
-        let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
-        assert!(names.contains(&"kept.txt"));
+    fn list_dir_flags_tracked_untracked_and_ignored_entries() {
+        let dir = git_repo();
+        std::fs::write(dir.path().join(".gitignore"), "build/\nignored.txt\n").unwrap();
+        std::fs::write(dir.path().join("tracked.txt"), "x").unwrap();
+        std::fs::write(dir.path().join("untracked.txt"), "x").unwrap();
+        std::fs::write(dir.path().join("ignored.txt"), "x").unwrap();
+        std::fs::create_dir(dir.path().join("build")).unwrap();
+        std::fs::write(dir.path().join("build").join("out.o"), "x").unwrap();
         assert!(
-            !names.contains(&"ignored.txt"),
-            "root .gitignore should apply to a nested listing, got: {names:?}"
+            std::process::Command::new("git")
+                .args(["add", "tracked.txt", ".gitignore"])
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
+                .status
+                .success()
         );
+
+        let root = list_dir(dir.path(), "").unwrap();
+        let states = state_by_name(&root);
+        assert_eq!(states["tracked.txt"], GitState::Tracked);
+        assert_eq!(states[".gitignore"], GitState::Tracked);
+        assert_eq!(states["untracked.txt"], GitState::Untracked);
+        assert_eq!(states["ignored.txt"], GitState::Ignored);
+        assert_eq!(states["build"], GitState::Ignored);
+
+        // A file inside a wholly-ignored directory inherits its state.
+        let build_entries = list_dir(dir.path(), "build").unwrap();
+        let build = state_by_name(&build_entries);
+        assert_eq!(build["out.o"], GitState::Ignored);
+    }
+
+    #[test]
+    fn list_dir_flags_everything_not_a_repo_when_git_is_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "x").unwrap();
+
+        let entries = list_dir(dir.path(), "").unwrap();
+        assert_eq!(entries[0].git_state, GitState::NotARepo);
     }
 
     #[test]

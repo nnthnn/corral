@@ -52,7 +52,12 @@ describe("image helpers", () => {
 describe("loadDir", () => {
   it("fetches and caches a directory listing", async () => {
     vi.mocked(invoke).mockResolvedValueOnce([
-      { name: "main.rs", path: "src/main.rs", is_dir: false },
+      {
+        name: "main.rs",
+        path: "src/main.rs",
+        is_dir: false,
+        git_state: "tracked",
+      },
     ]);
     await loadDir(wt, "src");
     expect(invoke).toHaveBeenCalledWith("list_worktree_dir", {
@@ -61,7 +66,12 @@ describe("loadDir", () => {
       path: "src",
     });
     expect(useStore.getState().fileTree.get("corral/hulling:src")).toEqual([
-      { name: "main.rs", path: "src/main.rs", is_dir: false },
+      {
+        name: "main.rs",
+        path: "src/main.rs",
+        is_dir: false,
+        git_state: "tracked",
+      },
     ]);
   });
 

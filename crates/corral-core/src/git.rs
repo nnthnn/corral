@@ -14,12 +14,13 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(git_untrimmed(dir, args)?.trim().to_string())
 }
 
-/// Like [`git`], but preserves leading/trailing whitespace in stdout. Needed
+/// Like [`git`], but preserves leading/trailing whitespace in stdout (`pub`
+/// so sibling modules such as `files` can read path-oriented output). Needed
 /// for line-oriented, column-based output like `git status --porcelain=v1`,
 /// where the first column can be a literal space that's semantically
 /// significant (unstaged vs staged) — `.trim()` would eat it and corrupt the
 /// first line's parsing.
-fn git_untrimmed(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git_untrimmed(dir: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git").args(args).current_dir(dir).output()?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();

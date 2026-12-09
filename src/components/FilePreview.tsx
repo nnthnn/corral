@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { languageForPath } from "../lib/diffView";
 import {
   imageDataUrl,
@@ -13,7 +13,7 @@ import styles from "./FilePreview.module.css";
 import { MarkdownPreview } from "./MarkdownPreview";
 
 /** Above this many lines, skip highlighting and render plain escaped text —
- * same guard (and rationale) as `DiffViewer`'s. A whole file is highlighted
+ * same guard (and rationale) as `FileViewer`'s. A whole file is highlighted
  * in one pass rather than line-by-line, so multi-line constructs (block
  * comments, template strings) tokenize correctly. */
 const MAX_HIGHLIGHT_LINES = 3000;
@@ -25,7 +25,7 @@ function formatBytes(bytes: number): string {
 
 /** Text formats that have both a rendered and a source view. Raster images
  * aren't here — they only render. */
-function renderKindFor(path: string): "svg" | "markdown" | null {
+export function renderKindFor(path: string): "svg" | "markdown" | null {
   if (isSvgPath(path)) return "svg";
   if (isMarkdownPath(path)) return "markdown";
   return null;
@@ -34,7 +34,7 @@ function renderKindFor(path: string): "svg" | "markdown" | null {
 /** Pre-highlighted file HTML, rendered as one `.diff-line` block so newlines
  * and multi-line tokens (block comments, template strings) survive. Split out
  * from the caller so the `dangerouslySetInnerHTML` element stays short enough
- * to keep `DiffViewer`'s biome-suppression pattern intact. */
+ * to keep `FileViewer`'s biome-suppression pattern intact. */
 function HighlightedText({ html }: { html: string }) {
   return (
     <span className="diff-line">
@@ -46,8 +46,7 @@ function HighlightedText({ html }: { html: string }) {
 
 /** Centered, fit-to-view canvas for a rendered image (raster or SVG), on a
  * subtle checkerboard so transparent PNGs/GIFs/SVGs read as transparent
- * without shouting. Shared with `DiffViewer`, whose image "diff" is the same
- * kind of preview. */
+ * without shouting. */
 export function ImageView({ src, alt }: { src: string; alt: string }) {
   return (
     <div className={styles.imageBody}>
@@ -58,7 +57,7 @@ export function ImageView({ src, alt }: { src: string; alt: string }) {
 
 /** Preview/Source segmented control for a file that has both views (SVG,
  * markdown). */
-function ViewToggle({
+export function ViewToggle({
   source,
   onChange,
 }: {
@@ -96,21 +95,17 @@ function ViewToggle({
   );
 }
 
-export function FilePreview() {
+/** `showSource` comes from the tab's header (`FileViewer`), which owns the
+ * Preview/Source toggle so the file tab has exactly one header bar. */
+export function FilePreview({ showSource }: { showSource: boolean }) {
   const wt = useStore(currentWt);
   const fileTab = useStore((s) => s.fileTab);
   const fileContent = useStore((s) => s.fileContent);
   const fileError = useStore((s) => s.fileError);
   const fileFontSize = useStore((s) => s.settings.diff_font_size);
-  // Records *which* path was flipped to Source rather than a bare boolean:
-  // opening a different file then starts back in Preview with no reset effect
-  // to get wrong — the stale path simply stops matching.
-  const [sourceFor, setSourceFor] = useState<string | null>(null);
-
   const path = fileTab?.path ?? "";
   const text = fileContent?.kind === "text" ? fileContent.text : null;
-  const renderKind = text === null ? null : renderKindFor(path);
-  const showSource = renderKind !== null && sourceFor === path;
+  const renderKind = renderKindFor(path);
 
   // Raster images always render; SVG/markdown render unless flipped to Source.
   const showRasterImage = fileContent?.kind === "image";
@@ -130,18 +125,7 @@ export function FilePreview() {
   }, [text, path]);
 
   return (
-    <>
-      <div className="diff-head flex items-center gap-1 border-b border-border bg-surface">
-        <p className="diff-path flex-1 m-0 py-3 pl-4 pr-2 font-mono text-sub whitespace-nowrap overflow-hidden text-ellipsis">
-          {path}
-        </p>
-        {renderKind !== null && (
-          <ViewToggle
-            source={showSource}
-            onChange={(source) => setSourceFor(source ? path : null)}
-          />
-        )}
-      </div>
+    <div className="file-preview-body flex flex-1 flex-col min-h-0">
       {showImage ? (
         <ImageView
           src={
@@ -187,6 +171,6 @@ export function FilePreview() {
           )}
         </pre>
       )}
-    </>
+    </div>
   );
 }

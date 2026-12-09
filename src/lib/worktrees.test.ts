@@ -274,11 +274,10 @@ describe("createWorktree", () => {
     expect(result).toBe(wt);
   });
 
-  it("resets activeTab, diffTab, and fileTab left over from the previously selected worktree", async () => {
+  it("resets activeTab and fileTab left over from the previously selected worktree", async () => {
     useStore.setState({
       selectedId: "corral/other",
       activeTab: "pr",
-      diffTab: { path: "some/file.ts" },
       fileTab: { path: "some/file.ts" },
     });
     vi.mocked(invoke).mockResolvedValueOnce(wt);
@@ -286,7 +285,6 @@ describe("createWorktree", () => {
     await createWorktree("corral");
 
     expect(useStore.getState().activeTab).toBe("agent");
-    expect(useStore.getState().diffTab).toBeNull();
     expect(useStore.getState().fileTab).toBeNull();
   });
 });

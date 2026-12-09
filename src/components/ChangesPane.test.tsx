@@ -164,7 +164,7 @@ describe("ChangesPane", () => {
     );
   });
 
-  it("opens an image row in the File tab and follows the panel to Files", async () => {
+  it("opens an image row as a preview and keeps the Changes panel", async () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
@@ -203,7 +203,10 @@ describe("ChangesPane", () => {
     // No text diff is asked for — the preview is the whole point.
     expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
     expect(useStore.getState().activeTab).toBe("file");
-    expect(useStore.getState().changesPanelTab).toBe("files");
+    expect(useStore.getState().fileTab).toEqual({ path: "docs/logo.png" });
+    // One file tab now serves both bodies, so there's no tab swap — the row
+    // the user clicked stays the marked one in the list they clicked it in.
+    expect(useStore.getState().changesPanelTab).toBe("changes");
   });
 
   it("opens the diff when clicking the trailing added/removed stat", async () => {
@@ -767,7 +770,12 @@ describe("ChangesPane", () => {
       changes: { base: "main", files: [] },
     });
     vi.mocked(invoke).mockResolvedValueOnce([
-      { name: "README.md", path: "README.md", is_dir: false },
+      {
+        name: "README.md",
+        path: "README.md",
+        is_dir: false,
+        git_state: "tracked",
+      },
     ]);
     render(<ChangesPane />);
     fireEvent.click(screen.getByText("Files"));

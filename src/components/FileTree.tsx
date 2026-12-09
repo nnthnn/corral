@@ -15,9 +15,11 @@ import {
   Folder,
   type LucideIcon,
 } from "lucide-react";
-import { dirKey, loadDir, openFile } from "../lib/files";
+import { openFileView } from "../lib/diff";
+import { dirKey, loadDir } from "../lib/files";
 import { currentWt, useStore } from "../store";
 import type { FileEntry, Worktree } from "../types";
+import styles from "./FileTree.module.css";
 
 /** Extension → icon, for a quick visual scan of a directory listing. Falls
  * back to the generic `File` icon for anything not listed here — this is a
@@ -104,7 +106,7 @@ function Row({
 
   function handleActivate() {
     if (!entry.is_dir) {
-      openFile(wt, entry.path);
+      openFileView(wt, entry.path);
       return;
     }
     const expandedDirs = new Set(useStore.getState().expandedDirs);
@@ -150,15 +152,24 @@ function Row({
         ) : (
           <span className="w-3 flex-none" />
         )}
-        <Icon size={13} className="flex-none text-muted" />
-        <span
-          className={clsx(
-            "flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap",
-            active ? "text-text" : "text-text/70",
-          )}
-        >
+        <Icon
+          size={13}
+          className={clsx("flex-none", styles[entry.git_state])}
+        />
+        <span className="flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
           {entry.name}
         </span>
+        {entry.git_state === "untracked" || entry.git_state === "ignored" ? (
+          <span
+            className={clsx(styles.mark, styles[entry.git_state])}
+            title={
+              entry.git_state === "untracked"
+                ? "Untracked — not in git yet"
+                : "Ignored by git"
+            }
+            aria-hidden="true"
+          />
+        ) : null}
       </div>
       {entry.is_dir && expanded && (
         <DirContents wt={wt} path={entry.path} depth={depth + 1} />

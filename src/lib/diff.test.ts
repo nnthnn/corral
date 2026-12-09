@@ -2,7 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { ChangedFile, Worktree } from "../types";
-import { openDiff, stepDiff } from "./diff";
+import {
+  canStepFiles,
+  openDiff,
+  openFileView,
+  stepDiff,
+  viewFor,
+} from "./diff";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -27,25 +33,23 @@ beforeEach(() => {
 
 describe("openDiff", () => {
   it("opens the diff tab and loads content on success", async () => {
-    vi.mocked(invoke)
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce("--- a/src/main.rs\n+++ b/src/main.rs\n");
+    vi.mocked(invoke).mockResolvedValueOnce(
+      "--- a/src/main.rs\n+++ b/src/main.rs\n",
+    );
     await openDiff(wt, "src/main.rs");
     expect(invoke).toHaveBeenCalledWith("file_diff", {
       project: "corral",
       feature: "hulling",
       path: "src/main.rs",
     });
-    expect(useStore.getState().diffTab).toEqual({ path: "src/main.rs" });
-    expect(useStore.getState().activeTab).toBe("diff");
+    expect(useStore.getState().fileTab).toEqual({ path: "src/main.rs" });
+    expect(useStore.getState().activeTab).toBe("file");
     expect(useStore.getState().diffContent).toContain("+++ b/src/main.rs");
     expect(useStore.getState().diffError).toBeNull();
   });
 
   it("records an error string on failure", async () => {
-    vi.mocked(invoke)
-      .mockResolvedValueOnce(false)
-      .mockRejectedValueOnce(new Error("no such file"));
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("no such file"));
     await openDiff(wt, "src/gone.rs");
     expect(useStore.getState().diffError).toBe("Error: no such file");
     expect(useStore.getState().diffContent).toBeNull();
@@ -67,7 +71,7 @@ describe("openDiff", () => {
     const first = openDiff(wt, "src/first.rs");
     await openDiff(wt, "src/second.rs");
     await first;
-    expect(useStore.getState().diffTab).toEqual({ path: "src/second.rs" });
+    expect(useStore.getState().fileTab).toEqual({ path: "src/second.rs" });
     expect(useStore.getState().diffContent).toBe("fresh diff content");
   });
 
@@ -96,14 +100,43 @@ describe("openDiff", () => {
     expect(useStore.getState().diffContent).toBe("churning diff");
   });
 
-  it("opens an image's File-tab preview instead of a diff", async () => {
+  it("steps over an image via its preview body instead of a diff", async () => {
     vi.mocked(invoke).mockImplementation((async (cmd: string) => {
       if (cmd === "is_image_file") return true;
       if (cmd === "read_worktree_file")
         return { kind: "image", mime: "image/png", data: "aGk=" };
       throw new Error(`unexpected ${cmd}`);
     }) as never);
-    await openDiff(wt, "docs/logo.png");
+    useStore.setState({
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      activeTab: "file",
+      fileTab: { path: "a.rs" },
+      changes: {
+        base: "main",
+        files: [
+          { path: "a.rs", status: "modified" },
+          { path: "logo.png", status: "modified" },
+        ] as never,
+      },
+    });
+    stepDiff(1);
+    await vi.waitFor(() =>
+      expect(useStore.getState().fileTab).toEqual({ path: "logo.png" }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
+    // The tab stays the same tab all the way through the walk.
+    expect(useStore.getState().activeTab).toBe("file");
+  });
+
+  it("opens an image's preview body instead of a diff", async () => {
+    vi.mocked(invoke).mockImplementation((async (cmd: string) => {
+      if (cmd === "is_image_file") return true;
+      if (cmd === "read_worktree_file")
+        return { kind: "image", mime: "image/png", data: "aGk=" };
+      throw new Error(`unexpected ${cmd}`);
+    }) as never);
+    await openFileView(wt, "docs/logo.png");
     expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
     expect(invoke).toHaveBeenCalledWith("read_worktree_file", {
       project: "corral",
@@ -111,9 +144,53 @@ describe("openDiff", () => {
       path: "docs/logo.png",
     });
     const s = useStore.getState();
-    expect(s.diffTab).toBeNull();
     expect(s.fileTab).toEqual({ path: "docs/logo.png" });
     expect(s.activeTab).toBe("file");
+    expect(s.fileContent).toEqual({
+      kind: "image",
+      mime: "image/png",
+      data: "aGk=",
+    });
+  });
+});
+
+describe("canStepFiles", () => {
+  const changes = { files: [{ path: "src/main.rs" }] };
+
+  it("is true for a file in the Changes list", () => {
+    expect(canStepFiles(changes, "src/main.rs")).toBe(true);
+  });
+
+  it("is false for a file only reachable from the Files tree", () => {
+    expect(canStepFiles(changes, "README.md")).toBe(false);
+    expect(canStepFiles(null, "README.md")).toBe(false);
+  });
+});
+
+describe("viewFor", () => {
+  const changes = {
+    files: [
+      { path: "src/main.rs", status: "modified" },
+      { path: "logo.png", status: "modified" },
+      { path: "new.txt", status: "untracked" },
+    ],
+  };
+
+  it("diffs a changed text file", () => {
+    expect(viewFor(changes, "src/main.rs", false)).toBe("diff");
+  });
+
+  it("previews a changed image", () => {
+    expect(viewFor(changes, "logo.png", true)).toBe("preview");
+  });
+
+  it("previews a brand-new untracked file", () => {
+    expect(viewFor(changes, "new.txt", false)).toBe("preview");
+  });
+
+  it("previews a file with no branch changes", () => {
+    expect(viewFor(changes, "README.md", false)).toBe("preview");
+    expect(viewFor(null, "README.md", false)).toBe("preview");
   });
 });
 
@@ -155,8 +232,8 @@ describe("stepDiff", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
-      activeTab: "diff",
-      diffTab: { path: diffPath },
+      activeTab: "file",
+      fileTab: { path: diffPath },
       changes: { base: "main", files: [...files] },
     });
   }
@@ -191,16 +268,12 @@ describe("stepDiff", () => {
     );
   });
 
-  it("jumps to the first file when the current path is not in the list", async () => {
-    select("ghost.rs");
+  it("does nothing when the open file isn't in the changes list", () => {
+    // Opened from the Files tree: no neighbours, so no silent jump to the
+    // list's first entry.
+    select("README.md");
     stepDiff(1);
-    await vi.waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("file_diff", {
-        project: "corral",
-        feature: "hulling",
-        path: "a.rs",
-      }),
-    );
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("does nothing past the ends", () => {

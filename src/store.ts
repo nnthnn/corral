@@ -55,7 +55,7 @@ export interface GithubSlot {
   cap: GithubCapability;
 }
 
-export type TabId = "agent" | "run" | "setup" | "pr" | "diff" | "file";
+export type TabId = "agent" | "run" | "setup" | "pr" | "file";
 
 export interface Toast {
   id: string;
@@ -92,8 +92,13 @@ export interface AppState {
    * `loadAll()`'s `ensureProjectIcons`. */
   projectIcons: Map<string, string | null>;
   activeTab: TabId;
-  diffTab: { path: string } | null;
-  /** Loaded diff text (or a formatted error string) for the active diffTab. */
+  /** The one file open in the center "File" tab. Its body is a diff when the
+   * file has text changes and the preview/rendered view when it doesn't (an
+   * image, a markdown/SVG preview flipped to Source, a plain unversioned
+   * file) — see `viewFor` in `lib/diff.ts`. */
+  fileTab: { path: string } | null;
+  /** Loaded diff text (or a formatted error string) for the active
+   * `fileTab`, when its view is the diff kind. */
   diffContent: string | null;
   /** Set instead of `diffContent` when `file_diff` fails. */
   diffError: string | null;
@@ -109,10 +114,8 @@ export interface AppState {
   /** Directories currently expanded in the Files tree, keyed the same way
    * as `fileTree`. Session-only, not persisted. */
   expandedDirs: Set<string>;
-  /** Mirrors `diffTab` exactly, for the Files tree's click-to-preview tab. */
-  fileTab: { path: string } | null;
-  /** Loaded file text (or a formatted error string) for the active
-   * fileTab — mirrors `diffContent`. */
+  /** Loaded preview content (text/image/binary) for the active `fileTab`,
+   * when its view is the preview kind. */
   fileContent: FileContent | null;
   /** Set instead of `fileContent` when `read_worktree_file` fails — mirrors
    * `diffError`. */
@@ -291,13 +294,12 @@ export const useStore = create<AppState>(() => ({
   collapsedGroups: new Set(),
   projectIcons: new Map(),
   activeTab: "agent",
-  diffTab: null,
+  fileTab: null,
   diffContent: null,
   diffError: null,
   changesPanelTab: "changes",
   fileTree: new Map(),
   expandedDirs: new Set(),
-  fileTab: null,
   fileContent: null,
   fileError: null,
   settingsOpen: false,
@@ -345,7 +347,7 @@ export function currentWt(s: AppState): Worktree | undefined {
 
 /** The center-pane tab strip for the selected worktree, in left-to-right
  * order: Agent, Run, and Setup are always present once a worktree is
- * selected; PR, Diff, and File appear only when there's something to show.
+ * selected; PR and File appear only when there's something to show.
  * Single source of truth for tab membership + order — `TabBar` renders it
  * (deriving labels/closable per id) and the tab-cycling shortcut walks it,
  * so the two surfaces can't drift apart.
@@ -360,7 +362,6 @@ export function worktreeTabIds(s: AppState): TabId[] {
   if (!wt) return [];
   const ids: TabId[] = ["agent", "run", "setup"];
   if (resolvePr(wt, s.prByWtId).info) ids.push("pr");
-  if (s.diffTab) ids.push("diff");
   if (s.fileTab) ids.push("file");
   return ids;
 }

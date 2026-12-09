@@ -27,8 +27,7 @@ function zoomDiffFont(delta: number): void {
  * WebGL rendering glitches). Ctrl/⌘ + K toggles the command palette; Ctrl/⌘
  * + , opens Settings. All fire on `keydown` in the capture phase, so they
  * beat the terminal (which only sees `keypress`-equivalent data). While the
- * diff tab is active, +/-/0 zoom the diff viewer's font instead of the
- * terminal's.
+ * File tab is active, +/-/0 zoom its font instead of the terminal's.
  */
 function handleShortcut(e: KeyboardEvent): void {
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
@@ -79,15 +78,18 @@ function handleShortcut(e: KeyboardEvent): void {
   // "=" is the unshifted key for "+" on US layouts; accept both.
   if (e.key === "+" || e.key === "=") {
     e.preventDefault();
-    if (s.activeTab === "diff") zoomDiffFont(1);
+    // The File tab's diff body is zoomable even when the file itself has a
+    // preview body; the toggle is harmless there and there's no terminal to
+    // zoom with the File tab focused.
+    if (s.activeTab === "file") zoomDiffFont(1);
     else s.sessionMgr?.increaseFontSize();
   } else if (e.key === "-" || e.key === "_") {
     e.preventDefault();
-    if (s.activeTab === "diff") zoomDiffFont(-1);
+    if (s.activeTab === "file") zoomDiffFont(-1);
     else s.sessionMgr?.decreaseFontSize();
   } else if (e.key === "0") {
     e.preventDefault();
-    if (s.activeTab === "diff")
+    if (s.activeTab === "file")
       toggleSetting("diff_font_size", DEFAULT_DIFF_FONT_SIZE);
     else s.sessionMgr?.resetFontSize();
   } else if (e.key === ",") {
