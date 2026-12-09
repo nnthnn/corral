@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { DeleteDialog } from "./DeleteDialog";
@@ -39,6 +39,11 @@ const wt: Worktree = {
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
   vi.mocked(invoke).mockReset();
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("DeleteDialog", () => {
@@ -55,31 +60,25 @@ describe("DeleteDialog", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows a spinner and disables the form while removal is in flight", async () => {
-    useStore.setState({ deleteTarget: wt });
-    let resolveInvoke: () => void = () => {};
-    vi.mocked(invoke).mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveInvoke = () => resolve(undefined);
-        }),
-    );
+  it("closes immediately on submit, while the backend is still deleting", () => {
+    useStore.setState({ deleteTarget: wt, worktrees: [wt] });
+    // Never resolves: the backend is still working in the background.
+    vi.mocked(invoke).mockImplementationOnce(() => new Promise(() => {}));
     render(<DeleteDialog />);
     fireEvent.click(screen.getByText("Remove"));
-    await vi.waitFor(() => {
-      expect(screen.getByText("Removing…")).toBeInTheDocument();
+    expect(useStore.getState().deleteTarget).toBeNull();
+    expect(useStore.getState().removingIds.has("corral/hulling")).toBe(true);
+    expect(invoke).toHaveBeenCalledWith("remove_worktree", {
+      project: "corral",
+      feature: "hulling",
+      deleteBranch: true,
     });
-    expect(screen.getByText("Cancel")).toBeDisabled();
-    expect(screen.getByRole("checkbox")).toBeDisabled();
-    // Still open — the backend call hasn't resolved yet.
-    expect(useStore.getState().deleteTarget).toEqual(wt);
-    resolveInvoke();
-    await vi.waitFor(() => expect(useStore.getState().deleteTarget).toBeNull());
   });
 
-  it("removes the worktree, cleans up session state, and reloads on submit", async () => {
+  it("removes the worktree locally without a reload, cleaning up its session state", async () => {
     useStore.setState({
       deleteTarget: wt,
+      worktrees: [wt],
       sessions: new Map([
         [
           "corral/hulling",
@@ -97,64 +96,56 @@ describe("DeleteDialog", () => {
       ]),
       selectedId: "corral/hulling",
     });
-    vi.mocked(invoke)
-      .mockResolvedValueOnce(undefined) // remove_worktree
-      .mockResolvedValueOnce([]) // list_worktrees (loadAll)
-      .mockResolvedValueOnce([]); // list_sessions (loadAll)
-    vi.useFakeTimers();
-    try {
-      render(<DeleteDialog />);
-      fireEvent.click(screen.getByText("Remove"));
-      await vi.advanceTimersByTimeAsync(0);
-      expect(useStore.getState().deleteTarget).toBeNull();
-      await vi.advanceTimersByTimeAsync(200);
-      expect(useStore.getState().sessions.has("corral/hulling")).toBe(false);
-      expect(useStore.getState().selectedId).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("respects unchecking 'also delete branch'", async () => {
-    useStore.setState({ deleteTarget: wt });
-    vi.mocked(invoke)
-      .mockResolvedValueOnce(undefined)
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([]);
+    vi.mocked(invoke).mockResolvedValueOnce(undefined); // remove_worktree
     render(<DeleteDialog />);
-    fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(screen.getByText("Remove"));
-    await vi.waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("remove_worktree", {
-        project: "corral",
-        feature: "hulling",
-        deleteBranch: false,
-      }),
+    expect(useStore.getState().deleteTarget).toBeNull();
+    await vi.advanceTimersByTimeAsync(200);
+    await waitFor(() =>
+      expect(useStore.getState().sessions.has("corral/hulling")).toBe(false),
     );
+    expect(useStore.getState().worktrees).toEqual([]);
+    expect(useStore.getState().selectedId).toBeNull();
+    // No `loadAll` follow-up: neither list_sessions nor list_worktrees ran.
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 
-  it("defaults the checkbox to the delete_branch_default setting", async () => {
+  it("respects unchecking 'also delete branch'", () => {
     useStore.setState({
       deleteTarget: wt,
       settings: {
         ...useStore.getState().settings,
-        delete_branch_default: false,
+        delete_branch_default: true,
       },
     });
-    vi.mocked(invoke)
-      .mockResolvedValueOnce(undefined)
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([]);
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
     render(<DeleteDialog />);
-    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(screen.getByText("Remove"));
-    await vi.waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("remove_worktree", {
-        project: "corral",
-        feature: "hulling",
-        deleteBranch: false,
-      }),
-    );
+    expect(invoke).toHaveBeenCalledWith("remove_worktree", {
+      project: "corral",
+      feature: "hulling",
+      deleteBranch: false,
+    });
+  });
+
+  it("uses the default delete-branch setting for remove_worktree", () => {
+    useStore.setState({
+      deleteTarget: wt,
+      settings: {
+        ...useStore.getState().settings,
+        delete_branch_default: true,
+      },
+    });
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
+    render(<DeleteDialog />);
+    expect(screen.getByRole("checkbox")).toBeChecked();
+    fireEvent.click(screen.getByText("Remove"));
+    expect(invoke).toHaveBeenCalledWith("remove_worktree", {
+      project: "corral",
+      feature: "hulling",
+      deleteBranch: true,
+    });
   });
 
   it("cancels without calling remove_worktree", () => {
@@ -165,15 +156,28 @@ describe("DeleteDialog", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it("re-enables the form and keeps the dialog open when removal fails", async () => {
-    useStore.setState({ deleteTarget: wt });
-    vi.mocked(invoke).mockRejectedValueOnce(new Error("boom"));
+  it("surfaces a failed removal as a toast once the row has come back", async () => {
+    useStore.setState({ deleteTarget: wt, worktrees: [wt] });
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === "remove_worktree") throw new Error("boom");
+      if (cmd === "list_worktrees") return [wt];
+      return undefined;
+    });
     render(<DeleteDialog />);
     fireEvent.click(screen.getByText("Remove"));
-    await vi.waitFor(() =>
-      expect(screen.queryByText("Removing…")).not.toBeInTheDocument(),
+    // The dialog is gone either way — the user moved on.
+    expect(useStore.getState().deleteTarget).toBeNull();
+    await vi.advanceTimersByTimeAsync(200);
+    await waitFor(() =>
+      expect(useStore.getState().toasts.map((t) => t.message)).toContain(
+        "Couldn't clear it out: Error: boom",
+      ),
     );
-    expect(useStore.getState().deleteTarget).toEqual(wt);
-    expect(screen.getByText("Cancel")).not.toBeDisabled();
+    // And the row is back, not exiting.
+    expect(useStore.getState().worktrees).toEqual([wt]);
+    expect(useStore.getState().removingIds.has("corral/hulling")).toBe(false);
+    expect(useStore.getState().rowResurrection.has("corral/hulling")).toBe(
+      true,
+    );
   });
 });

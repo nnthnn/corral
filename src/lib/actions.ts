@@ -2,7 +2,7 @@ import { sessionStatus, type TabId, useStore } from "../store";
 import type { Worktree } from "../types";
 import { adjacentWorktreeId, wtId } from "../utils";
 import { loadChanges } from "./changes";
-import { loadAll } from "./data";
+import { reconcileWorktrees } from "./data";
 import { refreshGithubCapability } from "./github";
 import { forgetPrState, movePrState } from "./pr";
 import { invoke } from "./tauri";
@@ -82,35 +82,71 @@ export function closeTab(id: TabId): void {
 
 const ROW_EXIT_MS = 200;
 
-/** Removes a worktree: calls the backend, then closes the confirm dialog
- * and marks the sidebar row as exiting (`removingIds`) so it can play its
- * collapse animation. The row stays marked "exiting" (and mounted) until
- * `loadAll()` has actually dropped it from `worktrees` — clearing
- * `removingIds` any earlier would let the row's collapse transition run in
- * reverse for the gap between the animation finishing and `loadAll()`
- * resolving. Rejects (without touching any store state) if the backend call
- * itself fails. */
+/** Removes a worktree optimistically. The confirm dialog closes and the
+ * sidebar row collapses immediately; the deletion (git worktree remove, branch
+ * delete, harness session cleanup) then proceeds in the background while the
+ * user keeps working, and `ROW_EXIT_MS` later the row is dropped from the
+ * store locally — no `loadAll()`, since `list_worktrees` simply stops
+ * returning it.
+ *
+ * If the backend fails, the row slides back in — with its session and other
+ * state intact — and `reconcileWorktrees` re-reads the real list, so a
+ * worktree the backend did manage to remove (say, unregistered but with a
+ * directory it couldn't delete) doesn't linger. Either way the confirm
+ * dialog's spinner waits for the collapse, so a failure's error lands as the
+ * row returns rather than before it. Rejects with the backend's error. */
 export async function removeWorktree(
   wt: Worktree,
   deleteBranch: boolean,
 ): Promise<void> {
   const id = wtId(wt);
-  await invoke("remove_worktree", {
-    project: wt.project,
-    feature: wt.feature,
-    deleteBranch,
-  });
   useStore.setState({ deleteTarget: null });
   const removingIds = new Set(useStore.getState().removingIds);
   removingIds.add(id);
   useStore.setState({ removingIds });
-  await new Promise<void>((resolve) => setTimeout(resolve, ROW_EXIT_MS));
+
+  let failure: unknown = null;
+  const backend = invoke("remove_worktree", {
+    project: wt.project,
+    feature: wt.feature,
+    deleteBranch,
+  }).catch((err) => {
+    failure = err;
+  });
+  await Promise.all([
+    backend,
+    new Promise<void>((resolve) => setTimeout(resolve, ROW_EXIT_MS)),
+  ]);
+  if (failure !== null) {
+    restoreRemovedRow(id);
+    throw failure;
+  }
+  // Drop the row and its state locally: this *is* the update the backend's
+  // list would have given, and it has already confirmed the removal.
   finishRowExit(id);
-  await loadAll();
-  const finalRemovingIds = new Set(useStore.getState().removingIds);
-  finalRemovingIds.delete(id);
-  useStore.setState({ removingIds: finalRemovingIds });
   showSuccess("Cleared out.");
+}
+
+/** Puts a failed removal's row back out of its exit animation and re-reads the
+ * real worktree list — a backend that removed only part of it must not leave
+ * a row claiming it is still there. `finishRowExit` never ran for it, so its
+ * session and the rest of its state are untouched. */
+function restoreRemovedRow(id: string): void {
+  const rowResurrection = new Set(useStore.getState().rowResurrection);
+  rowResurrection.add(id);
+  const removingIds = new Set(useStore.getState().removingIds);
+  removingIds.delete(id);
+  useStore.setState({ rowResurrection, removingIds });
+  // `finishRowExit` moved the selection to a neighbour when the row went away;
+  // come back to where the user was.
+  const current = useStore.getState();
+  if (
+    current.selectedId !== id &&
+    current.worktrees.some((w) => wtId(w) === id)
+  ) {
+    useStore.setState({ selectedId: id });
+  }
+  void reconcileWorktrees();
 }
 
 /** Drops `key` from `map`, returning the *same* map when it's already absent
@@ -165,8 +201,9 @@ function finishRowExit(id: string): void {
   // worktree can legitimately reuse. Anything left behind then belongs to the
   // *old* worktree — most visibly a PR tab (tab membership is derived from
   // `prByWtId`) plus dead checks and Run/Setup output — so sweep the whole
-  // set rather than the handful this used to delete. `removingIds` is
-  // deliberately kept: the sidebar row's exit animation still depends on it.
+  // set rather than the handful this used to delete. The worktree row itself
+  // goes too: the backend confirmed the removal, so dropping it locally is
+  // the same answer `list_worktrees` would give, just without waiting.
   //
   // `prByWtId` is swept by `forgetPrState` above (record *and* generation),
   // so it is deliberately absent here. It is only the *live* per-worktree
@@ -175,6 +212,8 @@ function finishRowExit(id: string): void {
   // removal eviction plus `list_worktrees` rebuilding `pr_state` from the
   // (now empty) cache.
   useStore.setState({
+    worktrees: s.worktrees.filter((w) => wtId(w) !== id),
+    rowResurrection: withoutMember(s.rowResurrection, id),
     sessions: withoutKey(s.sessions, id),
     unreadOutput: withoutMember(s.unreadOutput, id),
     acknowledgedWaiting: withoutMember(s.acknowledgedWaiting, id),

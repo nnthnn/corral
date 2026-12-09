@@ -1,5 +1,6 @@
 import type { SessionInfo } from "../session";
 import { useStore } from "../store";
+import type { Worktree } from "../types";
 import { wtId } from "../utils";
 import {
   clearSelection,
@@ -43,6 +44,23 @@ export async function loadAll(): Promise<void> {
       loadError: `Couldn't round up your worktrees: ${err}`,
     });
   }
+}
+
+/** Re-reads the worktree list only (not sessions or the selection), for
+ * "something changed on disk — what is really there now?" answers such as
+ * putting the list right after a failed removal left it unclear how much of
+ * the removal the backend managed. Selection, open tabs and the rest of the
+ * per-worktree state are left alone: the failed worktree's row is about to
+ * slide back in. A failure leaves the previous list in place — the removal's
+ * own error is the thing to report. */
+export async function reconcileWorktrees(): Promise<void> {
+  let worktrees: Worktree[];
+  try {
+    worktrees = await invoke("list_worktrees");
+  } catch {
+    return;
+  }
+  useStore.setState({ worktrees });
 }
 
 async function ensureProjectIcons(projects: string[]): Promise<void> {

@@ -1,4 +1,3 @@
-import { Loader2 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { useDialogRef } from "../hooks/useDialogRef";
 import { removeWorktree } from "../lib/actions";
@@ -28,17 +27,19 @@ export function DeleteDialog() {
     setDeleteBranch(deleteBranchDefault);
   }, [target, deleteBranchDefault]);
 
-  async function handleSubmit(e: FormEvent) {
+  // Confirming removes the worktree optimistically — its row collapses and the
+  // dialog closes immediately, and the delete itself finishes in the
+  // background (see `removeWorktree`). A failure slides the row back in and
+  // surfaces as a toast, so nothing here waits on the backend.
+  function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    // The button never disables: `removeWorktree` ends by clearing
+    // `deleteTarget`, which closes the dialog, and a render can lag a click.
     if (!wt || removing) return;
     setRemoving(true);
-    try {
-      await removeWorktree(wt, deleteBranch);
-    } catch (err) {
-      showError(`Couldn't clear it out: ${err}`);
-    } finally {
-      setRemoving(false);
-    }
+    void removeWorktree(wt, deleteBranch)
+      .catch((err) => showError(`Couldn't clear it out: ${err}`))
+      .finally(() => setRemoving(false));
   }
 
   if (!wt) return <dialog ref={ref} onClose={close} />;
@@ -58,15 +59,7 @@ export function DeleteDialog() {
   }
 
   return (
-    <dialog
-      ref={ref}
-      onClose={close}
-      onCancel={(e) => {
-        // Escape fires `cancel` before `close` — block it mid-removal so
-        // the dialog can't disappear while the backend call is in flight.
-        if (removing) e.preventDefault();
-      }}
-    >
+    <dialog ref={ref} onClose={close}>
       <form onSubmit={handleSubmit}>
         <h2>Remove worktree?</h2>
         <p className="hint">This one's not coming back.</p>
@@ -82,7 +75,6 @@ export function DeleteDialog() {
           <input
             type="checkbox"
             checked={deleteBranch}
-            disabled={removing}
             onChange={(e) => setDeleteBranch(e.target.checked)}
           />
           <span className="whitespace-nowrap">Also delete branch</span>
@@ -91,18 +83,11 @@ export function DeleteDialog() {
           <code className="whitespace-normal break-all">{wt.branch}</code>
         </p>
         <menu>
-          <Button variant="ghost" disabled={removing} onClick={close}>
+          <Button variant="ghost" onClick={close}>
             Cancel
           </Button>
-          <Button type="submit" variant="danger" disabled={removing}>
-            {removing ? (
-              <>
-                <Loader2 size={14} className="animate-spin mr-1.5" />
-                Removing…
-              </>
-            ) : (
-              "Remove"
-            )}
+          <Button type="submit" variant="danger">
+            Remove
           </Button>
         </menu>
       </form>

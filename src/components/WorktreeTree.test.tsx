@@ -77,4 +77,29 @@ describe("WorktreeTree", () => {
       vi.useRealTimers();
     }
   });
+
+  it("slides a failed removal's row back in, then lets it animate normally again", () => {
+    vi.useFakeTimers();
+    try {
+      useStore.setState({
+        worktrees: [wt("hulling"), wt("churning")],
+        removingIds: new Set(["corral/hulling"]),
+        rowResurrection: new Set(["corral/hulling"]),
+      });
+      render(<WorktreeTree />);
+      // Sliding back in already: the collapse is not playing.
+      expect(screen.getByRole("button", { name: "hulling" })).not.toHaveClass(
+        "exiting",
+      );
+      act(() => vi.advanceTimersByTime(200));
+      expect(useStore.getState().rowResurrection.has("corral/hulling")).toBe(
+        false,
+      );
+      expect(useStore.getState().removingIds.has("corral/hulling")).toBe(false);
+      // Only this row was handed back.
+      expect(useStore.getState().worktrees).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

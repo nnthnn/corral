@@ -171,8 +171,15 @@ export interface AppState {
   rebasingIds: Set<string>;
   /** Worktree ids currently playing their sidebar-row removal animation —
    * see `removeWorktree` in `lib/actions.ts`. The row stays in `worktrees`
-   * (and hence stays mounted) until the animation window elapses. */
+   * (and hence stays mounted) until the animation window elapses, and a
+   * failed removal leaves the id here until the row has slid back in (see
+   * `rowResurrection`). */
   removingIds: Set<string>;
+  /** Ids of worktrees whose removal was undone by `removeWorktree` — the
+   * sidebar row slides back out of its collapse instead of popping in, and
+   * `WorktreeTree` drops the id from `removingIds` once the slide-in has
+   * played. */
+  rowResurrection: Set<string>;
   /** Set briefly by `removeWorktree` when it had to auto-reselect after
    * removing the currently-selected worktree — `MainPane` reads this to
    * play a short opacity cue instead of jump-cutting to the new selection,
@@ -316,6 +323,7 @@ export const useStore = create<AppState>(() => ({
   startingIds: new Set(),
   rebasingIds: new Set(),
   removingIds: new Set(),
+  rowResurrection: new Set(),
   reselectFlash: false,
   worktreeNudgeTarget: null,
   prByWtId: new Map(),

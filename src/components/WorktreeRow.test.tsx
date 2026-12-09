@@ -534,4 +534,25 @@ describe("WorktreeRow", () => {
       "exiting",
     );
   });
+
+  it("leaves the exiting class once a failed removal brings the row back", () => {
+    // A failed removal keeps the id in `removingIds` so the row starts out
+    // collapsed, and flags `rowResurrection` so it slides back in.
+    useStore.setState({
+      removingIds: new Set(["corral/churning"]),
+      rowResurrection: new Set(["corral/churning"]),
+    });
+    render(
+      <WorktreeRow
+        wt={wt(null)}
+        filterText=""
+        active={false}
+        onSelect={vi.fn()}
+        onRemove={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "churning" })).not.toHaveClass(
+      "exiting",
+    );
+  });
 });

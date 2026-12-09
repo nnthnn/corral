@@ -33,6 +33,8 @@ type DragOver = { project: string; side: "before" | "after" };
 export function WorktreeTree() {
   const worktrees = useStore((s) => s.worktrees);
   const projects = useStore((s) => s.projects);
+  const rowResurrection = useStore((s) => s.rowResurrection);
+  const removingIds = useStore((s) => s.removingIds);
   const projectOrder = useStore((s) => s.settings.project_order);
   const filterText = useStore((s) => s.filterText);
   const attentionOnly = useStore((s) => s.attentionOnly);
@@ -60,6 +62,34 @@ export function WorktreeTree() {
     }, 1000);
     return () => clearTimeout(t);
   }, [worktreeNudgeTarget]);
+
+  // A failed removal leaves its id in `removingIds` so the row can slide back
+  // out of the exit animation (see `rowResurrection`); hand it back once it
+  // has, so a later removal of this worktree animates normally. Every render
+  // recomputes the ids from the store — nothing is captured from a previous
+  // render — so the effect only needs to see the set change.
+  const resurrected = [...rowResurrection]
+    .filter((id) => removingIds.has(id))
+    .sort();
+  // Sorted so the key below doesn't depend on Set insertion order.
+  const resurrectedKey = resurrected.join("\0");
+  useEffect(() => {
+    if (!resurrectedKey) return;
+    const t = setTimeout(() => {
+      const now = useStore.getState();
+      const done = new Set(now.rowResurrection);
+      const stillRemoving = new Set(now.removingIds);
+      for (const id of resurrectedKey.split("\0")) {
+        done.delete(id);
+        stillRemoving.delete(id);
+      }
+      useStore.setState({
+        rowResurrection: done,
+        removingIds: stillRemoving,
+      });
+    }, 200);
+    return () => clearTimeout(t);
+  }, [resurrectedKey]);
 
   if (loadError) {
     return (
