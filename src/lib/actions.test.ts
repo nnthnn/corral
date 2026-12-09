@@ -8,7 +8,9 @@ import { clearSelection, removeWorktree, selectWorktree } from "./actions";
 import * as data from "./data";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("./data", () => ({ loadAll: vi.fn() }));
+vi.mock("./data", () => ({
+  loadAll: vi.fn(),
+}));
 
 const wt: Worktree = {
   project: "corral",
@@ -222,27 +224,75 @@ describe("clearSelection", () => {
 });
 
 describe("removeWorktree", () => {
-  it("closes the delete dialog as soon as the backend call resolves, before the animation window elapses", async () => {
+  it("closes the delete dialog and starts the row exit before the backend answers", () => {
+    // Never resolves: the backend is still deleting.
+    vi.mocked(invoke).mockImplementationOnce(() => new Promise(() => {}));
+    useStore.setState({ deleteTarget: wt, worktrees: [wt] });
+    // Deliberately not awaited — it can't settle until the invoke does.
+    void removeWorktree(wt, true);
+    expect(useStore.getState().deleteTarget).toBeNull();
+    expect(useStore.getState().removingIds.has("corral/hulling")).toBe(true);
+    expect(useStore.getState().worktrees).toEqual([wt]);
+  });
+
+  it("drops the row locally as soon as the backend has confirmed the removal", async () => {
     vi.mocked(invoke).mockResolvedValueOnce(undefined);
-    useStore.setState({ deleteTarget: wt });
+    const other: Worktree = { ...wt, feature: "churning" };
+    useStore.setState({
+      deleteTarget: wt,
+      worktrees: [wt, other],
+      selectedId: "corral/churning",
+    });
     vi.useFakeTimers();
     try {
       const promise = removeWorktree(wt, true);
       await vi.advanceTimersByTimeAsync(0);
-      expect(useStore.getState().deleteTarget).toBeNull();
+      // Collapsed, but still mounted — the animation owns the removal window.
       expect(useStore.getState().removingIds.has("corral/hulling")).toBe(true);
       await vi.advanceTimersByTimeAsync(200);
       await promise;
+      // The other worktree is untouched; only the removed row is gone.
+      expect(useStore.getState().worktrees).toEqual([other]);
+      expect(useStore.getState().toasts.map((t) => t.message)).toContain(
+        "Cleared out.",
+      );
+      // No reload: the only backend call is the removal itself.
+      expect(invoke).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("clears session/selection state and removingIds only after the animation window", async () => {
+  it("does not drop the row until a slow backend answers", async () => {
+    let resolveInvoke: () => void = () => {};
+    vi.mocked(invoke).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveInvoke = () => resolve(undefined);
+        }),
+    );
+    useStore.setState({ deleteTarget: wt, worktrees: [wt] });
+    vi.useFakeTimers();
+    try {
+      const promise = removeWorktree(wt, true);
+      await vi.advanceTimersByTimeAsync(5000);
+      // Animation long over, backend still working: the row must stay.
+      expect(useStore.getState().worktrees).toEqual([wt]);
+      expect(useStore.getState().removingIds.has("corral/hulling")).toBe(true);
+      resolveInvoke();
+      await vi.advanceTimersByTimeAsync(0);
+      await promise;
+      expect(useStore.getState().worktrees).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears the removed worktree's session state", async () => {
     vi.mocked(invoke).mockResolvedValueOnce(undefined);
     useStore.setState({
       deleteTarget: wt,
-      selectedId: "corral/hulling",
+      worktrees: [wt],
       sessions: new Map([
         [
           "corral/hulling",
@@ -262,12 +312,9 @@ describe("removeWorktree", () => {
     vi.useFakeTimers();
     try {
       const promise = removeWorktree(wt, true);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(useStore.getState().sessions.has("corral/hulling")).toBe(true);
       await vi.advanceTimersByTimeAsync(200);
       await promise;
       expect(useStore.getState().sessions.has("corral/hulling")).toBe(false);
-      expect(useStore.getState().removingIds.has("corral/hulling")).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -277,6 +324,7 @@ describe("removeWorktree", () => {
     vi.mocked(invoke).mockResolvedValueOnce(undefined);
     useStore.setState({
       deleteTarget: wt,
+      worktrees: [wt],
       preparingPr: new Map([["corral/hulling", { token: 1, kind: "create" }]]),
     });
     vi.useFakeTimers();
@@ -302,6 +350,7 @@ describe("removeWorktree", () => {
     };
     useStore.setState({
       deleteTarget: wt,
+      worktrees: [wt],
       prByWtId: new Map([["corral/hulling", { read: statusOnlyRead(prInfo) }]]),
     });
     vi.useFakeTimers();
@@ -324,6 +373,7 @@ describe("removeWorktree", () => {
     });
     useStore.setState({
       deleteTarget: wt,
+      worktrees: [wt],
       checksByWtId: new Map([["corral/hulling", []]]),
       provisioning: new Map([["corral/hulling", state(false)]]),
       run: new Map([["corral/hulling", state(true)]]),
@@ -364,70 +414,240 @@ describe("removeWorktree", () => {
     }
   });
 
-  it("auto-selects the adjacent worktree and flashes the main pane when the removed one was selected", async () => {
-    vi.mocked(invoke).mockResolvedValueOnce(undefined);
+  it("moves focus to the next worktree before the backend is even asked", () => {
+    // Never resolves: the backend hasn't finished (or started) deleting.
+    vi.mocked(invoke).mockImplementationOnce(() => new Promise(() => {}));
     const other: Worktree = { ...wt, feature: "churning" };
     useStore.setState({
       deleteTarget: wt,
       selectedId: "corral/hulling",
       worktrees: [wt, other],
       projects: ["corral"],
+      fileTab: { path: "src/main.ts" },
+      activeTab: "file",
+    });
+    void removeWorktree(wt, true);
+    // Focused synchronously — the panes must never render a worktree whose
+    // files are about to be deleted underneath them.
+    expect(useStore.getState().selectedId).toBe("corral/churning");
+    // And the doomed worktree's open Diff/File tab is closed with it.
+    expect(useStore.getState().fileTab).toBeNull();
+    expect(useStore.getState().activeTab).toBe("agent");
+    expect(useStore.getState().reselectFlash).toBe(false);
+  });
+
+  it("falls back to the homepage when the removed worktree was the only one", () => {
+    vi.mocked(invoke).mockImplementationOnce(() => new Promise(() => {}));
+    useStore.setState({
+      deleteTarget: wt,
+      selectedId: "corral/hulling",
+      worktrees: [wt],
+    });
+    void removeWorktree(wt, true);
+    expect(useStore.getState().selectedId).toBeNull();
+  });
+
+  it("leaves an unrelated selection alone", () => {
+    vi.mocked(invoke).mockImplementationOnce(() => new Promise(() => {}));
+    useStore.setState({
+      deleteTarget: wt,
+      worktrees: [wt],
+      selectedId: "corral/other",
+    });
+    void removeWorktree(wt, true);
+    expect(useStore.getState().selectedId).toBe("corral/other");
+    expect(useStore.getState().reselectFlash).toBe(false);
+  });
+
+  it("rejects only after the exit animation, puts the row back, and touches nothing else when the backend fails", async () => {
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("boom"));
+    useStore.setState({
+      deleteTarget: wt,
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      sessions: new Map([
+        [
+          "corral/hulling",
+          {
+            id: "corral/hulling",
+            project: "corral",
+            feature: "hulling",
+            running: false,
+            exit_code: 0,
+            killed: false,
+            waiting: true,
+            last_summary: null,
+          },
+        ],
+      ]),
+      checksByWtId: new Map([["corral/hulling", []]]),
     });
     vi.useFakeTimers();
     try {
       const promise = removeWorktree(wt, true);
-      await vi.advanceTimersByTimeAsync(200);
-      await promise;
-      expect(useStore.getState().selectedId).toBe("corral/churning");
-      expect(useStore.getState().reselectFlash).toBe(true);
+      const settled = vi.fn();
+      void promise.catch(settled);
+      // The rejection waits for the row to finish collapsing, so the error
+      // toast lands with the row coming back, not before it.
+      await vi.advanceTimersByTimeAsync(199);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(promise).rejects.toThrow("boom");
+      const after = useStore.getState();
+      // The row is back and no longer exiting, so its collapse transition
+      // plays in reverse.
+      expect(after.worktrees).toEqual([wt]);
+      expect(after.removingIds.has("corral/hulling")).toBe(false);
+      expect(after.rowResurrection.has("corral/hulling")).toBe(true);
+      // Focus came back too — the user never actually left it.
+      expect(after.selectedId).toBe("corral/hulling");
+      // Nothing was swept: the worktree never went away.
+      expect(after.sessions.has("corral/hulling")).toBe(true);
+      expect(after.checksByWtId.has("corral/hulling")).toBe(true);
+      // The backend removed nothing, so the list is already right — no reload.
+      // (The three calls are the removal plus whatever `selectWorktree` asks
+      // for: the details-only PR read, `watch_worktree`, `branch_changes`.)
+      expect(
+        vi.mocked(invoke).mock.calls.filter(([c]) => c === "list_worktrees"),
+      ).toHaveLength(0);
+      expect(
+        vi.mocked(invoke).mock.calls.filter(([c]) => c === "remove_worktree"),
+      ).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("does not flash or reselect when a different worktree was selected", async () => {
-    vi.mocked(invoke).mockResolvedValueOnce(undefined);
-    useStore.setState({ deleteTarget: wt, selectedId: "corral/other" });
+  it("leaves focus on the user's own choice when a removal fails after they moved on", async () => {
+    let rejectInvoke: (err: Error) => void = () => {};
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "remove_worktree") {
+        return new Promise((_resolve, reject) => {
+          rejectInvoke = (err) => reject(err);
+        });
+      }
+      return Promise.resolve({ base: null, files: [] });
+    });
+    const other: Worktree = { ...wt, feature: "churning" };
+    // A third worktree, so "moved on" means a pick that isn't the one the
+    // removal made.
+    const third: Worktree = { ...wt, feature: "weeding" };
+    useStore.setState({
+      deleteTarget: wt,
+      worktrees: [wt, other, third],
+      selectedId: "corral/hulling",
+      projects: ["corral"],
+    });
     vi.useFakeTimers();
     try {
       const promise = removeWorktree(wt, true);
+      const settled = promise.then(
+        () => null,
+        (err) => err as unknown,
+      );
+      // The removal moved focus to "churning"; the user then deliberately
+      // picks "weeding".
+      expect(useStore.getState().selectedId).toBe("corral/churning");
+      selectWorktree("corral/weeding");
+      rejectInvoke(new Error("boom"));
       await vi.advanceTimersByTimeAsync(200);
-      await promise;
-      expect(useStore.getState().selectedId).toBe("corral/other");
-      expect(useStore.getState().reselectFlash).toBe(false);
+      expect(String(await settled)).toContain("boom");
+      // The row is back, but focus stays where the user put it.
+      expect(useStore.getState().rowResurrection.has("corral/hulling")).toBe(
+        true,
+      );
+      expect(useStore.getState().selectedId).toBe("corral/weeding");
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("keeps removingIds set while loadAll is still pending, only clearing it after loadAll resolves", async () => {
-    vi.mocked(invoke).mockResolvedValueOnce(undefined);
-    let resolveLoadAll: () => void = () => {};
-    vi.mocked(data.loadAll).mockImplementationOnce(
+  it("returns focus to a failed removal's worktree when the user is still where it left them", async () => {
+    let rejectInvoke: (err: Error) => void = () => {};
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "remove_worktree") {
+        return new Promise((_resolve, reject) => {
+          rejectInvoke = (err) => reject(err);
+        });
+      }
+      return Promise.resolve({ base: null, files: [] });
+    });
+    const other: Worktree = { ...wt, feature: "churning" };
+    useStore.setState({
+      deleteTarget: wt,
+      worktrees: [wt, other],
+      selectedId: "corral/hulling",
+      projects: ["corral"],
+    });
+    vi.useFakeTimers();
+    try {
+      const promise = removeWorktree(wt, true);
+      const settled = promise.then(
+        () => null,
+        (err) => err as unknown,
+      );
+      // Removal moved focus to the only other worktree; nobody touches it.
+      expect(useStore.getState().selectedId).toBe("corral/churning");
+      rejectInvoke(new Error("boom"));
+      await vi.advanceTimersByTimeAsync(200);
+      await settled;
+      // The worktree is still there, so the user goes back to it.
+      expect(useStore.getState().rowResurrection.has("corral/hulling")).toBe(
+        true,
+      );
+      expect(useStore.getState().selectedId).toBe("corral/hulling");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never moves focus onto a worktree that is itself being removed", () => {
+    vi.mocked(invoke).mockImplementation(() => new Promise(() => {}));
+    const other: Worktree = { ...wt, feature: "churning" };
+    useStore.setState({
+      deleteTarget: wt,
+      selectedId: "corral/hulling",
+      worktrees: [wt, other],
+      projects: ["corral"],
+      // "churning" is already on its way out.
+      removingIds: new Set(["corral/churning"]),
+    });
+    void removeWorktree(wt, true);
+    // Nothing left to show, so the homepage.
+    expect(useStore.getState().selectedId).toBeNull();
+  });
+
+  it("puts the row back when a failure arrives after the animation has played", async () => {
+    let rejectInvoke: (err: Error) => void = () => {};
+    vi.mocked(invoke).mockImplementationOnce(
       () =>
-        new Promise((resolve) => {
-          resolveLoadAll = () => resolve(undefined);
+        new Promise((_resolve, reject) => {
+          rejectInvoke = (err) => reject(err);
         }),
     );
-    useStore.setState({ deleteTarget: wt });
+    useStore.setState({ deleteTarget: wt, worktrees: [wt] });
     vi.useFakeTimers();
     try {
       const promise = removeWorktree(wt, true);
-      await vi.advanceTimersByTimeAsync(200);
+      // Attach the assertion now so the rejection isn't unhandled while the
+      // fake timers advance.
+      const rejection = expect(promise).rejects.toThrow("boom");
+      await vi.advanceTimersByTimeAsync(5000);
+      // Still mounted and still exiting: the backend hasn't confirmed.
+      expect(useStore.getState().worktrees).toEqual([wt]);
       expect(useStore.getState().removingIds.has("corral/hulling")).toBe(true);
-      resolveLoadAll();
-      await promise;
-      expect(useStore.getState().removingIds.has("corral/hulling")).toBe(false);
+      rejectInvoke(new Error("boom"));
+      await vi.advanceTimersByTimeAsync(0);
+      await rejection;
+      const after = useStore.getState();
+      expect(after.worktrees).toEqual([wt]);
+      expect(after.removingIds.has("corral/hulling")).toBe(false);
+      expect(after.rowResurrection.has("corral/hulling")).toBe(true);
+      expect(
+        vi.mocked(invoke).mock.calls.filter(([c]) => c === "list_worktrees"),
+      ).toHaveLength(0);
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("rejects and leaves the dialog open when the backend call fails", async () => {
-    vi.mocked(invoke).mockRejectedValueOnce(new Error("boom"));
-    useStore.setState({ deleteTarget: wt });
-    await expect(removeWorktree(wt, true)).rejects.toThrow("boom");
-    expect(useStore.getState().deleteTarget).toEqual(wt);
-    expect(useStore.getState().removingIds.size).toBe(0);
   });
 });

@@ -60,6 +60,11 @@ export function WorktreeRow({
     : (wt.pr_checks ?? null);
   const unread = useStore((s) => s.unreadOutput.has(id) && id !== s.selectedId);
   const removing = useStore((s) => s.removingIds.has(id));
+  // A failed removal puts the row back: it plays the collapse in reverse out
+  // of `exiting` instead of popping in. `WorktreeTree` drops the id from
+  // `rowResurrection` (and the row from `removingIds`) if it's still there
+  // once the slide-in has played, so a later removal animates normally.
+  const resurrected = useStore((s) => s.rowResurrection.has(id));
   const indicator = rightSlotIndicator(
     wt.status,
     attention,
@@ -85,7 +90,7 @@ export function WorktreeRow({
         active && "active",
         attention && "attention",
         unread && "unread",
-        removing && "exiting",
+        removing && !resurrected && "exiting",
       )}
       role="button"
       aria-label={worktreeTitle(wt)}

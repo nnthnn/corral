@@ -1,10 +1,10 @@
 import clsx from "clsx";
 import { Plus, Settings } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import buckIcon from "../assets/buck/buck-icon.png";
 import buckPointing from "../assets/buck/buck-pointing.png";
 import { useCtrlHoldHint } from "../hooks/useCtrlHoldHint";
-import { selectWorktree } from "../lib/actions";
+import { ROW_EXIT_MS, selectWorktree } from "../lib/actions";
 import { showError } from "../lib/toasts";
 import {
   createWorktree,
@@ -33,6 +33,7 @@ type DragOver = { project: string; side: "before" | "after" };
 export function WorktreeTree() {
   const worktrees = useStore((s) => s.worktrees);
   const projects = useStore((s) => s.projects);
+  const rowResurrection = useStore((s) => s.rowResurrection);
   const projectOrder = useStore((s) => s.settings.project_order);
   const filterText = useStore((s) => s.filterText);
   const attentionOnly = useStore((s) => s.attentionOnly);
@@ -60,6 +61,31 @@ export function WorktreeTree() {
     }, 1000);
     return () => clearTimeout(t);
   }, [worktreeNudgeTarget]);
+
+  // A failed removal leaves its id in `removingIds` so the row can slide back
+  // out of the exit animation (see `rowResurrection`); hand it back once it
+  // has, so a later removal of this worktree animates normally. Each id is
+  // handed back exactly `ROW_EXIT_MS` after it *appeared*, not after the last
+  // render: `tracked` marks the ids a timer already owns, so a second failure
+  // landing inside the first one's window is picked up by this render's loop
+  // without restarting the first id's deadline.
+  const tracked = useRef(new Set<string>());
+  for (const id of rowResurrection) {
+    if (tracked.current.has(id)) continue;
+    tracked.current.add(id);
+    setTimeout(() => {
+      tracked.current.delete(id);
+      const now = useStore.getState();
+      const done = new Set(now.rowResurrection);
+      done.delete(id);
+      const stillRemoving = new Set(now.removingIds);
+      stillRemoving.delete(id);
+      useStore.setState({
+        rowResurrection: done,
+        removingIds: stillRemoving,
+      });
+    }, ROW_EXIT_MS);
+  }
 
   if (loadError) {
     return (

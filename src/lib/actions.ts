@@ -2,7 +2,6 @@ import { sessionStatus, type TabId, useStore } from "../store";
 import type { Worktree } from "../types";
 import { adjacentWorktreeId, wtId } from "../utils";
 import { loadChanges } from "./changes";
-import { loadAll } from "./data";
 import { refreshGithubCapability } from "./github";
 import { forgetPrState, movePrState } from "./pr";
 import { invoke } from "./tauri";
@@ -80,37 +79,106 @@ export function closeTab(id: TabId): void {
     useStore.setState({ activeTab: "agent" });
 }
 
-const ROW_EXIT_MS = 200;
+/** How long the sidebar row's collapse/expand transition runs — shared by the
+ * removal (which waits it out before dropping the row) and the sidebar (which
+ * waits it out before handing a resurrected row back). Mirrors the `.wt-item`
+ * transition in `styles.css`; keep them in step. */
+export const ROW_EXIT_MS = 200;
 
-/** Removes a worktree: calls the backend, then closes the confirm dialog
- * and marks the sidebar row as exiting (`removingIds`) so it can play its
- * collapse animation. The row stays marked "exiting" (and mounted) until
- * `loadAll()` has actually dropped it from `worktrees` — clearing
- * `removingIds` any earlier would let the row's collapse transition run in
- * reverse for the gap between the animation finishing and `loadAll()`
- * resolving. Rejects (without touching any store state) if the backend call
- * itself fails. */
+/** Selects the worktree a user should be looking at instead of `id` — the
+ * next one in sidebar order (or the previous, if `id` was last), or the
+ * homepage when there is no other — and returns what it selected (or `null`
+ * for the homepage), so a caller can tell later whether the user is still
+ * where it left them. `selectWorktree` is the right primitive: it also clears
+ * the ended worktree's open Diff/File tab, which would otherwise point into a
+ * directory that is about to be deleted. */
+function focusAdjacentWorktree(id: string): string | null {
+  const s = useStore.getState();
+  if (s.selectedId !== id) return null;
+  // A worktree that is itself mid-removal must not be picked: its files are
+  // going away just like `id`'s.
+  const candidates = s.worktrees.filter((w) => !s.removingIds.has(wtId(w)));
+  const next =
+    candidates.length > 0
+      ? adjacentWorktreeId(candidates, s.projects, s.settings.project_order, id)
+      : null;
+  if (next) {
+    selectWorktree(next);
+    return next;
+  }
+  clearSelection();
+  return null;
+}
+
+/** Removes a worktree optimistically. As soon as the user confirms, the focus
+ * moves off it — to the next worktree, or the homepage if it was the only one
+ * — *before* any deletion work starts, so neither the side panes nor the
+ * center pane show a worktree that is going away (previously the Changes pane
+ * kept listing the doomed worktree's files, which vanished one by one as git
+ * deleted them). The sidebar row then collapses while the deletion (git
+ * worktree remove, branch delete, harness session cleanup) proceeds in the
+ * background; `ROW_EXIT_MS` later the row and its state are dropped locally —
+ * no `loadAll()`, since `list_worktrees` simply stops returning it.
+ *
+ * If the backend fails, the row slides back in — with its session and other
+ * state intact — and the focus returns to it unless the user has since picked
+ * another worktree. This rejects so the caller can say why, once the collapse
+ * window has elapsed so the error lands as the row returns rather than before
+ * it. The backend's contract is all-or-nothing (`worktree::remove` only errors
+ * before `git worktree remove` runs; the branch/remote/session cleanup
+ * afterwards is best-effort), so a failure also means nothing was removed —
+ * the row and the list are already correct and need no re-read. */
 export async function removeWorktree(
   wt: Worktree,
   deleteBranch: boolean,
 ): Promise<void> {
   const id = wtId(wt);
-  await invoke("remove_worktree", {
-    project: wt.project,
-    feature: wt.feature,
-    deleteBranch,
-  });
   useStore.setState({ deleteTarget: null });
+  // Where the removal is about to send the user. If it fails, this is the one
+  // they were moved to — not a choice of their own — so focus may go back.
+  const focusMovedTo = focusAdjacentWorktree(id);
   const removingIds = new Set(useStore.getState().removingIds);
   removingIds.add(id);
   useStore.setState({ removingIds });
-  await new Promise<void>((resolve) => setTimeout(resolve, ROW_EXIT_MS));
-  finishRowExit(id);
-  await loadAll();
-  const finalRemovingIds = new Set(useStore.getState().removingIds);
-  finalRemovingIds.delete(id);
-  useStore.setState({ removingIds: finalRemovingIds });
+
+  let failure: unknown = null;
+  const backend = invoke("remove_worktree", {
+    project: wt.project,
+    feature: wt.feature,
+    deleteBranch,
+  }).catch((err) => {
+    failure = err;
+  });
+  await Promise.all([
+    backend,
+    new Promise<void>((resolve) => setTimeout(resolve, ROW_EXIT_MS)),
+  ]);
+  if (failure !== null) {
+    restoreRemovedRow(id, focusMovedTo);
+    throw failure;
+  }
+  // Drop the row and its state locally: this *is* the update the backend's
+  // list would have given, and it has already confirmed the removal.
+  finishRowExit(id, false);
   showSuccess("Cleared out.");
+}
+
+/** Puts a failed removal's row back out of its exit animation, and returns the
+ * focus to it if the user is still where `focusMovedTo` left them. If they've
+ * since picked another worktree (or another removal has moved them on), that
+ * choice stands — the row is back in the sidebar and the caller's error says
+ * why, which is enough. The backend removed nothing, so its session and the
+ * rest of its state are untouched (`finishRowExit` never ran for it). */
+function restoreRemovedRow(id: string, focusMovedTo: string | null): void {
+  const rowResurrection = new Set(useStore.getState().rowResurrection);
+  rowResurrection.add(id);
+  const removingIds = new Set(useStore.getState().removingIds);
+  removingIds.delete(id);
+  useStore.setState({ rowResurrection, removingIds });
+  const { selectedId, worktrees } = useStore.getState();
+  if (selectedId === focusMovedTo && worktrees.some((w) => wtId(w) === id)) {
+    selectWorktree(id);
+  }
 }
 
 /** Drops `key` from `map`, returning the *same* map when it's already absent
@@ -154,19 +222,22 @@ function withoutMemberPrefix(set: Set<string>, prefix: string): Set<string> {
   return next ?? set;
 }
 
-function finishRowExit(id: string): void {
+/** Drops everything keyed by a removed worktree's id (`<project>/<feature>`,
+ * which a future worktree can legitimately reuse) and the row itself — the
+ * backend confirmed the removal, so this is the same answer `list_worktrees`
+ * would give, just without waiting for it. `flash` is what the caller wants
+ * if it still has to step in and move focus (see below). */
+function finishRowExit(id: string, flash: boolean): void {
   const s = useStore.getState();
   s.sessionMgr?.closeTerminal(id);
   // Forget the PR record through its owner (generation included), so a fetch
   // still in flight for this id is stale rather than authoritative — see
   // `syncPr`'s guard.
   forgetPrState(id);
-  // Every map/set below is keyed by `<project>/<feature>`, an id a future
-  // worktree can legitimately reuse. Anything left behind then belongs to the
-  // *old* worktree — most visibly a PR tab (tab membership is derived from
-  // `prByWtId`) plus dead checks and Run/Setup output — so sweep the whole
-  // set rather than the handful this used to delete. `removingIds` is
-  // deliberately kept: the sidebar row's exit animation still depends on it.
+  // Every map/set below is keyed by the worktree id. Anything left behind
+  // belongs to the *old* worktree — most visibly a PR tab (tab membership is
+  // derived from `prByWtId`) plus dead checks and Run/Setup output — so sweep
+  // the whole set rather than the handful this used to delete.
   //
   // `prByWtId` is swept by `forgetPrState` above (record *and* generation),
   // so it is deliberately absent here. It is only the *live* per-worktree
@@ -175,6 +246,8 @@ function finishRowExit(id: string): void {
   // removal eviction plus `list_worktrees` rebuilding `pr_state` from the
   // (now empty) cache.
   useStore.setState({
+    worktrees: s.worktrees.filter((w) => wtId(w) !== id),
+    rowResurrection: withoutMember(s.rowResurrection, id),
     sessions: withoutKey(s.sessions, id),
     unreadOutput: withoutMember(s.unreadOutput, id),
     acknowledgedWaiting: withoutMember(s.acknowledgedWaiting, id),
@@ -194,16 +267,12 @@ function finishRowExit(id: string): void {
     expandedDirs: withoutMemberPrefix(s.expandedDirs, `${id}:`),
   });
 
-  if (s.selectedId === id) {
-    const next = adjacentWorktreeId(
-      s.worktrees,
-      s.projects,
-      s.settings.project_order,
-      id,
-    );
-    if (next) selectWorktree(next);
-    else clearSelection();
-    useStore.setState({ reselectFlash: true });
+  // Last-resort focus fix: `removeWorktree` moved it already, and an exiting
+  // row ignores clicks, so the only way to land back on `id` is a keyboard
+  // shortcut or a reload re-asserting it. `flash` makes that visible.
+  if (useStore.getState().selectedId === id) {
+    focusAdjacentWorktree(id);
+    if (flash) useStore.setState({ reselectFlash: true });
   }
 }
 
