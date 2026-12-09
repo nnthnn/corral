@@ -109,6 +109,29 @@ describe("useGlobalShortcuts", () => {
     expect(useStore.getState().settingsOpen).toBe(true);
   });
 
+  it("Ctrl+F focuses the Settings search field when Settings is open", () => {
+    const input = document.createElement("input");
+    input.className = "settings-search-input";
+    const pane = document.createElement("div");
+    pane.id = "settings-pane";
+    pane.appendChild(input);
+    document.body.appendChild(pane);
+    useStore.setState({ settingsOpen: true });
+    renderHook(() => useGlobalShortcuts());
+
+    const event = keydown("f");
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(input);
+
+    pane.remove();
+  });
+
+  it("leaves Ctrl+F alone outside Settings", () => {
+    renderHook(() => useGlobalShortcuts());
+    const event = keydown("f");
+    expect(event.defaultPrevented).toBe(false);
+  });
+
   it("Ctrl+K toggles the command palette", () => {
     renderHook(() => useGlobalShortcuts());
     expect(useStore.getState().paletteOpen).toBe(false);
