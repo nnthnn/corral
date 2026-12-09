@@ -7,9 +7,10 @@
  * - symlink    → muted: it can't be opened here, so it steps back
  * - untracked  → soft white (a step down from tracked): in the working tree,
  *                not yet in git. Legible, not alarming
- * - ignored    → the same muted gray as everywhere else in the UI. Still
- *                clearly readable — "ignored" means "not in git", not
- *                "out of focus" */
+ * - ignored    → the diff's context-line gray, so "not in git" reads like
+ *                plain unchanged text rather than a different, dimmer
+ *                palette. Readability is the point: it's still a file you
+ *                might want to open. */
 @layer components {
   .tracked {
     color: var(--color-text);
@@ -18,11 +19,11 @@
     color: var(--color-muted);
   }
   .untracked {
-    color: color-mix(in srgb, var(--color-text) 70%, var(--color-muted) 30%);
+    @apply text-text/80;
   }
   .ignored,
   .not_a_repo {
-    color: var(--color-muted);
+    @apply text-text/60;
   }
 }
 
