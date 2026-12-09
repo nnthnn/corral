@@ -66,7 +66,7 @@ describe("FileTree", () => {
     expect(screen.getByText("README.md")).toBeInTheDocument();
   });
 
-  it("colors entries by git state and marks untracked/ignored ones", () => {
+  it("colors every entry by git state, with the state in its tooltip", () => {
     useStore.setState({
       fileTree: new Map([
         [
@@ -116,17 +116,26 @@ describe("FileTree", () => {
         .closest(".file-row")
         ?.querySelector(`.${styles.ignored}`),
     ).not.toBeNull();
-    // Only the not-in-git states get the dot marker.
-    const dots = document.querySelectorAll(`.${styles.mark}`);
-    expect(dots).toHaveLength(2);
+    // Color is the only encoding: no dot marker beside the name.
+    expect(document.querySelector(`.${styles.mark}`)).toBeNull();
     // The state class sits on the entry's content element, so the icon *and*
     // the name inherit one color. (Unit tests get class-name proxies, so this
     // asserts placement, not the computed color.)
     expect(screen.getByText("a.txt").parentElement?.className).toContain(
       styles.tracked,
     );
-    expect(screen.getByTitle("Untracked — not in git yet")).toBeInTheDocument();
-    expect(screen.getByTitle("Ignored by git")).toBeInTheDocument();
+    // Tracked rows say nothing; the not-in-git ones explain their color.
+    expect(screen.getByText("a.txt").closest(".file-row")).not.toHaveAttribute(
+      "title",
+    );
+    expect(screen.getByText("b.txt").closest(".file-row")).toHaveAttribute(
+      "title",
+      "Untracked — not in git yet",
+    );
+    expect(screen.getByText("c.log").closest(".file-row")).toHaveAttribute(
+      "title",
+      "Ignored by git",
+    );
   });
 
   it("renders a symlink as an inert link, never loading its target", () => {

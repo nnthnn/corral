@@ -19,7 +19,7 @@ import {
 import { openFileView } from "../lib/diff";
 import { dirKey, loadDir } from "../lib/files";
 import { currentWt, useStore } from "../store";
-import type { FileEntry, Worktree } from "../types";
+import type { FileEntry, GitState, Worktree } from "../types";
 import styles from "./FileTree.module.css";
 
 /** Extension → icon, for a quick visual scan of a directory listing. Falls
@@ -91,6 +91,15 @@ function iconForFile(name: string): LucideIcon {
   return ICON_BY_EXTENSION[ext] ?? File;
 }
 
+/** What the row's color means, spelled out in its tooltip now that the dot
+ * beside the name is gone — color is the only encoding. */
+const GIT_STATE_HINT: Record<GitState, string | undefined> = {
+  tracked: undefined,
+  untracked: "Untracked — not in git yet",
+  ignored: "Ignored by git",
+  not_a_repo: "Not in a git repository",
+};
+
 function Row({
   wt,
   entry,
@@ -155,7 +164,7 @@ function Row({
         title={
           entry.is_symlink
             ? `${entry.name} — symlink (open through your editor)`
-            : undefined
+            : GIT_STATE_HINT[entry.git_state]
         }
         onClick={handleActivate}
         onKeyDown={(e) => {
@@ -176,6 +185,8 @@ function Row({
         ) : (
           <span className="w-3 flex-none" />
         )}
+        {/* One color per row, inherited by the icon and the name — the color
+         * alone carries the git state. */}
         <span
           className={clsx(
             "flex flex-1 min-w-0 items-center gap-1.5 overflow-hidden",
@@ -191,17 +202,6 @@ function Row({
           >
             {entry.name}
           </span>
-          {entry.git_state === "untracked" || entry.git_state === "ignored" ? (
-            <span
-              className={styles.mark}
-              title={
-                entry.git_state === "untracked"
-                  ? "Untracked — not in git yet"
-                  : "Ignored by git"
-              }
-              aria-hidden="true"
-            />
-          ) : null}
         </span>
       </div>
       {entry.is_dir && expanded && (

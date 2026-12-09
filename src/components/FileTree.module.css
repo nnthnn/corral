@@ -32,10 +32,3 @@
   text-decoration-style: dotted;
   text-underline-offset: 2px;
 }
-
-/* A small dot after the name, so the state is also visible when the name is
- * truncated and so entries can be scanned for "not in git" at a glance. */
-.mark {
-  @apply inline-block size-1.5 flex-none rounded-full;
-  background-color: currentColor;
-}
