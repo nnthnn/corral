@@ -415,6 +415,17 @@ export function SettingsForm() {
       .catch(() => setKeychainWarning(false));
   }, []);
 
+  /** Leave Settings without saving. The form is a draft (nothing writes to
+   * the store until Save), so closing must throw the draft away — otherwise
+   * the edit sits in this component's state and reappears the next time the
+   * panel opens, which reads as a silent save. Unmounting the form on close
+   * (`SettingsPanel`) is what actually drops the state; this only *also*
+   * handles Cancel, which closes from inside the form and doesn't remount
+   * anything itself. */
+  function closeWithoutSaving() {
+    useStore.setState({ settingsOpen: false });
+  }
+
   /** Hide the "re-enter your key" hint for this open of Settings. Not
    * persisted: a user who still can't search Linear should see the reason
    * again next time, since it's the only explanation for Linear 401-ing. */
@@ -654,10 +665,7 @@ export function SettingsForm() {
               aria-label="Search settings"
             />
           </search>
-          <Button
-            variant="ghost"
-            onClick={() => useStore.setState({ settingsOpen: false })}
-          >
+          <Button variant="ghost" onClick={closeWithoutSaving}>
             Cancel
           </Button>
           <Button

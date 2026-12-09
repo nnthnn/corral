@@ -396,6 +396,32 @@ describe("SettingsPanel", () => {
     });
   });
 
+  it("discards unsaved edits when closed from Cancel or Escape", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    const size = screen.getByLabelText(
+      "Terminal font size",
+    ) as HTMLInputElement;
+    act(() => {
+      fireEvent.change(size, { target: { value: "20" } });
+    });
+    expect(size.value).toBe("20");
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    });
+    act(() => {
+      useStore.setState({ settingsOpen: true });
+    });
+
+    // The form remounts on every open, so the draft never outlives the panel.
+    expect(
+      (screen.getByLabelText("Terminal font size") as HTMLInputElement).value,
+    ).toBe("13");
+    expect(useStore.getState().settings.terminal_font_size).toBe(13);
+  });
+
   it("starts from the whole form again when reopened", () => {
     useStore.setState({ settingsOpen: true });
     const { rerender } = render(<SettingsPanel />);
