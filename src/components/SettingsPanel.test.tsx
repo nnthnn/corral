@@ -365,6 +365,17 @@ describe("SettingsPanel", () => {
     expect(screen.queryByText("Esc")).not.toBeInTheDocument();
   });
 
+  it("puts Save on the outside, after Close", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    const close = screen.getByRole("button", { name: "Close" });
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(
+      close.compareDocumentPosition(save) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
   it("has a single Close button, in the header", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);

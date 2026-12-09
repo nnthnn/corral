@@ -640,6 +640,11 @@ export function SettingsForm() {
               aria-label="Search settings"
             />
           </search>
+          <Tooltip label="Esc">
+            <Button onClick={() => useStore.setState({ settingsOpen: false })}>
+              Close
+            </Button>
+          </Tooltip>
           <Button
             type="submit"
             variant="primary"
@@ -662,11 +667,6 @@ export function SettingsForm() {
                 ? "Saved"
                 : "Save"}
           </Button>
-          <Tooltip label="Esc">
-            <Button onClick={() => useStore.setState({ settingsOpen: false })}>
-              Close
-            </Button>
-          </Tooltip>
         </div>
       </div>
       <div className={styles.body}>

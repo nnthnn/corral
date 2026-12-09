@@ -680,11 +680,12 @@ body.suspend-hover * {
     @apply pb-4 mb-0 border-b border-border bg-bg sticky top-0 z-10;
     padding: 16px 28px 16px 20px;
   }
-  /* The Save button is the header's first right-aligned item now that the
-     Esc hint is gone; `ml-auto` is what pushes it (and the close button after
-     it) to the right edge, with the search field's `margin-inline: auto`
-     centring in the room that leaves. */
-  #settings-pane .settings-title-row > .btn.primary {
+  /* Header order is `Settings · tabs · search · Close · Save`, so Close is the
+     first item in the right-hand group and `ml-auto` on it is what pushes
+     both buttons to the edge; Save, the primary action, sits on the outside.
+     The search field's own `margin-inline: auto` centres in the room left
+     between the tabs and this group. */
+  #settings-pane .settings-title-row > span:has(> button:not(.primary)) {
     @apply ml-auto;
   }
   dialog label,
