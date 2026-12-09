@@ -72,9 +72,29 @@ function syncStores(info: PrInfo | null, fetchedDetails?: PrDetails | null) {
     });
   });
 }
+// The pane refetches through `syncPrTracked` (the real one adds the store's
+// "a writer is running" flag). Stub it as the *same* mock as `syncPr`, so the
+// assertions and per-test overrides written against `syncPr` — the fetch the
+// pane used to call directly — keep describing the one fetch either way. Set
+// the flag exactly as the real wrapper does, so a stubbed fetch holds the
+// record the way production does.
 vi.mock("../lib/pr", async () => {
   const actual = await vi.importActual<typeof import("../lib/pr")>("../lib/pr");
-  return { ...actual, syncPr: vi.fn() };
+  const syncPr = vi.fn();
+  const syncPrTracked: typeof actual.syncPrTracked = async (worktree, opts) => {
+    const id = `${worktree.project}/${worktree.feature}`;
+    const on = new Set(useStore.getState().prDetailsRefreshing);
+    on.add(id);
+    useStore.setState({ prDetailsRefreshing: on });
+    try {
+      return await syncPr(worktree, opts);
+    } finally {
+      const off = new Set(useStore.getState().prDetailsRefreshing);
+      off.delete(id);
+      useStore.setState({ prDetailsRefreshing: off });
+    }
+  };
+  return { ...actual, syncPr, syncPrTracked };
 });
 
 const wt: Worktree = {
@@ -801,7 +821,7 @@ describe("PrPane", () => {
     expect(screen.getByText("Loading checks…")).toBeInTheDocument();
   });
 
-  it("re-offers to fetch details that belong to a previously open PR", () => {
+  it("re-offers to fetch details that belong to a previously open PR", async () => {
     // The branch closed PR #7 and opened #9. A record can't pair #7's details
     // with #9's status any more — one `gh pr view` produces both halves — so
     // this fixture is only reachable by building it by hand. `resolvePr`
@@ -821,13 +841,24 @@ describe("PrPane", () => {
         ],
       ]),
     });
-    render(<PrPane wt={wt} />);
+    let settle!: (r: PrSyncResult) => void;
+    vi.mocked(pr.syncPr).mockReturnValue(
+      new Promise<PrSyncResult>((resolve) => {
+        settle = resolve;
+      }),
+    );
+    const { unmount } = render(<PrPane wt={wt} />);
     expect(screen.queryByText("old title for PR 6")).not.toBeInTheDocument();
-    // The heading is the `h2`; the verdict card says "Loading checks…" too.
+    // "Loading…" is the pane asking GitHub again, which is the whole point:
+    // the record names this PR with its mark, so `prDetailsMissing` says
+    // nothing is owed, but `resolvePr` withholds halves that name different
+    // PRs, and the refresh in flight is what will replace them.
     expect(screen.getByRole("heading", { level: 2 }).textContent).toContain(
       "Loading…",
     );
     expect(pr.syncPr).toHaveBeenCalledWith(wt, { force: false });
+    settle({ info: PR_INFO, details: true, stored: true, wantDetails: true });
+    unmount();
   });
 
   it("takes a failing verdict from the poll's pr_checks while the live fetch is pending", () => {
@@ -1242,49 +1273,49 @@ describe("PrPane", () => {
     ).toBeGreaterThan(0);
   });
 
-  it("does not call a joined status-only refresh a failure", async () => {
+  it("shows a joined status-only refresh as waiting, not failed, until the poll gives up", async () => {
     // `syncPr(wt, { force: false })` joins an identical sync already in
     // flight, which on first activation is often the status-only read
-    // `selectWorktree` just started. That answer has no details to show but
-    // nothing failed — the polling hook fetches them a tick later — so the
-    // pane must say "still loading", not "check your connection".
+    // `selectWorktree` just started. That answer has no details to show and
+    // nothing failed — the polling hook fetches them a tick later — so while
+    // that retry is still outstanding the pane must say "still loading", not
+    // "check your connection". (The follow-on case, the poll failing and
+    // parking, is the test below.)
     useStore.setState({
       prByWtId: new Map([
         ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
       ]),
+      prDetailsParked: new Set(),
     });
-    vi.mocked(pr.syncPr).mockResolvedValueOnce({
-      info: PR_INFO,
-      details: false,
-      stored: true,
-      wantDetails: false,
-    });
-    render(<PrPane wt={wt} />);
+    let settle!: (r: PrSyncResult) => void;
+    vi.mocked(pr.syncPr).mockReturnValue(
+      new Promise<PrSyncResult>((resolve) => {
+        settle = resolve;
+      }),
+    );
+    const { unmount } = render(<PrPane wt={wt} />);
+    // The pane's own refresh is the writer here; its answer is the
+    // status-only one that a `selectWorktree` read would have produced.
     expect(
-      await screen.findByText(/Loading the description and comments/),
+      screen.getByText(/Loading the description and comments/),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
-    expect(
-      screen.queryByText(/Couldn't load the description/),
-    ).not.toBeInTheDocument();
+    settle({ info: PR_INFO, details: false, stored: true, wantDetails: false });
+    unmount();
   });
 
-  it("stops saying Loading once no details fetch is owed for this version", async () => {
+  it("stops saying Loading once the poll has parked its details retry", async () => {
     // The pane's own refresh is not the only fetcher: `usePrChecksPolling`
-    // retries the details, and when that read fails it parks the retry
-    // without touching `LastSync`. A joined status-only answer plus a parked
-    // poll is exactly that shape — the record answered the status, so
-    // `pendingFor` is set and `prDetailsMissing` says nothing more is coming.
-    // The pane must stop promising a load rather than sit on "Loading…" for
-    // the whole backoff window (the infinite-spinner bug this branch exists
-    // to kill).
+    // retries the details, and when that read fails it parks the retry for
+    // `FAILED_DETAILS_BACKOFF_TICKS` without touching `LastSync`. The hook
+    // publishes the park as `prDetailsParked` (keyed by the PR's version);
+    // with nothing running for this version, "Loading…" would be a promise no
+    // one is keeping for the whole window — the infinite spinner this branch
+    // exists to kill.
     useStore.setState({
       prByWtId: new Map([
-        [
-          "corral/hulling",
-          { read: statusOnlyRead(PR_INFO), pendingFor: "7:open:ready" },
-        ],
+        ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
       ]),
+      prDetailsParked: new Set(["corral/hulling\u00007:open:ready"]),
     });
     vi.mocked(pr.syncPr).mockResolvedValueOnce({
       info: PR_INFO,
@@ -1306,6 +1337,24 @@ describe("PrPane", () => {
     expect(
       screen.getByRole("button", { name: "Comments" }).textContent,
     ).toContain("Couldn't load");
+  });
+
+  it("keeps saying Loading while a writer holds the record, even with a park on it", () => {
+    // A pane refresh, a manual Refresh or a post-mutation re-read runs while
+    // an older park may still name this version. The writer is the newest fact,
+    // so the pane must keep waiting rather than flash "Couldn't load" over a
+    // fetch that is in flight.
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
+      ]),
+      prDetailsParked: new Set(["corral/hulling\u00007:open:ready"]),
+      prDetailsRefreshing: new Set(["corral/hulling"]),
+    });
+    render(<PrPane wt={wt} />);
+    expect(
+      screen.getByText(/Loading the description and comments/),
+    ).toBeInTheDocument();
   });
 
   it("clears the error banner once a later refresh succeeds", async () => {
@@ -1724,7 +1773,9 @@ describe("PrPane loading vs failed vs none", () => {
 
   it("says the comment count is loading, not 0 comments, before details land", async () => {
     // A status that arrives with no details: the record knows the PR exists
-    // (`info` set, `details: null`) and the refresh is still in flight.
+    // (`info` set, `details: null`) and the refresh is still in flight — the
+    // latter is the store's writer flag, which the pane can only see once its
+    // refresh effect has run.
     useStore.setState({
       prByWtId: new Map([
         ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
@@ -1737,6 +1788,7 @@ describe("PrPane loading vs failed vs none", () => {
       }),
     );
     const { unmount } = render(<PrPane wt={wt} />);
+    await act(async () => {});
 
     const commentsColumn = screen.getByRole("button", { name: "Comments" });
     expect(commentsColumn.textContent).toContain("Loading…");
@@ -1828,15 +1880,18 @@ describe("prDetailsState", () => {
   });
 
   it("says Loading while a live PR's details are still on their way", () => {
-    expect(prDetailsState({ ...known, info: PR_INFO }, null)).toBe("missing");
+    expect(prDetailsState({ ...known, info: PR_INFO }, null)).toBe("fetching");
   });
 
-  it("stops saying Loading once nothing owes a details fetch", () => {
-    // `fetchOwed` is `prDetailsMissing`'s answer. The polling hook retries
-    // the details and parks the retry on failure without touching the pane's
-    // own `LastSync`, so the pane has to consult the store: with no fetch
-    // coming, "Loading…" is a promise no one is keeping.
-    expect(prDetailsState({ ...known, info: PR_INFO }, null, false)).toBe(
+  it("stops saying Loading once nothing is fetching", () => {
+    // `detailsFetch` is `prDetailsFetching`'s answer: the polling hook parks a
+    // failed retry without touching the pane's own `LastSync`, so the pane has
+    // to consult the store — with nothing coming, "Loading…" is a promise no
+    // one is keeping.
+    expect(prDetailsState({ ...known, info: PR_INFO }, null, "failed")).toBe(
+      "failed",
+    );
+    expect(prDetailsState({ ...known, info: PR_INFO }, null, "idle")).toBe(
       "failed",
     );
     // A refresh that failed still reads as failed either way.
@@ -1844,19 +1899,19 @@ describe("prDetailsState", () => {
       prDetailsState(
         { ...known, info: PR_INFO },
         { ...settled, noDetails: true },
-        false,
+        "failed",
       ),
     ).toBe("failed");
     // And nothing owed never turns a resolved PR or a present record into a
     // failure.
     expect(
-      prDetailsState({ ...known, info: PR_INFO, details }, null, false),
+      prDetailsState({ ...known, info: PR_INFO, details }, null, "failed"),
     ).toBe("ready");
     expect(
       prDetailsState(
         { ...known, info: { ...PR_INFO, state: "merged" } },
         null,
-        false,
+        "idle",
       ),
     ).toBe("none");
   });

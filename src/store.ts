@@ -189,6 +189,21 @@ export interface AppState {
    * record whose `info` is `null` means "fetched, no PR exists". Read it only
    * through `resolvePr` (`lib/pr.ts`). */
   prByWtId: Map<string, PrEntry>;
+  /** Worktrees whose details a *rendering* writer is reading right now — the
+   * PR pane's own refresh, a manual Refresh, a forced post-mutation re-read
+   * (`mergePr`, `markPrReady`). Raised by `syncPrTracked` (`lib/pr.ts`) and
+   * refcounted, so it stays up until the last concurrent writer settles. A
+   * write that ends without details is only "still coming" while this names
+   * the worktree; the poll's failures are `prDetailsParked` instead. Read it
+   * through `prDetailsFetching`. */
+  prDetailsRefreshing: Set<string>;
+  /** Worktrees whose details read the sidebar poll attempted and failed for
+   * the version on record (`usePrChecksPolling`'s backoff), keyed by
+   * `prParkedKey` (`<id>\0<detailsKey>`) so a new PR version supersedes the
+   * park. Set/cleared by the hook; when it names the current version nothing
+   * is running for it and "Loading…" would be a lie — see
+   * `prDetailsFetching`. */
+  prDetailsParked: Set<string>;
   /** Active agent-driven PR tasks, keyed by worktree id. The token protects
    * newer tasks from stale async cleanup; kind and progress fields determine
    * whether a wait means clarification or actual completion. */
@@ -302,6 +317,8 @@ export const useStore = create<AppState>(() => ({
   reselectFlash: false,
   worktreeNudgeTarget: null,
   prByWtId: new Map(),
+  prDetailsRefreshing: new Set(),
+  prDetailsParked: new Set(),
   preparingPr: new Map(),
   checksByWtId: new Map(),
   fetchedChecksIds: new Set(),

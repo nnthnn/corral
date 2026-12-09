@@ -1,11 +1,30 @@
 import { useEffect, useRef } from "react";
 import { checksArePending, fetchPrChecks } from "../lib/checks";
-import { prDetailsMissing, syncPr } from "../lib/pr";
+import { prDetailsMissing, prParkedKey, syncPr } from "../lib/pr";
 import { useStore } from "../store";
-import type { Worktree } from "../types";
+import type { PrInfo, Worktree } from "../types";
 import { wtId } from "../utils";
 
 const POLL_MS = 12_000;
+
+/** Records (or clears) "this worktree's details read failed and its retry is
+ * parked", keyed by the version it failed for — `null` clears. `PrPane` reads
+ * it through `prDetailsFetching` so a parked retry reads as "couldn't load"
+ * rather than a "Loading…" that lasts until the hook's timer comes back. */
+function setParked(
+  wt: Pick<Worktree, "project" | "feature">,
+  id: string,
+  info: PrInfo | null,
+): void {
+  const parked = new Set(useStore.getState().prDetailsParked);
+  // One entry per worktree: drop whatever version was parked before.
+  for (const entry of [...parked]) {
+    if (entry.startsWith(`${id}\u0000`)) parked.delete(entry);
+  }
+  const key = prParkedKey(wt, info);
+  if (key !== null) parked.add(key);
+  useStore.setState({ prDetailsParked: parked });
+}
 
 /** How long to keep polling on an empty check list before giving up.
  * Right after opening a PR or pushing an update, GitHub hasn't necessarily
@@ -89,7 +108,8 @@ export function usePrChecksPolling(wt: Worktree | null, prOpen: boolean) {
       if (detailsInFlight) return;
       if (!prDetailsMissing(wt, useStore.getState().prByWtId)) return;
       detailsInFlight = true;
-      syncPr(wt).then(({ details, stored }) => {
+      setParked(wt, id, null);
+      syncPr(wt).then(({ info, details, stored }) => {
         detailsInFlight = false;
         if (details) {
           detailsBackoff = 0;
@@ -101,7 +121,14 @@ export function usePrChecksPolling(wt: Worktree | null, prOpen: boolean) {
         // retry for a PR someone else just fetched. Anything else that ended
         // without details is a fetch that errored (or a status fetch with no
         // usable record behind it), and is worth parking.
-        if (stored) detailsBackoff = FAILED_DETAILS_BACKOFF_TICKS;
+        if (stored) {
+          detailsBackoff = FAILED_DETAILS_BACKOFF_TICKS;
+          // Tell the PR pane nothing is coming for this version: it reads
+          // `LastSync` for its own refreshes, not ours, so without this a
+          // pane opened from a joined status-only read would say "Loading…"
+          // for the whole park.
+          setParked(wt, id, info ?? null);
+        }
       });
     };
     fetchPrChecks(wt);
@@ -112,11 +139,22 @@ export function usePrChecksPolling(wt: Worktree | null, prOpen: boolean) {
       const withinGrace = Date.now() - startedAt < EMPTY_GRACE_MS;
       if (!checksArePending(current) && !(empty && withinGrace)) {
         clearInterval(interval);
+        // This hook was the retry for an unrefreshed PR; once it stops, the
+        // pane must stop promising a fetch too. Without this a pane opened
+        // after polling gave up would say "Loading…" forever. (The pane's own
+        // refresh, a forced mutation read, or a reopened PR all still read as
+        // fetching — `prDetailsFetching` checks those first.)
+        setParked(wt, id, null);
         return;
       }
       fetchPrChecks(wt);
       refreshDetailsIfMissing();
     }, POLL_MS);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      // Same as above for an unmount (switching worktrees switches the hook
+      // instance): leaving a park behind would outlive its fetcher.
+      setParked(wt, id, null);
+    };
   }, [id, prOpen]);
 }

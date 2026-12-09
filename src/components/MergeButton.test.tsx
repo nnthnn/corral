@@ -597,6 +597,77 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
     expect(screen.getByText("Merge PR").closest("button")).not.toBeDisabled();
   });
 
+  it("hides Merge PR and says 'Approval required' when a review is required (DEV-72)", () => {
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            read: statusOnlyRead({
+              ...openPrInfo,
+              review_decision: "REVIEW_REQUIRED",
+            }),
+          },
+        ],
+      ]),
+    });
+    render(<MergeButton wt={openRemoteWt} />);
+    expect(screen.queryByText("Merge PR")).not.toBeInTheDocument();
+    expect(screen.getByText("Approval required")).toBeInTheDocument();
+  });
+
+  it("keeps green checks from hiding the approval note (DEV-72)", () => {
+    // A green CI must not resurrect Merge PR while GitHub still wants a
+    // review: the review gate is independent of the check gate.
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            read: statusOnlyRead({
+              ...openPrInfo,
+              review_decision: "REVIEW_REQUIRED",
+            }),
+          },
+        ],
+      ]),
+      checksByWtId: new Map([
+        [
+          "corral/hulling",
+          [
+            {
+              name: "build",
+              workflow: "ci.yml",
+              bucket: "pass",
+              url: "https://x/1",
+            },
+          ],
+        ],
+      ]),
+    });
+    render(<MergeButton wt={openRemoteWt} />);
+    expect(screen.queryByText("Merge PR")).not.toBeInTheDocument();
+    expect(screen.getByText("Approval required")).toBeInTheDocument();
+  });
+
+  it("enables Merge PR once the PR is approved", () => {
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            read: statusOnlyRead({
+              ...openPrInfo,
+              review_decision: "APPROVED",
+            }),
+          },
+        ],
+      ]),
+    });
+    render(<MergeButton wt={openRemoteWt} />);
+    expect(screen.getByText("Merge PR").closest("button")).not.toBeDisabled();
+  });
+
   it("calls merge_pr on click", async () => {
     useStore.setState({
       prByWtId: new Map([

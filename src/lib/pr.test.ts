@@ -3,12 +3,17 @@ import { useStore } from "../store";
 import type { PrDetails, PrInfo, PrRead, Worktree } from "../types";
 import {
   detailsAreCurrent,
+  forgetPrState,
+  movePrState,
   pollSaysMerged,
+  prDetailsFetching,
   prDetailsMissing,
+  prParkedKey,
   resolvePr,
   settledPrInfo,
   statusOnlyRead,
   syncPr,
+  syncPrTracked,
 } from "./pr";
 import { invoke } from "./tauri";
 
@@ -874,11 +879,11 @@ describe("syncPr", () => {
     });
   });
 
-  it("shares one in-flight read between identical callers", async () => {
+  it("shares one in-flight read between callers that want the same thing", async () => {
     const slow = deferred<PrRead | null>();
     mockInvoke(() => slow.promise);
     const first = syncPr(wt);
-    const second = syncPr(wt, { details: false });
+    const second = syncPr(wt);
     slow.resolve(read());
     const [a, b] = await Promise.all([first, second]);
     expect(calls("pr_read")).toBe(1);
@@ -888,11 +893,262 @@ describe("syncPr", () => {
     ).toEqual(pr());
   });
 
+  it("does not make a details-capable caller join a status-only read", async () => {
+    // Joining would hand the pane a `wantDetails: false` answer — the one
+    // shape that makes the pane sit on "Loading…" until the polling hook's
+    // own tick, which is up to 12s — and it would leave the coverage sync
+    // taking a generation the pane's own write then invalidates. The two
+    // callers ask different questions, so they get different `gh` calls.
+    const slow = deferred<PrRead | null>();
+    mockInvoke(() => slow.promise);
+    const statusOnly = syncPr(wt, { details: false });
+    const withDetails = syncPr(wt);
+    expect(withDetails).not.toBe(statusOnly);
+    // A second status-only caller still shares with the first: one question.
+    const anotherStatusOnly = syncPr(wt, { details: false });
+    expect(anotherStatusOnly).toBe(statusOnly);
+    slow.resolve(read());
+    await Promise.all([statusOnly, withDetails, anotherStatusOnly]);
+    expect(calls("pr_read")).toBe(2);
+  });
+
+  it("lets a status-only caller join a details read in flight", async () => {
+    // The reverse direction is free: the in-flight read holds everything the
+    // status caller needs, and its `syncPr` keeps the details for this version
+    // for itself, so nothing is lost by sharing.
+    const slow = deferred<PrRead | null>();
+    mockInvoke(() => slow.promise);
+    const withDetails = syncPr(wt);
+    const statusOnly = syncPr(wt, { details: false });
+    expect(statusOnly).toBe(withDetails);
+    slow.resolve(read());
+    await Promise.all([withDetails, statusOnly]);
+    expect(calls("pr_read")).toBe(1);
+  });
+
   it("lets a later call start fresh once the shared sync settles", async () => {
     mockInvoke();
     await syncPr(wt);
     await syncPr(wt);
     expect(calls("pr_read")).toBe(2);
+  });
+});
+
+describe("prDetailsFetching", () => {
+  /** A PR only known from the poll: no live record, so `prDetailsMissing`
+   * says a fetch would help (the PR tab can open from `pr_state` alone). */
+  const pollOnly = (): ReturnType<typeof worktree> =>
+    worktree({
+      pr_state: {
+        number: 7,
+        url: "https://github.com/x/y/pull/7",
+        state: "open",
+        is_draft: false,
+        version: "sha-1",
+        review_decision: "",
+      },
+    });
+  const idle = { pollParked: false, refreshSettled: false };
+
+  // Plain values only: the store isn't involved, so the module-level record
+  // map is the whole input.
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("is idle when nothing is owed", () => {
+    // A record that answered this version owes nothing.
+    const answered = new Map([
+      ["corral/churning", { read: read(), pendingFor: "7:open:ready" }],
+    ]);
+    expect(prDetailsFetching(worktree(), answered, new Set(), idle)).toBe(
+      "idle",
+    );
+    // Nothing heard at all owes nothing either.
+    expect(prDetailsFetching(worktree(), new Map(), new Set(), idle)).toBe(
+      "idle",
+    );
+  });
+
+  it("is idle for a record whose halves can't be paired", () => {
+    // A re-read would write the same disagreeing answer, so nothing is coming.
+    const mismatched = new Map([
+      [
+        "corral/churning",
+        { read: { info: pr(), details: { ...details(7), number: 8 } } },
+      ],
+    ]);
+    expect(prDetailsFetching(worktree(), mismatched, new Set(), idle)).toBe(
+      "idle",
+    );
+  });
+
+  it("is fetching while nothing has failed and the poll is still due", () => {
+    // A poll-only PR with the poll's first attempt still outstanding.
+    expect(prDetailsFetching(pollOnly(), new Map(), new Set(), idle)).toBe(
+      "fetching",
+    );
+    const statusOnly = new Map([
+      ["corral/churning", { read: statusOnlyRead(pr()) }],
+    ]);
+    expect({
+      r: prDetailsFetching(worktree(), statusOnly, new Set(), idle),
+    }).toEqual({ r: "fetching" });
+  });
+
+  it("is fetching while a writer holds the record, even with a park on it", () => {
+    // A newer writer supersedes the older failure: the pane must keep waiting.
+    expect(
+      prDetailsFetching(pollOnly(), new Map(), new Set(["corral/churning"]), {
+        pollParked: true,
+        refreshSettled: true,
+      }),
+    ).toBe("fetching");
+  });
+
+  it("is failed once a read ended without details and nothing is running", () => {
+    expect(
+      prDetailsFetching(pollOnly(), new Map(), new Set(), {
+        pollParked: false,
+        refreshSettled: true,
+      }),
+    ).toBe("failed");
+    expect(
+      prDetailsFetching(pollOnly(), new Map(), new Set(), {
+        pollParked: true,
+        refreshSettled: false,
+      }),
+    ).toBe("failed");
+  });
+});
+
+describe("movePrState", () => {
+  it("moves the poll's parked failure with the record, by prefix", () => {
+    // A rename changes the record's id, and the park is keyed `<id>\0<key>`.
+    // Moving it by the bare id would leave the old entry behind and the new
+    // one absent, so the pane would stop reading the park it earned.
+    useStore.setState(useStore.getInitialState());
+    const info = pr();
+    const from = prParkedKey(worktree({ feature: "old" }), info);
+    const to = prParkedKey(worktree({ feature: "new" }), info);
+    expect(from).not.toBeNull();
+    expect(to).not.toBeNull();
+    useStore.setState({
+      prByWtId: new Map([["corral/old", { read: read() }]]),
+      prDetailsParked: new Set([from as string]),
+      prDetailsRefreshing: new Set(["corral/old"]),
+    });
+    movePrState("corral/old", "corral/new");
+    expect(useStore.getState().prDetailsParked.has(from as string)).toBe(false);
+    expect(useStore.getState().prDetailsParked.has(to as string)).toBe(true);
+    expect(useStore.getState().prDetailsRefreshing.has("corral/new")).toBe(
+      true,
+    );
+  });
+
+  it("forgetPrState sweeps a parked failure keyed by PR version", () => {
+    // The park is keyed `<id>\0<detailsKey>`, so a sweep by bare id matches
+    // nothing and a re-created worktree with the same project/feature would
+    // read "Couldn't load" from a failure that belonged to the one before it.
+    useStore.setState(useStore.getInitialState());
+    const parked = prParkedKey(worktree(), pr()) as string;
+    useStore.setState({
+      prByWtId: new Map([["corral/churning", { read: read() }]]),
+      prDetailsParked: new Set([parked]),
+      prDetailsRefreshing: new Set(["corral/churning"]),
+    });
+    forgetPrState("corral/churning");
+    const state = useStore.getState();
+    expect(state.prDetailsParked.has(parked)).toBe(false);
+    expect(state.prByWtId.has("corral/churning")).toBe(false);
+    expect(state.prDetailsRefreshing.has("corral/churning")).toBe(false);
+  });
+});
+
+describe("syncPrTracked", () => {
+  const wt = worktree();
+
+  function mockInvoke(answer?: () => Promise<PrRead | null>) {
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "pr_read") {
+        return (answer ?? (() => Promise.resolve(read())))() as never;
+      }
+      throw new Error(`unexpected command ${cmd}`);
+    });
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  const calls = (cmd: string) =>
+    vi.mocked(invoke).mock.calls.filter(([c]) => c === cmd).length;
+
+  beforeEach(() => {
+    useStore.setState(useStore.getInitialState());
+    useStore.setState({ worktrees: [wt] });
+    vi.mocked(invoke).mockReset();
+  });
+
+  it("flags the record while its read runs, and clears it after", async () => {
+    // A worktree whose PR is only known from the poll: nothing is on record,
+    // so a details fetch is owed and the flag is what makes it read as
+    // "fetching" rather than a parked "couldn't load".
+    const polled = worktree({ pr_state: pr() });
+    useStore.setState({ worktrees: [polled] });
+    const slow = deferred<PrRead | null>();
+    mockInvoke(() => slow.promise);
+    const pending = syncPrTracked(polled);
+    expect(useStore.getState().prDetailsRefreshing.has("corral/churning")).toBe(
+      true,
+    );
+    // `prDetailsFetching` reads the flag ahead of any parked poll.
+    expect(
+      prDetailsFetching(
+        polled,
+        useStore.getState().prByWtId,
+        useStore.getState().prDetailsRefreshing,
+        { pollParked: true, refreshSettled: true },
+      ),
+    ).toBe("fetching");
+    slow.resolve(read());
+    await pending;
+    expect(useStore.getState().prDetailsRefreshing.has("corral/churning")).toBe(
+      false,
+    );
+  });
+
+  it("clears the flag even when the read fails", async () => {
+    mockInvoke(() => Promise.reject(new Error("gh not authed")));
+    await syncPrTracked(wt, { force: true });
+    expect(useStore.getState().prDetailsRefreshing.size).toBe(0);
+  });
+
+  it("keeps the flag up until the last of two concurrent tracked writers settles", async () => {
+    const first = deferred<PrRead | null>();
+    const second = deferred<PrRead | null>();
+    vi.mocked(invoke)
+      .mockImplementationOnce(() => first.promise as never)
+      .mockImplementationOnce(() => second.promise as never);
+    const a = syncPrTracked(wt);
+    const b = syncPrTracked(wt, { force: true });
+    // Both reads are issued — `syncPr`'s generation guard, not this flag,
+    // decides which *write* wins — and each raises the shared flag once.
+    await vi.waitFor(() => expect(calls("pr_read")).toBe(2));
+    first.resolve(read());
+    await a;
+    // The first to settle must not clear it: the second is still running, and
+    // clearing here would tell the pane nothing is coming while it is.
+    expect(useStore.getState().prDetailsRefreshing.has("corral/churning")).toBe(
+      true,
+    );
+    second.resolve(read({ state: "merged" }));
+    await b;
+    expect(useStore.getState().prDetailsRefreshing.size).toBe(0);
   });
 });
 

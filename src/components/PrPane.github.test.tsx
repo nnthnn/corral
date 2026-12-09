@@ -17,7 +17,15 @@ vi.mock("../lib/checks", async () => {
 });
 vi.mock("../lib/pr", async () => {
   const actual = await vi.importActual<typeof import("../lib/pr")>("../lib/pr");
-  return { ...actual, syncPr: vi.fn() };
+  // The pane refreshes through `syncPrTracked`; stub it as the same mock so
+  // the `syncPr` overrides in these tests describe the one fetch either way.
+  const syncPr = vi.fn();
+  return {
+    ...actual,
+    syncPr,
+    syncPrTracked: (...args: Parameters<typeof actual.syncPr>) =>
+      syncPr(...args),
+  };
 });
 
 const PR_INFO: PrInfo = {

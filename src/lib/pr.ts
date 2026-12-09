@@ -315,9 +315,9 @@ export function prDetailsMissing(
     // caller, and asking again would only repeat it: the mark is written by a
     // sync that read the details (`syncPr`), so a record carrying it is
     // current by construction. It is dropped the moment the PR's version
-    // changes — a new number, a new head commit (a push), a new state, or
-    // draft ↔ ready — or a status-only sync keeps details for a *different*
-    // version.
+    // changes — a new number, a new state (a reopen), or draft ↔ ready — or a
+    // status-only sync keeps details for a *different* version. A push does
+    // not change it; see `detailsKey`.
     //
     // Checked on the mark alone, not on `hasDetails(read)`: the record a
     // status-only sync keeps carries a real title *and* the mark, so gating on
@@ -328,6 +328,85 @@ export function prDetailsMissing(
     return !detailsMatch(read);
   }
   return isLivePr(wt.pr_state ?? null);
+}
+
+/** The `prDetailsParked` entry for one worktree — `<id>\0<detailsKey>`, so a
+ * re-read that moves the PR's version (a reopen, `gh pr ready`) supersedes a
+ * park recorded for the one before it. One definition, used by the poll that
+ * writes the park and the pane that reads it, so the two can't key it
+ * differently. `null` when the PR has no version to key on (resolved, or no
+ * PR at all). */
+export function prParkedKey(
+  wt: Pick<Worktree, "project" | "feature">,
+  info: PrInfo | null,
+): string | null {
+  const key = info ? detailsKey(info) : undefined;
+  return key === undefined ? null : `${prKey(wt)}\u0000${key}`;
+}
+
+/** Whether the sidebar poll has parked a failed details retry for the version
+ * of the PR `info` names — see `prParkedKey`. */
+export function prDetailsParkedFor(
+  wt: Pick<Worktree, "project" | "feature">,
+  info: PrInfo | null,
+  parked: ReadonlySet<string>,
+): boolean {
+  const key = prParkedKey(wt, info);
+  return key !== null && parked.has(key);
+}
+
+/** What a PR's missing details are doing right now — the question a surface
+ * asking "should I show Loading…?" actually has: not "are they missing" (that
+ * is `prDetailsMissing`) but "is anything going to fetch them?".
+ *
+ * - `fetching`: a fetch is owed *and* something is running it or scheduled
+ *   to. The pane's own `syncPr`, a manual Refresh, a forced post-mutation
+ *   re-read (`mergePr`, `markPrReady`) — all of these hold the record's entry
+ *   in `prDetailsRefreshing` while they run — or the sidebar poll, which has
+ *   not failed yet and retries on its own timer.
+ * - `failed`: a read was tried and a *store write* is the only way past it:
+ *   `syncPr` stored a record without the details for this version and nothing
+ *   is running (so nothing will replace it), or the poll read failed and
+ *   parked its retry.
+ * - `idle`: nothing is owed (see `prDetailsMissing`), so there is nothing to
+ *   wait for.
+ *
+ * Why this exists beside `prDetailsMissing`: that predicate says "a fetch
+ * would help", not "a fetch is happening". The sidebar poll and the pane are
+ * separate fetchers, and neither can tell from `prDetailsMissing` alone
+ * whether the *other* gave up. The two facts a renderer holds about them are
+ * passed in: `pollParked` (the hook's park) and `refreshSettled` (the pane's
+ * own last read ended without details and nothing newer is running).
+ *
+ * `prDetailsRefreshing` is store state rather than a fact about the record
+ * because it must not survive its writer: `syncPrTracked` clears it in a
+ * `finally`, and `removeWorktree`/`forgetPrState` clear it with the record, so
+ * a stuck flag can't outlive the thing it was describing. */
+export function prDetailsFetching(
+  wt: Pick<Worktree, "project" | "feature" | "pr_state">,
+  prByWtId: Map<string, PrEntry>,
+  refreshingIds: ReadonlySet<string>,
+  opts: { pollParked: boolean; refreshSettled: boolean },
+): "fetching" | "failed" | "idle" {
+  // Nothing owes a fetch (answered, no PR, merged/closed, nothing heard yet).
+  if (!prDetailsMissing(wt, prByWtId)) return "idle";
+  // A writer holds this record: it is running right now. Checked before the
+  // "settled without details" fact, because a newer writer supersedes it.
+  if (refreshingIds.has(prKey(wt))) return "fetching";
+  const read = prByWtId.get(prKey(wt))?.read;
+  // A record carrying details that `resolvePr` still withholds can only be
+  // one whose two halves name different PRs (a hand-built fixture); a re-read
+  // would write the same disagreeing answer, so nothing is coming. A record
+  // with *no* details yet is the ordinary "not fetched" case and must fall
+  // through — that is what `pollParked`/`refreshSettled` below are for, and
+  // treating it as `idle` here read every status-only record as hopeless.
+  if (read && hasDetails(read) && !detailsMatch(read)) return "idle";
+  // A read ended without details (`refreshSettled`) or the poll parked one
+  // (`pollParked`): nothing is running for this version, and only a store
+  // write — the user's Refresh, a mutation, or the poll's next attempt —
+  // will change it.
+  if (opts.refreshSettled || opts.pollParked) return "failed";
+  return "fetching";
 }
 
 /** Resolves the one PR answer a surface should render — "is there a PR?", "is
@@ -392,10 +471,10 @@ export interface PrSyncResult {
    * anything having failed, which is the difference the PR pane needs: a
    * joined status-only result is "still coming", not "couldn't load".
    *
-   * This matters because a non-forced `syncPr` *joins* an identical one
-   * already in flight (see `inFlight`), so a pane opening its tab can receive
-   * a status-only caller's answer. Reporting that as a failure would put
-   * "Check your connection" over a fetch that is running normally. */
+   * This matters because a status-only caller *does* join a details-capable
+   * one already in flight (see `inFlight`), so a pane opening its tab can
+   * receive a `wantDetails: false` answer. Reporting that as a failure would
+   * put "Check your connection" over a fetch that is running normally. */
   wantDetails: boolean;
   /** Whether this sync's answer reached the store. `false` when the worktree
    * is gone or a newer sync (or a forced refresh) started first — see the
@@ -414,11 +493,25 @@ export interface PrSyncResult {
  * then, so the write is dropped and the merged record stands. */
 const generations = new Map<string, number>();
 
-/** The most recent sync started for each worktree, so two callers asking for
- * the same thing at the same time (an event-driven `fetchPrStatus` and the
- * mount fetch, say) share one pair of `gh` calls instead of racing. Cleared
- * when the sync settles, so a later call always starts a fresh one. */
+/** The most recent non-forced sync started for each worktree and kind of
+ * read, so two callers asking for the same thing at the same time (an
+ * event-driven `fetchPrStatus` and the mount fetch, say) share one `gh` call
+ * instead of racing. The key is `<id>\0<details|status>`: a status caller
+ * may join a details read (it answers both), but a details caller may not
+ * join a status one — see `syncPr`. Cleared when the sync settles, so a later
+ * call always starts a fresh one. */
 const inFlight = new Map<string, Promise<PrSyncResult>>();
+
+/** How many tracked writers (`syncPrTracked`) currently hold each worktree.
+ * A refcount rather than a boolean because the callers can overlap: the flag
+ * in the store must stay up until the *last* one settles. */
+const trackedWriters = new Map<string, number>();
+
+/** Every in-flight key belonging to one worktree (`<id>\0...`). */
+function inFlightKeysFor(id: string): string[] {
+  const prefix = `${id}\u0000`;
+  return [...inFlight.keys()].filter((key) => key.startsWith(prefix));
+}
 
 /** Starts a new generation for `id` and returns it. Any sync still in flight
  * for this worktree — and anything it would have written — is now obsolete. */
@@ -443,9 +536,34 @@ export function movePrState(from: string, to: string): void {
   }
   // A sync in flight for the old id must not be shared with the new one
   // either: it was issued for a record keyed `from`.
-  inFlight.delete(from);
+  for (const key of inFlightKeysFor(from)) inFlight.delete(key);
   const s = useStore.getState();
   const entry = s.prByWtId.get(from);
+  // Any running writer follows the record: it describes *this PR*, which
+  // keeps its identity across a rename.
+  const refreshing = new Set(s.prDetailsRefreshing);
+  if (refreshing.delete(from)) refreshing.add(to);
+  // A parked failure is keyed `<id>\0<detailsKey>`, so it moves by prefix —
+  // `move` on the bare id would silently leave the old entry behind (and the
+  // pane would then keep reading "couldn't load" for a park that no longer
+  // names it).
+  const parked = new Set<string>();
+  for (const key of s.prDetailsParked) {
+    if (key.startsWith(`${from}\u0000`)) {
+      parked.add(`${to}${key.slice(from.length)}`);
+    } else {
+      parked.add(key);
+    }
+  }
+  const writers = trackedWriters.get(from);
+  if (writers !== undefined) {
+    trackedWriters.delete(from);
+    trackedWriters.set(to, writers);
+  }
+  useStore.setState({
+    prDetailsRefreshing: refreshing,
+    prDetailsParked: parked,
+  });
   if (!entry) return;
   const prByWtId = new Map(s.prByWtId);
   prByWtId.delete(from);
@@ -453,18 +571,29 @@ export function movePrState(from: string, to: string): void {
   useStore.setState({ prByWtId });
 }
 
-/** Forgets everything about a worktree's PR — its record and its generation.
- * Called from `removeWorktree`'s sweep, so a worktree later reusing the same
+/** Forgets everything about a worktree's PR — its record, its generation, and
+ * the in-flight/parked bookkeeping the captions read. Called from
+ * `removeWorktree`'s sweep, so a worktree later reusing the same
  * `project/feature` starts from nothing and a fetch still in flight for the
  * removed one is stale rather than authoritative. */
 export function forgetPrState(id: string): void {
   generations.delete(id);
-  inFlight.delete(id);
+  for (const key of inFlightKeysFor(id)) inFlight.delete(key);
+  trackedWriters.delete(id);
   const s = useStore.getState();
-  if (!s.prByWtId.has(id)) return;
+  const prDetailsRefreshing = new Set(s.prDetailsRefreshing);
+  prDetailsRefreshing.delete(id);
+  // A park is keyed `<id>\0<detailsKey>` (`prParkedKey`), so it must be swept
+  // by prefix: `delete(id)` never matched, and the leftover entry let a
+  // re-created worktree with the same `project/feature` read "Couldn't load"
+  // from a failure that belonged to the worktree before it.
+  const prDetailsParked = new Set<string>();
+  for (const key of s.prDetailsParked) {
+    if (!key.startsWith(`${id}\u0000`)) prDetailsParked.add(key);
+  }
   const prByWtId = new Map(s.prByWtId);
   prByWtId.delete(id);
-  useStore.setState({ prByWtId });
+  useStore.setState({ prDetailsRefreshing, prDetailsParked, prByWtId });
 }
 
 /** The one writer of `prByWtId`: refreshes `wt`'s PR and stores the result.
@@ -493,7 +622,9 @@ export function forgetPrState(id: string): void {
  * A sync identical to the one already in flight for this worktree *joins*
  * it (see `inFlight`) instead of starting a second `gh` call. Two callers
  * asking for the same thing at once are one question, and letting both run
- * only made the slower one obsolete.
+ * only made the slower one obsolete. A status-only call also joins a
+ * details-capable one (same `gh` call, more answered), but never the other
+ * way round.
  *
  * Every write is guarded by a per-worktree generation (see `generations`):
  * starting a sync makes every earlier one for the same worktree obsolete, so
@@ -520,15 +651,22 @@ export function syncPr(
   // moment it's issued, and joining an earlier non-forced sync would hand it
   // back that stale answer.
   //
-  // `details` doesn't split the in-flight key either. A details-capable caller
-  // that joins a status-only read gets `wantDetails: false` back and does not
-  // store its answer as a details one — see `PrPane`'s `stillComing` — so the
-  // only cost is that the pane captions it as "still loading" and the polling
-  // hook fetches the details a tick later. Splitting the key would instead
-  // fire two `gh` fetches at the same moment for the same PR, which is the
-  // thing `inFlight` is here to prevent.
-  const shared = !force && inFlight.get(id);
+  // A details-capable caller never joins a status-only read, though it may
+  // join a details one: sharing a status answer would hand the pane
+  // `wantDetails: false` (so it sits on "Loading…" until the polling hook's
+  // own tick, up to `POLL_MS`), and because that sync already took a
+  // generation, the coverage read the pane then starts invalidates the
+  // status-only write it was waiting for. The reverse is free — an in-flight
+  // details read holds everything a status caller needs, and it keeps the
+  // details for this version when it writes — so the key is "does the shared
+  // read have details?", not "is it the same call".
+  const key = `${id}\u0000${wantDetails ? "details" : "status"}`;
+  const shared = !force && inFlight.get(key);
   if (shared) return shared;
+  if (!wantDetails && !force) {
+    const full = inFlight.get(`${id}\u0000details`);
+    if (full) return full;
+  }
 
   const generation = beginPrGeneration(id);
 
@@ -646,12 +784,63 @@ export function syncPr(
       console.error("syncPr failed:", err);
       return { info: undefined, details: false, wantDetails, stored: false };
     })
-    // Only the sync that currently owns `inFlight` may clear it: an older
-    // one settling late would otherwise drop the entry a newer caller shares.
+    // Only the sync that currently owns its `inFlight` entry may clear it: an
+    // older one settling late would otherwise drop the entry a newer caller
+    // shares (`force` never registers one, so it never clears one either).
     .finally(() => {
-      if (inFlight.get(id) === pending) inFlight.delete(id);
+      if (inFlight.get(key) === pending) inFlight.delete(key);
     });
 
-  if (!force) inFlight.set(id, pending);
+  if (!force) inFlight.set(key, pending);
   return pending;
+}
+
+/** Runs `syncPr` with the record marked "a writer is running", so
+ * `prDetailsFetching` can tell a write that is still in flight from one that
+ * already finished without details. Every caller that *renders* the result
+ * or forces a re-read should use this; the fire-and-forget poll and status
+ * syncs don't need it (their wake-up is a timer, not a spinner).
+ *
+ * A `details: false` call is not a writer of the details half, so it is
+ * passed through untracked: flagging it would make a status refresh read as
+ * "details coming" for its duration, and it stores no details anyway.
+ *
+ * `syncPr` already guards its *write* with a generation, so overlapping
+ * tracked calls can't write out of order. There is no serialisation here on
+ * purpose: the flag is only a hint for "is a writer holding this record", and
+ * all callers racing for the same worktree are asking the same question (one
+ * `gh` read answers it), so making a second wait just delays the user's
+ * Refresh for nothing — and a reader whose write was dropped would stay
+ * flagged after the winner had finished, leaving the pane on a "Loading…"
+ * that no read is behind. The flag is a counter, not a lock. */
+export async function syncPrTracked(
+  wt: Worktree,
+  opts: { force?: boolean; details?: boolean } = {},
+): Promise<PrSyncResult> {
+  if (opts.details === false) return syncPr(wt, opts);
+  const id = prKey(wt);
+  // A synchronous refcount, not a store-membership check: two callers can both
+  // start before either awaits, so "is the flag already up?" is true for
+  // neither and the first to settle would clear it while the second still
+  // runs. Counting is the only way to know when the last one is done.
+  const running = (trackedWriters.get(id) ?? 0) + 1;
+  trackedWriters.set(id, running);
+  if (running === 1) {
+    const before = new Set(useStore.getState().prDetailsRefreshing);
+    before.add(id);
+    useStore.setState({ prDetailsRefreshing: before });
+  }
+  try {
+    return await syncPr(wt, opts);
+  } finally {
+    const left = (trackedWriters.get(id) ?? 1) - 1;
+    if (left > 0) {
+      trackedWriters.set(id, left);
+    } else {
+      trackedWriters.delete(id);
+      const after = new Set(useStore.getState().prDetailsRefreshing);
+      after.delete(id);
+      useStore.setState({ prDetailsRefreshing: after });
+    }
+  }
 }
