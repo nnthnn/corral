@@ -199,6 +199,7 @@ export function SettingsForm() {
   const missingFont = terminalFonts.enumerated
     ? firstUninstalledFamily(fontFamily, terminalFonts.families)
     : null;
+  const defaultTerminal = platformDefaults?.terminal_command ?? "ghostty";
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -381,23 +382,24 @@ export function SettingsForm() {
               Terminal command
               <input
                 list="terminal-command-list"
-                placeholder={platformDefaults?.terminal_command ?? "ghostty"}
+                placeholder={
+                  defaultTerminal === "open" ? "Terminal" : defaultTerminal
+                }
                 required
-                value={terminalCommand}
+                value={
+                  terminalCommand === "open" ? "Terminal" : terminalCommand
+                }
                 onChange={(e) => setTerminalCommand(e.target.value)}
               />
               <datalist id="terminal-command-list">
-                <option value="ghostty" />
-                <option value="alacritty" />
-                <option value="kitty" />
-                <option value="open" />
+                {platformDefaults?.terminal_presets.map((preset) => (
+                  <option key={preset} value={preset} />
+                ))}
               </datalist>
             </label>
             <p className="hint">
-              Run by the "Shell" button using <code>--working-directory</code>{" "}
-              (Ghostty/Alacritty/Kitty); other terminals may need a different
-              flag. On macOS, <code>open</code> opens Terminal at the worktree
-              path.
+              The Shell button opens the worktree in this terminal. Choose an
+              installed app or enter a custom executable path.
             </p>
             <label>
               Worktrees root

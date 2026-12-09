@@ -1,7 +1,6 @@
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { wtId } from "../utils";
-import { viewFor } from "./diff";
 import { invoke } from "./tauri";
 import { showError } from "./toasts";
 
@@ -82,23 +81,28 @@ export async function isImageFile(path: string): Promise<boolean> {
   }
 }
 
-/** Opens (or refocuses) the "File" tab on `path` and loads its `body` — the
- * one entry point both the Changes list and the Files tree go through (via
- * `openFileView` in `lib/diff.ts`, which decides the body). `body` defaults
- * to the preview, for callers that already know the file isn't diffable.
- *
- * The tab is set *before* fetching so the view can show its loading state,
- * and every response is guarded on both the selected worktree and the path
- * still being the open one: two worktrees can each have a `src/main.rs`, and
- * a slower fetch for a file the user already left must not land. */
+/** Missing from the changes list doesn't prove there's no diff. If there's
+ * no usable base, `file_diff` can show a file absent from that list. */
+export function viewFor(
+  changes: { files: { path: string; status: string }[] } | null,
+  path: string,
+  isImage: boolean,
+): "diff" | "preview" {
+  if (isImage) return "preview";
+  const file = changes?.files.find((f) => f.path === path);
+  return file?.status === "untracked" ? "preview" : "diff";
+}
+
 export async function loadFileView(
   wt: Worktree,
   path: string,
-  body: "diff" | "preview" = "preview",
+  body: "auto" | "diff" | "preview" = "preview",
 ): Promise<void> {
   const id = wtId(wt);
+  if (useStore.getState().selectedId !== id) return;
+  const fileTab = { path };
   useStore.setState({
-    fileTab: { path },
+    fileTab,
     activeTab: "file",
     // Clear both bodies' state: which one is showing is derived from
     // `fileContent !== null` (diff when it's null), so a stale field from the
@@ -110,10 +114,14 @@ export async function loadFileView(
   });
   const isStillActive = () => {
     const s = useStore.getState();
-    return s.selectedId === id && s.fileTab?.path === path;
+    return s.selectedId === id && s.fileTab === fileTab;
   };
+  const image = body === "auto" && (await isImageFile(path));
+  if (!isStillActive()) return;
+  const resolvedBody =
+    body === "auto" ? viewFor(useStore.getState().changes, path, image) : body;
   try {
-    if (body === "diff") {
+    if (resolvedBody === "diff") {
       const diff = await invoke("file_diff", {
         project: wt.project,
         feature: wt.feature,
@@ -131,7 +139,9 @@ export async function loadFileView(
   } catch (err) {
     if (!isStillActive()) return;
     useStore.setState(
-      body === "diff" ? { diffError: String(err) } : { fileError: String(err) },
+      resolvedBody === "diff"
+        ? { diffError: String(err) }
+        : { fileError: String(err) },
     );
   }
 }
@@ -144,5 +154,3 @@ export async function openFile(
 ): Promise<void> {
   await loadFileView(wt, path, body);
 }
-
-export { viewFor };

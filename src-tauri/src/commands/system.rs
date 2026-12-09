@@ -1,7 +1,8 @@
 //! Misc host-integration commands: notification icon, clipboard-paste temp
 //! files, and launching an external editor.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use corral_core::log_err::LogErr;
@@ -219,6 +220,7 @@ pub fn home_dir() -> Option<String> {
 pub struct PlatformDefaults {
     editor_command: &'static str,
     terminal_command: &'static str,
+    terminal_presets: &'static [&'static str],
 }
 
 #[tauri::command]
@@ -226,6 +228,19 @@ pub fn platform_defaults() -> PlatformDefaults {
     PlatformDefaults {
         editor_command: corral_core::settings::DEFAULT_EDITOR_COMMAND,
         terminal_command: corral_core::settings::DEFAULT_TERMINAL_COMMAND,
+        terminal_presets: if cfg!(target_os = "macos") {
+            &[
+                "alacritty",
+                "ghostty",
+                "iTerm2",
+                "kitty",
+                "Otty",
+                "Terminal",
+                "Warp",
+            ]
+        } else {
+            &["alacritty", "ghostty", "kitty"]
+        },
     }
 }
 
@@ -307,18 +322,111 @@ fn terminal_args(terminal_command: &str, path: &str) -> Vec<String> {
         .unwrap_or(terminal_command);
     match program_name {
         "kitty" => vec!["--directory".to_string(), path.to_string()],
+        "otty-cli" => vec!["open".to_string(), path.to_string()],
         "open" => vec!["-a".to_string(), "Terminal".to_string(), path.to_string()],
         _ => vec![format!("--working-directory={path}")],
     }
 }
 
-#[tauri::command]
-pub fn open_terminal(path: String, terminal_command: String) -> Result<(), String> {
-    std::process::Command::new(&terminal_command)
-        .args(terminal_args(&terminal_command, &path))
-        .spawn()
-        .map_err(|e| format!("failed to launch {terminal_command}: {e}"))?;
+#[cfg(target_os = "macos")]
+fn macos_terminal_app(terminal_command: &str, path: &str) -> Option<Command> {
+    let mut command = Command::new("/usr/bin/open");
+    let bundle = match terminal_command {
+        "Terminal" => "com.apple.Terminal",
+        "iTerm2" => "com.googlecode.iterm2",
+        "ghostty" if corral_core::bin::resolve_executable("ghostty").is_none() => {
+            "com.mitchellh.ghostty"
+        }
+        "Warp" => {
+            let mut url = url::Url::parse("warp://action/new_window").expect("valid Warp URL");
+            url.query_pairs_mut().append_pair("path", path);
+            // URL query decoders can read a form-encoded '+' as a literal plus.
+            command.arg(url.as_str().replace('+', "%20"));
+            return Some(command);
+        }
+        _ => return None,
+    };
+    command.args(["-b", bundle, path]);
+    Some(command)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_terminal_executable(terminal_command: &str) -> PathBuf {
+    let configured = PathBuf::from(terminal_command);
+    let (executable, bundle_path) = match terminal_command {
+        "Otty" => ("otty-cli", "Otty.app/Contents/MacOS/otty-cli"),
+        "kitty" => ("kitty", "kitty.app/Contents/MacOS/kitty"),
+        "alacritty" => ("alacritty", "Alacritty.app/Contents/MacOS/alacritty"),
+        _ if configured.ends_with("otty") => {
+            return corral_core::bin::resolve_executable(terminal_command)
+                .and_then(|path| path.canonicalize().ok())
+                .filter(|path| path.ends_with("otty-cli"))
+                .unwrap_or(configured);
+        }
+        _ => return configured,
+    };
+    corral_core::bin::resolve_executable(executable)
+        .or_else(|| {
+            corral_core::config::home_dir()
+                .ok()
+                .map(|home| home.join("Applications"))
+                .into_iter()
+                .chain([PathBuf::from("/Applications")])
+                .find_map(|dir| {
+                    corral_core::bin::resolve_executable(dir.join(bundle_path).to_str()?)
+                })
+        })
+        .unwrap_or_else(|| PathBuf::from(executable))
+}
+
+fn run_terminal_launcher(command: &mut Command, name: &str) -> Result<(), String> {
+    let output = command
+        .output()
+        .map_err(|e| format!("failed to launch {name}: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "{name} exited with {}: {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn open_terminal(path: String, terminal_command: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        if let Some(mut command) = macos_terminal_app(&terminal_command, &path) {
+            return run_terminal_launcher(&mut command, &terminal_command);
+        }
+
+        #[cfg(target_os = "macos")]
+        let executable = macos_terminal_executable(&terminal_command);
+        #[cfg(not(target_os = "macos"))]
+        let executable = PathBuf::from(&terminal_command);
+
+        let mut command = Command::new(&executable);
+        command.args(terminal_args(
+            executable.to_str().unwrap_or(&terminal_command),
+            &path,
+        ));
+        if cfg!(target_os = "macos") && executable.ends_with("otty-cli") {
+            run_terminal_launcher(&mut command, "otty-cli")?;
+            // Otty's CLI creates the window without activating the app.
+            return run_terminal_launcher(
+                Command::new("/usr/bin/open").args(["-b", "io.appmakes.otty"]),
+                "Otty",
+            );
+        }
+        command
+            .spawn()
+            .map_err(|e| format!("failed to launch {terminal_command}: {e}"))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("failed to open terminal: {e}"))?
 }
 
 #[cfg(test)]
@@ -326,6 +434,8 @@ mod tests {
     use super::{
         cleanup_stale_temp_files_in, save_pasted_image, save_text_attachment, terminal_args,
     };
+    #[cfg(target_os = "macos")]
+    use super::{macos_terminal_app, macos_terminal_executable};
     use std::time::{Duration, SystemTime};
 
     #[test]
@@ -349,6 +459,17 @@ mod tests {
     }
 
     #[test]
+    fn terminal_args_uses_open_subcommand_for_otty() {
+        assert_eq!(
+            terminal_args(
+                "/Applications/Otty.app/Contents/MacOS/otty-cli",
+                "/some path"
+            ),
+            vec!["open".to_string(), "/some path".to_string()]
+        );
+    }
+
+    #[test]
     fn terminal_args_uses_open_app_terminal_for_macos() {
         assert_eq!(
             terminal_args("open", "/some/path"),
@@ -358,6 +479,62 @@ mod tests {
                 "/some/path".to_string()
             ]
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_resolves_the_installed_otty_alias() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("otty-cli");
+        let alias = dir.path().join("otty");
+        std::fs::write(&cli, "").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&cli, &alias).unwrap();
+
+        let executable = macos_terminal_executable(alias.to_str().unwrap());
+        assert_eq!(executable, cli.canonicalize().unwrap());
+        assert_eq!(
+            terminal_args(executable.to_str().unwrap(), "/some path"),
+            ["open", "/some path"],
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_keeps_legacy_open_on_path() {
+        assert!(macos_terminal_app("open", "/some path").is_none());
+        assert_eq!(
+            macos_terminal_executable("open"),
+            std::path::Path::new("open")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_terminal_apps_receive_the_worktree_directory() {
+        let path = "/some path/é & #+";
+        for (preset, bundle) in [
+            ("Terminal", "com.apple.Terminal"),
+            ("iTerm2", "com.googlecode.iterm2"),
+        ] {
+            let command = macos_terminal_app(preset, path).unwrap();
+            assert_eq!(command.get_program(), "/usr/bin/open");
+            assert!(command.get_args().eq(["-b", bundle, path]));
+        }
+
+        let command = macos_terminal_app("Warp", path).unwrap();
+        assert_eq!(command.get_program(), "/usr/bin/open");
+        let url = url::Url::parse(command.get_args().next().unwrap().to_str().unwrap()).unwrap();
+        assert!(url.as_str().contains("some%20path"));
+        assert!(!url.as_str().contains('+'));
+        assert_eq!(url.scheme(), "warp");
+        assert_eq!(url.host_str(), Some("action"));
+        assert_eq!(url.path(), "/new_window");
+        let (key, value) = url.query_pairs().next().unwrap();
+        assert_eq!(key, "path");
+        assert_eq!(value, path);
     }
 
     #[test]

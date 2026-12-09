@@ -23,6 +23,21 @@ function mockInvoke(
 const PLATFORM_DEFAULTS = {
   editor_command: "zeditor",
   terminal_command: "ghostty",
+  terminal_presets: ["alacritty", "ghostty", "kitty"],
+};
+
+const MACOS_DEFAULTS = {
+  editor_command: "zed",
+  terminal_command: "open",
+  terminal_presets: [
+    "alacritty",
+    "ghostty",
+    "iTerm2",
+    "kitty",
+    "Otty",
+    "Terminal",
+    "Warp",
+  ],
 };
 
 beforeEach(() => {
@@ -357,10 +372,7 @@ describe("SettingsPanel", () => {
     // the hardcoded Linux `zeditor`/`ghostty`, which would silently pin a Mac
     // to a terminal command it doesn't have.
     mockInvoke({
-      platform_defaults: async () => ({
-        editor_command: "zed",
-        terminal_command: "open",
-      }),
+      platform_defaults: async () => MACOS_DEFAULTS,
       save_settings: async () => undefined,
     });
     useStore.setState((s) => ({
@@ -384,6 +396,34 @@ describe("SettingsPanel", () => {
       expect(saved.editor_command).toBe("zed");
       expect(saved.terminal_command).toBe("open");
     });
+  });
+
+  it("offers macOS terminal presets while keeping the field editable", async () => {
+    mockInvoke({
+      platform_defaults: async () => MACOS_DEFAULTS,
+      save_settings: async () => undefined,
+    });
+    useStore.setState((s) => ({
+      settingsOpen: true,
+      settings: { ...s.settings, terminal_command: "open" },
+    }));
+    render(<SettingsPanel />);
+
+    const input = screen.getByRole<HTMLInputElement>("combobox", {
+      name: "Terminal command",
+    });
+    expect(input).toHaveValue("Terminal");
+    await vi.waitFor(() => {
+      expect(Array.from(input.list?.options ?? [], (o) => o.value)).toEqual(
+        MACOS_DEFAULTS.terminal_presets,
+      );
+    });
+
+    fireEvent.change(input, { target: { value: "Otty" } });
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+    await vi.waitFor(() =>
+      expect(useStore.getState().settings.terminal_command).toBe("Otty"),
+    );
   });
 
   it("never blanks the command fields when the platform defaults are unavailable", async () => {

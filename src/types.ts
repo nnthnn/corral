@@ -408,4 +408,5 @@ export interface RunTargets {
 export interface PlatformDefaults {
   editor_command: string;
   terminal_command: string;
+  terminal_presets: string[];
 }
