@@ -19,7 +19,7 @@ export type MergeButtonState =
   | { kind: "remove" }
   | { kind: "open_pr" }
   | { kind: "push_updates" }
-  | { kind: "merge_pr"; blocked: boolean };
+  | { kind: "merge_pr"; blocked: boolean; blockedByReview: boolean };
 
 /** The pieces `ChangesPane` needs to lay the header out as
  * PR controls | status text | action buttons. `note` is the muted reason
@@ -96,9 +96,20 @@ function mergeButtonState(
       if (st.ahead > 0 || dirty > 0) {
         return { kind: "push_updates" };
       }
+      // GitHub gates a merge on an outstanding required review just as hard as
+      // on a red check: `gh pr merge` would refuse, and its refusal ("not
+      // mergeable: reviews not approved") reads as corral being broken rather
+      // than GitHub's rule. So hide the action and say why, the way a failing
+      // check does (DEV-72). `review_decision` lives on the *status*
+      // (`PrInfo`), so a status-only sync still carries the fresh verdict —
+      // see `PrPane`'s note on DEV-84. Only `REVIEW_REQUIRED` blocks; an empty
+      // decision means the repo requires no review, and `APPROVED` is GitHub
+      // saying there is nothing left to wait for.
+      const blockedByReview = prInfo.review_decision === "REVIEW_REQUIRED";
       return {
         kind: "merge_pr",
-        blocked: checksAreBlocking(checks),
+        blocked: blockedByReview || checksAreBlocking(checks),
+        blockedByReview,
       };
     }
     return { kind: "open_pr" };
@@ -148,7 +159,9 @@ export function useMergeButtonContent(
     state.kind === "note"
       ? state.text
       : state.kind === "merge_pr" && state.blocked
-        ? checksBlockedNote(checks)
+        ? state.blockedByReview
+          ? "Approval required"
+          : checksBlockedNote(checks)
         : null;
 
   let action: ReactNode = null;
