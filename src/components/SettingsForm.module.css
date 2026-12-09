@@ -123,8 +123,13 @@
 
 /* The searchable label, styled like the `#settings-pane label` rows it
    replaced (muted, small, above the control). */
+/* The label names the setting and the `.hint` under it explains it, so they
+   must not read at the same weight — that is what made every row look like a
+   list of equally-important grey sentences. The label takes the body text
+   colour (still a step under a column heading, which is semibold), the hint
+   stays muted. */
 .fieldLabel {
-  @apply text-muted text-sub;
+  @apply text-text text-sub;
   padding: 0;
 }
 /* The match itself gets the themed highlight, not a browser-y yellow. */
