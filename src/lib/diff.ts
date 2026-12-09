@@ -2,7 +2,6 @@ import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { wtId } from "../utils";
 import { isImageFile, loadFileView } from "./files";
-import { invoke } from "./tauri";
 
 /** Which body the center "File" tab shows for an open path. There's only one
  * file tab (it was split into separate Diff and File tabs), and this is what
@@ -33,55 +32,23 @@ export async function openFileView(wt: Worktree, path: string): Promise<void> {
   const id = wtId(wt);
   const image = await isImageFile(path);
   // The user may have selected a different worktree, or opened another file,
-  // while we asked — same guard `openFile` uses, so a stale answer can't
-  // land on the wrong file.
+  // while we asked. Both have to be re-checked: the loaders below write
+  // `fileTab`, so without the path check a slow answer for file A would yank
+  // the tab back from the file the user actually clicked next.
   const s = useStore.getState();
-  if (s.selectedId !== id) return;
-  if (viewFor(s.changes, path, image) === "diff") {
-    await loadDiff(wt, path);
-  } else {
-    await loadFileView(wt, path);
-  }
+  if (s.selectedId !== id || s.fileTab?.path !== path) return;
+  // Both bodies are loaded through the same loader: it sets the tab, guards
+  // its own response, and fetches the side this view needs. Deciding the body
+  // here instead (and letting `loadDiff`/`loadFileView` each set the tab) left
+  // a window where a second open's tab could be overwritten.
+  await loadFileView(wt, path, viewFor(s.changes, path, image));
 }
 
 /** Opens `path`'s *diff* in the center File tab. Kept separate from
  * `openFileView` for callers that already know the file has text changes
  * (`stepDiff`, and tests that exercise a diff directly). */
 export async function openDiff(wt: Worktree, path: string): Promise<void> {
-  useStore.setState({ fileTab: { path }, activeTab: "file" });
-  await loadDiff(wt, path);
-}
-
-/** Fetches `path`'s unified diff into the open File tab. Assumes the tab
- * already points at `path`. */
-async function loadDiff(wt: Worktree, path: string): Promise<void> {
-  const id = wtId(wt);
-  useStore.setState({
-    fileTab: { path },
-    activeTab: "file",
-    diffContent: null,
-    diffError: null,
-    fileContent: null,
-    fileError: null,
-  });
-  // Compare the worktree too, not just the path: two worktrees can each have
-  // a `src/main.rs`, and `selectWorktree` clearing `fileTab` isn't enough when
-  // the same path is opened again in the new worktree before an in-flight
-  // fetch for the old one lands.
-  const isStillActive = () => {
-    const s = useStore.getState();
-    return s.selectedId === id && s.fileTab?.path === path;
-  };
-  try {
-    const diff = await invoke("file_diff", {
-      project: wt.project,
-      feature: wt.feature,
-      path,
-    });
-    if (isStillActive()) useStore.setState({ diffContent: diff });
-  } catch (err) {
-    if (isStillActive()) useStore.setState({ diffError: String(err) });
-  }
+  await loadFileView(wt, path, "diff");
 }
 
 /** Whether `path` is one of the Changes-list files, i.e. whether it has
@@ -115,5 +82,10 @@ export function stepDiff(delta: -1 | 1): void {
   const nextIdx = idx === -1 ? 0 : idx + delta;
   const target = files[nextIdx];
   if (!target) return;
+  // The walk moves the tab itself. `openFileView` only commits a load when
+  // the tab is already pointing at that path (its guard against a slow answer
+  // landing on a file the user has moved on from), so the tab has to be set
+  // first — otherwise a keypress would decide, set nothing, and be ignored.
+  useStore.setState({ fileTab: { path: target.path }, activeTab: "file" });
   openFileView(wt, target.path);
 }

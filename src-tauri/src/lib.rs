@@ -5,6 +5,7 @@ mod browser_host;
 mod browser_window;
 mod commands;
 mod conflict_poll;
+mod files_cache;
 mod hook_listener;
 mod idle_timeout;
 mod logging;
@@ -176,6 +177,7 @@ pub fn run() {
         .manage(commands::provision::Registry::default())
         .manage(commands::run::Registry::default())
         .manage(pr_poll::PrPollCache::default())
+        .manage(files_cache::FilesIndexCache::default())
         .manage(corral_core::caffeinate::InhibitGuard::default())
         .invoke_handler(tauri::generate_handler![
             commands::system::notify_icon,

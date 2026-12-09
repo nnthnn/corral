@@ -2,6 +2,7 @@
 //! and `corral_core::git`.
 
 use corral_core::worktree::{self, Worktree};
+use tauri::Manager;
 
 use super::StrErr;
 
@@ -79,14 +80,27 @@ pub fn revert_file(
     corral_core::git::revert_file(&wt, &path, old_path.as_deref()).str_err()
 }
 
+/// `async` + `spawn_blocking` (see `merge_worktree`): beyond listing the
+/// directory, building the [`crate::files_cache::FilesIndexCache`] entry runs
+/// `git` over the whole worktree, which is too much for the GTK main thread.
+/// The index itself is cached (see `files_cache`), so only the first expand
+/// pays for it.
 #[tauri::command]
-pub fn list_worktree_dir(
+pub async fn list_worktree_dir(
+    cache: tauri::State<'_, crate::files_cache::FilesIndexCache>,
     project: String,
     feature: String,
     path: String,
 ) -> Result<Vec<corral_core::files::FileEntry>, String> {
-    let wt = resolve(&project, &feature)?;
-    corral_core::files::list_dir(&wt, &path).str_err()
+    let cache = cache.inner().clone();
+    let key = corral_core::agent_session::key(&project, &feature);
+    tauri::async_runtime::spawn_blocking(move || {
+        let wt = resolve(&project, &feature)?;
+        let index = cache.get_or_build(&key, &wt);
+        corral_core::files::list_dir_in(&index, &wt, &path).str_err()
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -110,15 +124,25 @@ pub fn read_worktree_file(
 /// and stats the working tree, and this is invoked from the file-watcher on
 /// every relevant fs event — running it inline on the GTK main thread made
 /// file changes in a large worktree cause UI jank.
+///
+/// Also drops the worktree's cached [`crate::files_cache::FilesIndexCache`]
+/// entry: this is what the watcher calls when git metadata changes, and the
+/// Files tree's tracked/untracked/ignored split is derived from exactly that.
 #[tauri::command]
 pub async fn refresh_worktree_status(
+    cache: tauri::State<'_, crate::files_cache::FilesIndexCache>,
     project: String,
     feature: String,
 ) -> Result<Option<corral_core::git::GitStatus>, String> {
     let path = resolve(&project, &feature)?;
-    tauri::async_runtime::spawn_blocking(move || corral_core::git::status(&path).ok())
-        .await
-        .map_err(|e| e.to_string())
+    let cache = cache.inner().clone();
+    let key = corral_core::agent_session::key(&project, &feature);
+    tauri::async_runtime::spawn_blocking(move || {
+        cache.invalidate(&key);
+        corral_core::git::status(&path).ok()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -192,6 +216,10 @@ pub async fn remove_worktree(
 ) -> Result<(), String> {
     let key = corral_core::agent_session::key(&project, &feature);
     crate::commands::session::kill_session_best_effort(&app, &session_registry, &key);
+    // A future worktree can reuse this key; its Files tree must not inherit
+    // the removed one's git answers.
+    app.state::<crate::files_cache::FilesIndexCache>()
+        .invalidate(&key);
     crate::commands::provision::stop_and_remove(&provision_registry, &key);
     crate::commands::run::stop_and_remove(&run_registry, &key);
 

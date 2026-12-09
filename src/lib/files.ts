@@ -82,45 +82,67 @@ export async function isImageFile(path: string): Promise<boolean> {
   }
 }
 
-/** Opens (or refocuses) the "File" tab's *preview* body for `path` and loads
- * its content — the counterpart of `openDiff` in `lib/diff.ts`, including
- * the same stale-response guard for rapid successive clicks. Callers that
- * don't already know the file is a preview (the Changes list, the j/k walk)
- * should call `openFileView` instead, which picks the body. */
-export async function openFile(wt: Worktree, path: string): Promise<void> {
-  useStore.setState({ fileTab: { path }, activeTab: "file" });
-  await loadFileView(wt, path);
-}
-
-/** Fetches `path`'s previewable content into the open File tab. Assumes the
- * tab already points at `path`. */
-export async function loadFileView(wt: Worktree, path: string): Promise<void> {
+/** Opens (or refocuses) the "File" tab on `path` and loads its `body` — the
+ * one entry point both the Changes list and the Files tree go through (via
+ * `openFileView` in `lib/diff.ts`, which decides the body). `body` defaults
+ * to the preview, for callers that already know the file isn't diffable.
+ *
+ * The tab is set *before* fetching so the view can show its loading state,
+ * and every response is guarded on both the selected worktree and the path
+ * still being the open one: two worktrees can each have a `src/main.rs`, and
+ * a slower fetch for a file the user already left must not land. */
+export async function loadFileView(
+  wt: Worktree,
+  path: string,
+  body: "diff" | "preview" = "preview",
+): Promise<void> {
   const id = wtId(wt);
   useStore.setState({
     fileTab: { path },
     activeTab: "file",
+    // Clear both bodies' state: which one is showing is derived from
+    // `fileContent !== null` (diff when it's null), so a stale field from the
+    // previous file would show the wrong body under the new name.
     fileContent: null,
     fileError: null,
     diffContent: null,
     diffError: null,
   });
-  // Compare the worktree too — see `openDiff`'s equivalent guard: the same
-  // relative path can exist in two worktrees, so a path-only check can let a
-  // stale response from the previous worktree land.
   const isStillActive = () => {
     const s = useStore.getState();
     return s.selectedId === id && s.fileTab?.path === path;
   };
   try {
-    const content = await invoke("read_worktree_file", {
-      project: wt.project,
-      feature: wt.feature,
-      path,
-    });
-    if (isStillActive()) useStore.setState({ fileContent: content });
+    if (body === "diff") {
+      const diff = await invoke("file_diff", {
+        project: wt.project,
+        feature: wt.feature,
+        path,
+      });
+      if (isStillActive()) useStore.setState({ diffContent: diff });
+    } else {
+      const content = await invoke("read_worktree_file", {
+        project: wt.project,
+        feature: wt.feature,
+        path,
+      });
+      if (isStillActive()) useStore.setState({ fileContent: content });
+    }
   } catch (err) {
-    if (isStillActive()) useStore.setState({ fileError: String(err) });
+    if (!isStillActive()) return;
+    useStore.setState(
+      body === "diff" ? { diffError: String(err) } : { fileError: String(err) },
+    );
   }
+}
+
+/** Opens `path` in the File tab with an explicit body. */
+export async function openFile(
+  wt: Worktree,
+  path: string,
+  body: "diff" | "preview" = "preview",
+): Promise<void> {
+  await loadFileView(wt, path, body);
 }
 
 export { viewFor };

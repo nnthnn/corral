@@ -25,6 +25,16 @@ const wt: Worktree = {
   note: "",
 };
 
+/** The file tab's opener only lands when the tab is already pointing at the
+ * file being opened (that guard is what stops a slow answer from yanking the
+ * tab back). A test that simulates a click has to leave a placeholder tab
+ * behind, exactly as the real "click twice quickly" flow does. */
+function markOpened(path?: string) {
+  if (path) {
+    act(() => useStore.setState({ fileTab: { path }, activeTab: "file" }));
+  }
+}
+
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
   vi.mocked(invoke).mockReset();
@@ -110,6 +120,7 @@ describe("ChangesPane", () => {
       cmd === "is_image_file" ? false : "diff content") as never);
     render(<ChangesPane />);
     expect(screen.getByTitle("src/main.rs")).toBeInTheDocument();
+    markOpened("src/main.rs");
     fireEvent.click(screen.getByText("main.rs"));
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("file_diff", {
@@ -152,6 +163,7 @@ describe("ChangesPane", () => {
     });
     vi.mocked(invoke).mockResolvedValue("diff content");
     render(<ChangesPane />);
+    markOpened("src/lib.rs");
     fireEvent.click(screen.getByText("lib.rs"));
     await vi.waitFor(() =>
       expect(screen.getByText("lib.rs").closest(".change")).toHaveAttribute(
@@ -192,6 +204,7 @@ describe("ChangesPane", () => {
       throw new Error(`unexpected ${cmd}`);
     }) as never);
     render(<ChangesPane />);
+    markOpened("docs/logo.png");
     fireEvent.click(screen.getByText("logo.png"));
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("read_worktree_file", {
@@ -233,6 +246,7 @@ describe("ChangesPane", () => {
       cmd === "is_image_file" ? false : "diff content") as never);
     render(<ChangesPane />);
     // The header also shows a +3 total, so scope to the row's own stat.
+    markOpened("src/main.rs");
     fireEvent.click(
       within(document.querySelector(".changes-list") as HTMLElement).getByText(
         "+3",

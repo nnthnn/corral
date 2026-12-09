@@ -129,6 +129,37 @@ describe("openDiff", () => {
     expect(useStore.getState().activeTab).toBe("file");
   });
 
+  it("does not let a slow answer for an earlier file steal the tab", async () => {
+    // A was opened while the tab still pointed at it; by the time A's
+    // `is_image_file` answers, the user has clicked B. A must not reload over
+    // B — the tab it would write isn't the one the user is looking at.
+    let resolveA: (v: boolean) => void = () => {};
+    vi.mocked(invoke).mockImplementation(((
+      cmd: string,
+      args: { path: string },
+    ) => {
+      if (cmd === "is_image_file") {
+        return new Promise((r) => {
+          resolveA = r as (v: boolean) => void;
+        });
+      }
+      return Promise.resolve(`preview of ${args.path}`);
+    }) as never);
+
+    useStore.setState({ fileTab: { path: "a.rs" }, activeTab: "file" });
+    const first = openFileView(wt, "a.rs");
+    useStore.setState({ fileTab: { path: "b.rs" }, activeTab: "file" });
+    resolveA(false);
+    await first;
+
+    expect(useStore.getState().fileTab).toEqual({ path: "b.rs" });
+    expect(invoke).not.toHaveBeenCalledWith("read_worktree_file", {
+      project: "corral",
+      feature: "hulling",
+      path: "a.rs",
+    });
+  });
+
   it("opens an image's preview body instead of a diff", async () => {
     vi.mocked(invoke).mockImplementation((async (cmd: string) => {
       if (cmd === "is_image_file") return true;
@@ -136,6 +167,12 @@ describe("openDiff", () => {
         return { kind: "image", mime: "image/png", data: "aGk=" };
       throw new Error(`unexpected ${cmd}`);
     }) as never);
+    // The opener only commits when the tab already points at the file (its
+    // stale-response guard); a click leaves that placeholder behind.
+    useStore.setState({
+      fileTab: { path: "docs/logo.png" },
+      activeTab: "file",
+    });
     await openFileView(wt, "docs/logo.png");
     expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
     expect(invoke).toHaveBeenCalledWith("read_worktree_file", {

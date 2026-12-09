@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
@@ -304,6 +304,7 @@ describe("FileTree", () => {
     vi.mocked(invoke).mockImplementation((async (cmd: string) =>
       cmd === "is_image_file" ? false : { kind: "text", text: "hi" }) as never);
     render(<FileTree />);
+    act(() => useStore.setState({ fileTab: { path: "README.md" } }));
     fireEvent.click(screen.getByText("README.md"));
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("read_worktree_file", {
