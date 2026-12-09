@@ -8,7 +8,7 @@ import type {
 } from "../types";
 import { wtId } from "../utils";
 import { loadAll } from "./data";
-import { syncPr } from "./pr";
+import { syncPr, syncPrTracked } from "./pr";
 import { invoke } from "./tauri";
 import { showError, showSuccess } from "./toasts";
 
@@ -137,7 +137,7 @@ export async function mergePr(wt: Worktree): Promise<void> {
   } catch (err) {
     showError(`Merge failed: ${err}`, { sticky: true });
   } finally {
-    await syncPr(wt, { force: true });
+    await syncPrTracked(wt, { force: true });
     const stillMerging = new Set(useStore.getState().mergingPrIds);
     stillMerging.delete(id);
     useStore.setState({ mergingPrIds: stillMerging });
@@ -161,7 +161,7 @@ export async function markPrReady(wt: Worktree): Promise<void> {
   } catch (err) {
     showError(`Couldn't mark the PR ready: ${err}`, { sticky: true });
   } finally {
-    await syncPr(wt, { force: true });
+    await syncPrTracked(wt, { force: true });
     const stillMarking = new Set(useStore.getState().markingPrReadyIds);
     stillMarking.delete(id);
     useStore.setState({ markingPrReadyIds: stillMarking });

@@ -26,10 +26,11 @@ import {
 import { githubFor, githubPrHint } from "../lib/github";
 import {
   isLivePr,
-  prDetailsMissing,
+  prDetailsFetching,
+  prDetailsParkedFor,
   type ResolvedPr,
   resolvePr,
-  syncPr,
+  syncPrTracked,
 } from "../lib/pr";
 import { useStore } from "../store";
 import type {
@@ -414,25 +415,23 @@ interface LastSync {
  * reason about the rule without carrying a worktree id. */
 type LastSyncOutcome = Pick<LastSync, "statusFailed" | "noDetails">;
 
-/** What the header and the description/comments sections are entitled to say
- * about a PR whose `details` are `null`. Several states look identical in the
- * resolved record; what tells them apart is what the *refresh* said, and
- * whether anything is still fetching:
+/** What tells the states apart is what is (or isn't) still coming:
  *
- * - `missing`: a live PR exists but there are no details for it, nothing says
- *   the fetch failed, and the store still owes a fetch for this version of the
- *   PR (`prDetailsMissing`). A fetch is (still) on its way, so "Loading…" is
- *   honest.
- * - `failed`: a refresh ran and ended without details for the PR it shows —
- *   it errored while an older record still names a PR, or its own status read
- *   failed with nothing retained to fall back on; or no fetch is owed any
- *   more. The second half matters because the pane's own refresh is not the
- *   only fetcher: `usePrChecksPolling` retries the details, and when *that*
- *   read fails it parks the retry for `FAILED_DETAILS_BACKOFF_TICKS` without
- *   touching `LastSync`. A pane opened from a joined status-only read would
- *   otherwise sit on "Loading…" for the whole park, promising a load nothing
- *   is running. The one state that can't recover on its own gets its own
- *   caption instead of claiming to be loading forever.
+ * - `fetching`: the details are still on their way — a fetch is owed for this
+ *   version of the PR *and* something is actually running it or scheduled to:
+ *   the pane's own refresh, a manual Refresh the user pressed, a PR mutation
+ *   that forces a re-read, or the sidebar poll not having run its first tick
+ *   yet. "Loading…" is honest here.
+ * - `failed`: nothing is coming. Either a read ran and ended without details
+ *   for the PR it shows — it errored while an older record still names a PR,
+ *   or its own status read failed with nothing retained to fall back on — or
+ *   the only thing that could fetch them (`usePrChecksPolling`) retried, the
+ *   read failed, and the hook parked it for `FAILED_DETAILS_BACKOFF_TICKS`.
+ *   That second half is why this takes a `detailsFetch` rather than just
+ *   `prDetailsMissing`: the pane's own `LastSync` never hears about the hook's
+ *   reads, so a parked failure is invisible in `last`. The one state that
+ *   can't recover on its own gets its own caption instead of claiming to be
+ *   loading forever.
  * - `none`: nothing is owed — a confirmed "no PR" (`known && info === null`),
  *   or a merged/closed one whose details `resolvePr` withholds by design.
  * - `unknown`: nothing has heard anything yet.
@@ -442,20 +441,23 @@ type LastSyncOutcome = Pick<LastSync, "statusFailed" | "noDetails">;
  * PR, so it renders regardless of what the last refresh did.
  *
  * Pure, so the pane and its tests (and the review gallery) share one rule.
- * `fetchOwed` is `prDetailsMissing`'s answer — passed in rather than derived
- * here so this module stays free of store reads, and so a caller that has no
- * store (the preview gallery) can say "still owed" explicitly. */
+ * `detailsFetch` is `prDetailsFetching`'s answer — passed in rather than
+ * derived here so this module stays free of store reads, and so a caller that
+ * has no store (the preview gallery) can say "fetching" explicitly. */
 export type PrDetailsState =
   | "ready"
-  | "missing"
+  | "fetching"
   | "failed"
   | "none"
   | "unknown";
 
+/** One PR's details, as far as the pane's captions are concerned. */
+export type DetailsFetch = "fetching" | "failed" | "idle";
+
 export function prDetailsState(
   resolution: Pick<ResolvedPr, "info" | "details" | "known">,
   last: LastSyncOutcome | null,
-  fetchOwed = true,
+  detailsFetch: DetailsFetch = "fetching",
 ): PrDetailsState {
   if (resolution.details) return "ready";
   if (resolution.info && !isLivePr(resolution.info)) {
@@ -466,10 +468,11 @@ export function prDetailsState(
   }
   if (resolution.info) {
     if (last?.statusFailed || last?.noDetails) return "failed";
-    // Nothing will arrive for this version of the PR: the poll has parked or
-    // settled it, so "Loading…" would be a promise no one is keeping.
-    if (!fetchOwed) return "failed";
-    return "missing";
+    // Nothing is running for this version of the PR (the sidebar poll parked
+    // a failed retry, or nothing fetched the details at all), so "Loading…"
+    // would be a promise no one is keeping.
+    if (detailsFetch === "failed" || detailsFetch === "idle") return "failed";
+    return "fetching";
   }
   return resolution.known ? "none" : "unknown";
 }
@@ -561,7 +564,7 @@ export function PrPane({
   function refresh({ force = false }: { force?: boolean } = {}) {
     const seq = ++refreshSeq.current;
     setRefreshing(true);
-    Promise.all([syncPr(wt, { force }), fetchPrChecks(wt)]).then(
+    Promise.all([syncPrTracked(wt, { force }), fetchPrChecks(wt)]).then(
       ([pr, checksOk]) => {
         // A refresh superseded by a newer one says nothing about the pane's
         // current state: recording it would show an old activation's failure
@@ -591,8 +594,8 @@ export function PrPane({
         // is "the details are still on their way", not "the details failed":
         // the polling hook's own fetch supplies them, so captioning this as a
         // failure would put "Check your connection" over a healthy fetch.
-        // (`prDetailsState`'s `fetchOwed` is what says whether that fetch is
-        // still owed — a parked one falls back to "couldn't load".)
+        // (`prDetailsState`'s `detailsFetch` is what says whether anything is
+        // still coming — a parked poll falls back to "couldn't load".)
         const stillComing = !pr.wantDetails;
         const dropped = !pr.stored && !statusFailed;
         if (!dropped) {
@@ -629,25 +632,34 @@ export function PrPane({
   // effect above's fetch answers for this worktree.
   const last = lastSync?.id === id ? lastSync : null;
 
-  // Whether the store still owes a details fetch for this version of the PR —
-  // `prDetailsMissing` is the one rule the polling hook retries on, so the
-  // pane's "Loading…" and the hook's retry can't promise different things.
-  // Computed once: both the caption and the Comments column read it.
-  const fetchOwed = prDetailsMissing(wt, prByWtId);
+  // What the PR's details are doing — `prDetailsFetching` is the one rule for
+  // "is anything coming?", fed by three things the pane can't see on its own:
+  // the store's running-writer flag (other panes and the mutation paths),
+  // whether the sidebar poll parked a failed retry, and `prDetailsMissing`.
+  // Computed once: the caption, the title and the Comments column all read it.
+  const prDetailsRefreshing = useStore((s) => s.prDetailsRefreshing);
+  const prDetailsParked = useStore((s) => s.prDetailsParked);
+  const detailsFetch = prDetailsFetching(wt, prByWtId, prDetailsRefreshing, {
+    pollParked: prDetailsParkedFor(wt, prInfo, prDetailsParked),
+    // The pane's own last read ended without details, and nothing newer is
+    // running: `refreshSettled` + a cleared `prDetailsRefreshing` is exactly
+    // "a read was tried and gave up".
+    refreshSettled: !!(last?.statusFailed || last?.noDetails),
+  });
   const detailsState = prDetailsState(
     { info: prInfo, details, known: prKnown },
     last,
-    fetchOwed,
+    detailsFetch,
   );
   // Why there's no details card or comment list, in place of one — `null`
   // when there is nothing to say (nothing owed yet heard, a merged/closed PR
   // whose details are withheld by design, a confirmed "no PR", or a settled
   // "nothing" answer). `failed` names the recovery (Refresh, `gh` auth);
-  // `missing` is a fetch still on its way.
+  // `fetching` is a fetch still on its way.
   const detailsCaption =
     detailsState === "failed"
       ? "Couldn't load the description and comments. Check your connection and `gh` auth, then use Refresh."
-      : detailsState === "missing"
+      : detailsState === "fetching"
         ? "Loading the description and comments…"
         : null;
   // The description's own, shorter line for the same two states — "and
@@ -933,27 +945,24 @@ export function PrPane({
   //
   // Not derived from `detailsState`: that also reports `none` for a live PR
   // whose version was *already* answered with nothing (`PrEntry.pendingFor`),
-  // and the pane has no way to tell that apart from "nothing owed" here —
-  // while for a reopened PR whose mark was dropped it would read `missing`
-  // and say "Loading…" under a poll that has stopped asking. `prDetailsMissing`
-  // is the one rule for "is a details fetch owed", and `details` on a live PR
-  // is a real answer for this PR whose count is worth showing whether or not
-  // it's current.
+  // and the pane has no way to tell that apart from "nothing owed" here. The
+  // column asks the narrower question instead — is this PR's details record a
+  // real answer worth counting? — and falls back to `detailsState` for the
+  // "still coming or not" wording, so the two can't disagree about whether
+  // anything is on its way.
   //
-  // "Loading…" therefore means exactly "a fetch is still owed", i.e. the same
-  // `fetchOwed` predicate the polling hook retries on (`prDetailsMissing`):
-  // once `pendingFor` parks it, this column stops promising a load that will
-  // never happen and drops to `null`. The caption above reads the same value,
-  // so the two can't disagree about whether anything is coming.
-  // Letting `missing` win over a parked fetch here was the way to leave an
-  // infinite spinner on a PR the poll had given up on.
+  // "Loading…" therefore only appears while `detailsState` says a fetch is
+  // running (`prDetailsFetching`); once the sidebar poll parks a failed retry
+  // (or the record was answered and is simply not shown) this column stops
+  // promising a load that will never happen. The caption above reads the same
+  // state.
   const commentsCount = details
     ? `${comments.length} comment${comments.length === 1 ? "" : "s"}`
     : !isLivePr(prInfo)
       ? null
       : detailsState === "failed"
         ? "Couldn't load"
-        : fetchOwed
+        : detailsState === "fetching"
           ? "Loading…"
           : null;
   // Whether to draw a Comments column at all: one for a known count, one whose
@@ -1012,7 +1021,7 @@ export function PrPane({
             // coming at all (`resolvePr` withholds it), so it isn't loading
             // either.
             <h2 className="min-w-0 text-xl font-semibold leading-tight">
-              {detailsState === "missing" ? "Loading…" : "Pull request"}
+              {detailsState === "fetching" ? "Loading…" : "Pull request"}
               <span className="font-normal text-muted"> #{prInfo.number}</span>
             </h2>
           ) : (
