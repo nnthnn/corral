@@ -109,9 +109,8 @@ function Row({
   // so clicking one would only produce an error. Not expandable either — a
   // link to a directory would let the tree loop.
   //
-  // Symlinks deliberately don't take the row's git-state color: they render
-  // muted via `styles.symlink`, because what matters about them here is
-  // that they can't be opened.
+  // Symlinks keep their git-state color like any other entry; the dotted
+  // underline on the name is what marks them as links.
   const Icon = entry.is_symlink
     ? FolderSymlink
     : entry.is_dir
@@ -180,7 +179,7 @@ function Row({
         <span
           className={clsx(
             "flex flex-1 min-w-0 items-center gap-1.5 overflow-hidden",
-            entry.is_symlink ? styles.symlink : styles[entry.git_state],
+            styles[entry.git_state],
           )}
         >
           <Icon size={13} className="flex-none" />

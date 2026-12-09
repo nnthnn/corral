@@ -4,7 +4,8 @@
  * the icon, name and dot together so the whole entry reads as one thing.
  *
  * - tracked    → the normal text color
- * - symlink    → muted: it can't be opened here, so it steps back
+ * - symlink    → no color of its own: a dotted underline marks it (see
+ *                `.symlinkName`), so it keeps whatever git state it has
  * - untracked  → soft white (a step down from tracked): in the working tree,
  *                not yet in git. Legible, not alarming
  * - ignored    → the diff's context-line gray, so "not in git" reads like
@@ -15,9 +16,6 @@
   .tracked {
     color: var(--color-text);
   }
-  .symlink {
-    color: var(--color-muted);
-  }
   .untracked {
     @apply text-text/80;
   }
@@ -27,7 +25,8 @@
   }
 }
 
-/* A symlink is a link, not a file: dotted underline, which no git state uses. */
+/* A symlink is a link, not a file: dotted underline, the only marker it
+ * gets. It keeps its git-state color like any other entry. */
 .symlinkName {
   text-decoration: underline;
   text-decoration-style: dotted;
