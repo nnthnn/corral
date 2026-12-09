@@ -307,18 +307,45 @@ fn terminal_args(terminal_command: &str, path: &str) -> Vec<String> {
         .unwrap_or(terminal_command);
     match program_name {
         "kitty" => vec!["--directory".to_string(), path.to_string()],
+        "otty-cli" => vec!["open".to_string(), path.to_string()],
         "open" => vec!["-a".to_string(), "Terminal".to_string(), path.to_string()],
         _ => vec![format!("--working-directory={path}")],
     }
 }
 
 #[tauri::command]
-pub fn open_terminal(path: String, terminal_command: String) -> Result<(), String> {
-    std::process::Command::new(&terminal_command)
-        .args(terminal_args(&terminal_command, &path))
-        .spawn()
-        .map_err(|e| format!("failed to launch {terminal_command}: {e}"))?;
-    Ok(())
+pub async fn open_terminal(path: String, terminal_command: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut command = std::process::Command::new(&terminal_command);
+        command.args(terminal_args(&terminal_command, &path));
+        let launch_error = |e| format!("failed to launch {terminal_command}: {e}");
+
+        if cfg!(target_os = "macos")
+            && std::path::Path::new(&terminal_command).ends_with("otty-cli")
+        {
+            let result = command.output().map_err(launch_error)?;
+            let status = result.status;
+            if !status.success() {
+                let stderr = String::from_utf8_lossy(&result.stderr);
+                return Err(format!("otty-cli exited with {status}: {}", stderr.trim()));
+            }
+
+            // Otty's CLI creates the window without activating the app.
+            let output = std::process::Command::new("/usr/bin/open")
+                .args(["-b", "io.appmakes.otty"])
+                .output()
+                .map_err(|e| format!("failed to activate Otty: {e}"))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(format!("failed to activate Otty: {}", stderr.trim()));
+            }
+        } else {
+            command.spawn().map_err(launch_error)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("failed to open terminal: {e}"))?
 }
 
 #[cfg(test)]
@@ -345,6 +372,17 @@ mod tests {
         assert_eq!(
             terminal_args("kitty", "/some/path"),
             vec!["--directory".to_string(), "/some/path".to_string()]
+        );
+    }
+
+    #[test]
+    fn terminal_args_uses_open_subcommand_for_otty() {
+        assert_eq!(
+            terminal_args(
+                "/Applications/Otty.app/Contents/MacOS/otty-cli",
+                "/some path"
+            ),
+            vec!["open".to_string(), "/some path".to_string()]
         );
     }
 
