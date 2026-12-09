@@ -490,4 +490,16 @@ describe("SettingsPanel", () => {
       styles.saveBtnError,
     );
   });
+
+  // DEV-10: the diagnostics control used to be `ghost` (no border, no hover
+  // fill) with the icon flush against its label, so it read as body text.
+  it("renders Copy diagnostics as a bordered button with a spaced icon", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    const button = screen.getByRole("button", { name: /copy diagnostics/i });
+    expect(button).not.toHaveClass("ghost");
+    expect(button).toHaveClass(styles.diagnosticsButton);
+    expect(button.querySelector("svg")).toHaveClass(styles.diagnosticsIcon);
+  });
 });

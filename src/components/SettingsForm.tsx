@@ -801,11 +801,15 @@ export function SettingsForm() {
         <div className={styles.diagnostics}>
           <Button
             type="button"
-            variant="ghost"
+            className={styles.diagnosticsButton}
             onClick={copyDiagnostics}
             disabled={diagState === "copying"}
           >
-            {diagState === "copied" ? <Check size={14} /> : <Copy size={14} />}
+            {diagState === "copied" ? (
+              <Check size={14} className={styles.checkIcon} />
+            ) : (
+              <Copy size={14} className={styles.diagnosticsIcon} />
+            )}
             {diagState === "copying"
               ? "Collecting…"
               : diagState === "copied"

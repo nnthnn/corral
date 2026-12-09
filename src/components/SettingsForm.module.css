@@ -135,6 +135,22 @@
   border-top: 1px solid var(--color-border);
 }
 
+/* Outlined button, the same affordance as the other bordered actions in this
+   panel. Deliberately *not* the `ghost` variant it used to use: ghost never
+   draws a border, so a lone bordered-less icon+label in the hint copy read as
+   a run-on sentence rather than a control (DEV-10).
+
+   The icon needs its own margin because it is a bare `<svg>` next to the
+   label text — Tailwind's preflight zeroes the `<svg>`'s default margins, so
+   the two sat flush ("⧉Copy diagnostics"). Scoped to the icon, not
+   `.btn { gap }`, so "Collecting…" (no icon) stays centred. */
+.diagnosticsButton {
+  margin-top: 2px;
+}
+.diagnosticsIcon {
+  margin-right: 6px;
+}
+
 /* The GitHub section: a state row + actions + hint. Colocated because only
    this form renders it (the shared `.hint`/`.warn` copy still comes from the
    global sheet). */
