@@ -84,7 +84,9 @@ describe("DiffViewer", () => {
     const { container } = render(<DiffViewer />);
     expect(container.querySelector(".diff-line.ctx")).not.toBeNull();
 
-    fireEvent.click(screen.getByTitle("Hide unchanged lines"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Toggle unchanged lines" }),
+    );
 
     expect(container.querySelector(".diff-line.ctx")).toBeNull();
     expect(container.querySelector(".diff-line.add")).not.toBeNull();
@@ -97,7 +99,9 @@ describe("DiffViewer", () => {
       diffContent: " only context",
     });
     render(<DiffViewer />);
-    fireEvent.click(screen.getByTitle("Hide unchanged lines"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Toggle unchanged lines" }),
+    );
     expect(screen.getByText("No changed lines to show.")).toBeInTheDocument();
   });
 

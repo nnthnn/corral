@@ -18,6 +18,7 @@ import type { PlatformDefaults, Settings, SoundChoice } from "../types";
 import { Button } from "./Button";
 import { GithubSection } from "./GithubSection";
 import styles from "./SettingsForm.module.css";
+import { Tooltip } from "./Tooltip";
 
 type SaveState = "idle" | "saving" | "saved" | "error";
 
@@ -316,14 +317,16 @@ export function SettingsForm() {
     <form onSubmit={handleSubmit} className={styles.form}>
       <div className="settings-header">
         <div className="settings-title-row flex items-center gap-3">
-          <Button
-            variant="ghost"
-            square
-            title="Back (Esc)"
-            onClick={() => useStore.setState({ settingsOpen: false })}
-          >
-            <ArrowLeft size={16} />
-          </Button>
+          <Tooltip label="Back (Esc)">
+            <Button
+              variant="ghost"
+              square
+              aria-label="Back"
+              onClick={() => useStore.setState({ settingsOpen: false })}
+            >
+              <ArrowLeft size={16} />
+            </Button>
+          </Tooltip>
           <h2>Settings</h2>
           <kbd className="settings-esc-hint" title="Press Esc to close">
             Esc
@@ -696,15 +699,17 @@ export function SettingsForm() {
                     </option>
                   ))}
                 </select>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  icon
-                  title="Preview this sound"
-                  onClick={() => playSoundChoice(soundChoice)}
-                >
-                  <Volume2 size={14} />
-                </Button>
+                <Tooltip label="Preview this sound">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    icon
+                    aria-label="Preview this sound"
+                    onClick={() => playSoundChoice(soundChoice)}
+                  >
+                    <Volume2 size={14} />
+                  </Button>
+                </Tooltip>
               </span>
             </label>
             <p className="hint">

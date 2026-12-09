@@ -39,7 +39,9 @@ describe("MainHead", () => {
   it("shows a changes-pane toggle even when no worktree is selected", async () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
     render(<MainHead />);
-    fireEvent.click(screen.getByTitle("Toggle changes pane"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Toggle changes pane" }),
+    );
     expect(useStore.getState().settings.changes_collapsed).toBe(true);
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("save_settings", expect.anything()),
@@ -49,7 +51,7 @@ describe("MainHead", () => {
   it("shows a sidebar toggle even when no worktree is selected, and toggles sidebar_collapsed", async () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
     render(<MainHead />);
-    fireEvent.click(screen.getByTitle("Toggle sidebar"));
+    fireEvent.click(screen.getByRole("button", { name: "Toggle sidebar" }));
     expect(useStore.getState().settings.sidebar_collapsed).toBe(true);
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("save_settings", expect.anything()),
@@ -61,7 +63,9 @@ describe("MainHead", () => {
     render(<MainHead />);
     expect(screen.getByText("hulling")).toBeInTheDocument();
     expect(screen.queryByText("feat/hulling")).not.toBeInTheDocument();
-    expect(screen.getByTitle("Start agent")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Start agent" }),
+    ).toBeInTheDocument();
   });
 
   it("shows the title instead of the slug when a title is set", () => {
@@ -92,7 +96,7 @@ describe("MainHead", () => {
       last_summary: null,
     });
     render(<MainHead />);
-    fireEvent.click(screen.getByTitle("Start agent"));
+    fireEvent.click(screen.getByRole("button", { name: "Start agent" }));
     expect(invoke).toHaveBeenCalledWith("start_session", {
       project: "corral",
       feature: "hulling",
@@ -121,8 +125,12 @@ describe("MainHead", () => {
       ]),
     });
     render(<MainHead />);
-    expect(screen.getByTitle("Stop agent")).toBeInTheDocument();
-    expect(screen.queryByTitle("Start agent")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Stop agent" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Start agent" }),
+    ).not.toBeInTheDocument();
   });
 
   it("shows the Start/Resume button again a short while after stopping, even without the pointer ever leaving it", async () => {
@@ -151,7 +159,9 @@ describe("MainHead", () => {
     vi.useFakeTimers();
     try {
       render(<MainHead />);
-      expect(screen.getByTitle("Stop agent")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Stop agent" }),
+      ).toBeInTheDocument();
 
       act(() => {
         useStore.setState({
@@ -174,13 +184,17 @@ describe("MainHead", () => {
       });
       // Immediately after stopping, the real Start/Resume button is
       // suppressed (an invisible disabled placeholder sits in its place).
-      expect(screen.queryByTitle("Start agent")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Start agent" }),
+      ).not.toBeInTheDocument();
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(400);
       });
       // No mouseleave ever fired — the timer alone must clear it.
-      expect(screen.getByTitle("Start agent")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Start agent" }),
+      ).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
@@ -189,11 +203,21 @@ describe("MainHead", () => {
   it("renders Rename, Remove, New session, Zed, and Shell as icon-only buttons with tooltips", () => {
     useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
     render(<MainHead />);
-    expect(screen.getByTitle("Rename")).toBeInTheDocument();
-    expect(screen.getByTitle("Remove")).toBeInTheDocument();
-    expect(screen.getByTitle("New session")).toBeInTheDocument();
-    expect(screen.getByTitle("Open in Zed")).toBeInTheDocument();
-    expect(screen.getByTitle("Open terminal")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Rename worktree" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Remove worktree" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "New session" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Open in Zed" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Open terminal" }),
+    ).toBeInTheDocument();
     expect(screen.queryByText("Rename")).not.toBeInTheDocument();
     expect(screen.queryByText("Remove")).not.toBeInTheDocument();
     expect(screen.queryByText("New session")).not.toBeInTheDocument();
@@ -258,7 +282,9 @@ describe("MainHead GitHub warning", () => {
       github: slot("unauthenticated"),
     });
     render(<MainHead />);
-    fireEvent.click(screen.getByTitle(/GitHub CLI not signed in/));
+    fireEvent.click(
+      screen.getByRole("button", { name: /GitHub CLI not signed in/ }),
+    );
     // The explanation lives in the PR pane — reachable only by setting the
     // tab, since no PR means no PR tab.
     expect(useStore.getState().activeTab).toBe("pr");

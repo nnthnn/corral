@@ -727,6 +727,20 @@ see: matching was a plain substring, so killing session `abc` also killed
 
 ## Frontend conventions
 
+- **Tooltips go through `src/components/Tooltip.tsx`, never a native `title=` on
+  a control.** WebKit's native `title` waits ~1s, can't be themed, and renders
+  in the OS tooltip layer (often behind the window on this system). `Tooltip`
+  wraps a single trigger element (`<Button>` forwards its refs and spreads the
+  hover/focus handlers) and shows a themed label after a 250ms hover delay,
+  positioned by `@floating-ui/react` so it flips/shifts to stay on-screen and
+  renders in a portal so `overflow:hidden` ancestors don't clip it. It also
+  opens on keyboard focus and closes on Escape. `label` can be a `ReactNode`
+  and is reactive — a tooltip whose text changes (e.g. Hide/Show) updates
+  without remounting. Pass `label={null}` to disable.
+  - Icon-only buttons still get an `aria-label` (or visible text) for their
+    accessible name; tests query them by `getByRole("button", { name })`, not by
+    `title`. `title=` is still fine on non-interactive text (truncated paths,
+    status spans) where it's purely descriptive.
 - **Always use `clsx` for `className`, never string concatenation.** Enforced
   by a Biome GritQL plugin (`biome-plugins/no-classname-concat.grit`) that
   flags `className={... + ...}`.

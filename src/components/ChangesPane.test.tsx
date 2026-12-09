@@ -173,7 +173,7 @@ describe("ChangesPane", () => {
       },
     });
     render(<ChangesPane />);
-    fireEvent.click(screen.getByTitle("Copy path: src/main.rs"));
+    fireEvent.click(screen.getByRole("button", { name: "Copy path" }));
     expect(writeText).toHaveBeenCalledWith("src/main.rs");
     expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
   });
@@ -201,7 +201,7 @@ describe("ChangesPane", () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
     render(<ChangesPane />);
 
-    fireEvent.click(screen.getByTitle("Discard changes: src/main.rs"));
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
     expect(screen.getByText("Discard changes?")).toBeInTheDocument();
     expect(invoke).not.toHaveBeenCalledWith("revert_file", expect.anything());
 
@@ -238,7 +238,7 @@ describe("ChangesPane", () => {
       },
     });
     render(<ChangesPane />);
-    fireEvent.click(screen.getByTitle("Discard changes: src/main.rs"));
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
     expect(screen.getByText("Discard changes?")).toBeInTheDocument();
 
     act(() => useStore.setState({ selectedId: "corral/churning" }));
@@ -268,7 +268,7 @@ describe("ChangesPane", () => {
     });
     render(<ChangesPane />);
     expect(
-      screen.queryByTitle("Discard changes: src/main.rs"),
+      screen.queryByRole("button", { name: "Discard changes" }),
     ).not.toBeInTheDocument();
   });
 
@@ -294,7 +294,7 @@ describe("ChangesPane", () => {
     });
     render(<ChangesPane />);
     expect(
-      screen.getByTitle("Discard changes: src/main.rs"),
+      screen.getByRole("button", { name: "Discard changes" }),
     ).toBeInTheDocument();
   });
 
@@ -360,9 +360,11 @@ describe("ChangesPane", () => {
     // The work has landed: discarding a local edit could only lose work, and
     // copying/diffing stay available.
     expect(
-      screen.queryByTitle("Discard changes: src/main.rs"),
+      screen.queryByRole("button", { name: "Discard changes" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByTitle("Copy path: src/main.rs")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Copy path" }),
+    ).toBeInTheDocument();
   });
 
   it("still offers discard when a merged PR has post-merge edits", () => {
@@ -428,7 +430,7 @@ describe("ChangesPane", () => {
     });
     render(<ChangesPane />);
     expect(
-      screen.getByTitle("Discard changes: src/main.rs"),
+      screen.getByRole("button", { name: "Discard changes" }),
     ).toBeInTheDocument();
   });
 
@@ -476,7 +478,7 @@ describe("ChangesPane", () => {
       },
     });
     render(<ChangesPane />);
-    fireEvent.click(screen.getByTitle("Discard changes: src/main.rs"));
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
     expect(screen.getByText("Discard changes?")).toBeInTheDocument();
 
     act(() =>
@@ -750,7 +752,9 @@ describe("ChangesPane PR button", () => {
       ]),
     });
     render(<ChangesPane />);
-    expect(screen.getByTitle("Open PR in browser")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Open PR in browser" }),
+    ).toBeInTheDocument();
   });
 
   it("opens the PR url in the browser from the link", () => {
@@ -763,7 +767,7 @@ describe("ChangesPane PR button", () => {
       ]),
     });
     render(<ChangesPane />);
-    fireEvent.click(screen.getByTitle("Open PR in browser"));
+    fireEvent.click(screen.getByRole("button", { name: "Open PR in browser" }));
     expect(vi.mocked(openUrl)).toHaveBeenCalledWith(openPrInfo.url);
   });
 
@@ -774,7 +778,9 @@ describe("ChangesPane PR button", () => {
       changes: { base: "main", files: [] },
     });
     render(<ChangesPane />);
-    expect(screen.queryByTitle("Open PR in browser")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Open PR in browser" }),
+    ).not.toBeInTheDocument();
   });
 
   it("lays out PR controls, the blocked-checks note, then actions", () => {

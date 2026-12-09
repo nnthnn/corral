@@ -219,9 +219,11 @@ describe("PrPane", () => {
     expect(pr.syncPr).toHaveBeenLastCalledWith(wt, { force: false });
 
     await vi.waitFor(() =>
-      expect(screen.getByTitle("Refresh")).not.toBeDisabled(),
+      expect(
+        screen.getByRole("button", { name: "Refresh" }),
+      ).not.toBeDisabled(),
     );
-    fireEvent.click(screen.getByTitle("Refresh"));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(pr.syncPr).toHaveBeenCalledTimes(3);
     expect(pr.syncPr).toHaveBeenLastCalledWith(wt, { force: true });
   });
@@ -1097,11 +1099,13 @@ describe("PrPane", () => {
     // Let the mount-time refresh() settle (mocked fetches resolve to
     // `true`) so the refresh button isn't disabled when we click it.
     await vi.waitFor(() =>
-      expect(screen.getByTitle("Refresh")).not.toBeDisabled(),
+      expect(
+        screen.getByRole("button", { name: "Refresh" }),
+      ).not.toBeDisabled(),
     );
     vi.mocked(checks.fetchPrChecks).mockClear();
     vi.mocked(pr.syncPr).mockClear();
-    fireEvent.click(screen.getByTitle("Refresh"));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(checks.fetchPrChecks).toHaveBeenCalledWith(wt);
     expect(pr.syncPr).toHaveBeenCalledWith(wt, { force: true });
   });
@@ -1123,7 +1127,7 @@ describe("PrPane", () => {
 
     // Mount-time refresh() call is in flight — button already shows the
     // spinner and is disabled.
-    const refreshButton = screen.getByTitle("Refresh");
+    const refreshButton = screen.getByRole("button", { name: "Refresh" });
     expect(refreshButton).toBeDisabled();
     expect(
       refreshButton.querySelector("svg.lucide-refresh-cw"),
@@ -1393,7 +1397,7 @@ describe("PrPane", () => {
     // for its own reason, so each needs its own reason to stop.
     syncStores(PR_INFO, details);
     await act(async () => {
-      fireEvent.click(screen.getByTitle("Refresh"));
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     });
 
     await vi.waitFor(() =>
@@ -1434,7 +1438,7 @@ describe("PrPane", () => {
     );
 
     syncStores(PR_INFO, details);
-    fireEvent.click(screen.getByTitle("Refresh"));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await vi.waitFor(() =>
       expect(
         screen.queryAllByText(/Couldn't load the description/),

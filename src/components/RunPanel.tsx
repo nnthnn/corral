@@ -25,6 +25,7 @@ import type { RunTarget, RunTargets, Worktree } from "../types";
 import { wtId } from "../utils";
 import { Button } from "./Button";
 import styles from "./RunPanel.module.css";
+import { Tooltip } from "./Tooltip";
 
 /** Stable empty row for worktrees with no justfile/package scripts, so the
  * `targets` value doesn't get a new identity on every render. */
@@ -378,19 +379,28 @@ export function RunPanel({ wt }: { wt: Worktree }) {
           onChange={(e) => setCommand(e.target.value)}
         />
         {running ? (
-          <Button variant="ghost" icon title="Stop run" onClick={handleStop}>
-            <Square size={14} />
-          </Button>
+          <Tooltip label="Stop run">
+            <Button
+              variant="ghost"
+              icon
+              aria-label="Stop run"
+              onClick={handleStop}
+            >
+              <Square size={14} />
+            </Button>
+          </Tooltip>
         ) : (
-          <Button
-            variant="primary"
-            icon
-            title="Run"
-            disabled={!command.trim()}
-            onClick={handleRun}
-          >
-            <Play size={14} />
-          </Button>
+          <Tooltip label="Run">
+            <Button
+              variant="primary"
+              icon
+              aria-label="Run"
+              disabled={!command.trim()}
+              onClick={handleRun}
+            >
+              <Play size={14} />
+            </Button>
+          </Tooltip>
         )}
       </div>
       {targets.targets.length > 0 && (

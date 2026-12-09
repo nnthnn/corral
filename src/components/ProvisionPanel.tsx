@@ -23,6 +23,7 @@ import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { wtId } from "../utils";
 import { Button } from "./Button";
+import { Tooltip } from "./Tooltip";
 
 /** The Setup tab's content for the currently selected worktree — a read-only
  * xterm.js terminal streaming the worktree's post-create setup command (e.g.
@@ -228,19 +229,28 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
           {title}
         </span>
         {state?.running ? (
-          <Button variant="ghost" icon title="Stop setup" onClick={handleStop}>
-            <Square size={14} />
-          </Button>
+          <Tooltip label="Stop setup">
+            <Button
+              variant="ghost"
+              icon
+              aria-label="Stop setup"
+              onClick={handleStop}
+            >
+              <Square size={14} />
+            </Button>
+          </Tooltip>
         ) : (
-          <Button
-            variant="primary"
-            icon
-            title="Re-run setup"
-            disabled={!hasCommand}
-            onClick={handleRerun}
-          >
-            <RotateCw size={14} />
-          </Button>
+          <Tooltip label="Re-run setup">
+            <Button
+              variant="primary"
+              icon
+              aria-label="Re-run setup"
+              disabled={!hasCommand}
+              onClick={handleRerun}
+            >
+              <RotateCw size={14} />
+            </Button>
+          </Tooltip>
         )}
       </div>
       <div className="relative flex-1 min-h-0 mx-2 mb-2 mt-2">

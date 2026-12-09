@@ -18,6 +18,7 @@ import { useMergeButtonContent } from "./MergeButton";
 import { PathLabel } from "./PathLabel";
 import { RebaseButton } from "./RebaseButton";
 import { ResizeHandle } from "./ResizeHandle";
+import { Tooltip } from "./Tooltip";
 
 function CheckIcon() {
   return (
@@ -53,28 +54,31 @@ function ChangesHeaderActions({
     <>
       {prInfo && (
         <div className="changes-pr-controls flex items-center gap-0.5 shrink-0">
-          <Button
-            variant="ghost"
-            title={`Open PR #${prInfo.number} tab`}
-            onClick={() => useStore.setState({ activeTab: "pr" })}
-          >
-            PR #{prInfo.number}
-          </Button>
-          <Button
-            variant="ghost"
-            icon
-            title="Open PR in browser"
-            onClick={() => openUrl(prInfo.url)}
-          >
-            <ExternalLink size={16} />
-          </Button>
+          <Tooltip label={`Open PR #${prInfo.number} tab`}>
+            <Button
+              variant="ghost"
+              onClick={() => useStore.setState({ activeTab: "pr" })}
+            >
+              PR #{prInfo.number}
+            </Button>
+          </Tooltip>
+          <Tooltip label="Open PR in browser">
+            <Button
+              variant="ghost"
+              icon
+              aria-label="Open PR in browser"
+              onClick={() => openUrl(prInfo.url)}
+            >
+              <ExternalLink size={16} />
+            </Button>
+          </Tooltip>
         </div>
       )}
       <div className="changes-action-note flex-1 min-w-0">
         {note && (
-          <span className="block truncate text-muted text-label" title={note}>
-            {note}
-          </span>
+          <Tooltip label={note}>
+            <span className="block truncate text-muted text-label">{note}</span>
+          </Tooltip>
         )}
       </div>
       <div className="changes-action-buttons flex items-center gap-1.5 shrink-0">
@@ -332,33 +336,37 @@ export function ChangesPane() {
                           )}
                         </span>
                         <span className="col-start-1 row-start-1 flex items-center gap-0.5 opacity-0 pointer-events-none transition-opacity duration-100 group-hover:opacity-100 group-hover:pointer-events-auto">
-                          <Button
-                            variant="ghost"
-                            square
-                            className="size-5 text-muted"
-                            title={`Copy path: ${f.path}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              writeText(f.path).catch((err) =>
-                                showError(`Wouldn't copy the path: ${err}`),
-                              );
-                            }}
-                          >
-                            <Copy size={11} />
-                          </Button>
-                          {!merged && f.dirty && (
+                          <Tooltip label={`Copy path: ${f.path}`}>
                             <Button
                               variant="ghost"
                               square
-                              className="size-5 text-muted hover:text-danger"
-                              title={`Discard changes: ${f.path}`}
+                              className="size-5 text-muted"
+                              aria-label="Copy path"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setRevertPath(f.path);
+                                writeText(f.path).catch((err) =>
+                                  showError(`Wouldn't copy the path: ${err}`),
+                                );
                               }}
                             >
-                              <Undo2 size={11} />
+                              <Copy size={11} />
                             </Button>
+                          </Tooltip>
+                          {!merged && f.dirty && (
+                            <Tooltip label={`Discard changes: ${f.path}`}>
+                              <Button
+                                variant="ghost"
+                                square
+                                className="size-5 text-muted hover:text-danger"
+                                aria-label="Discard changes"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setRevertPath(f.path);
+                                }}
+                              >
+                                <Undo2 size={11} />
+                              </Button>
+                            </Tooltip>
                           )}
                         </span>
                       </>

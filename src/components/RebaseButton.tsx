@@ -5,6 +5,7 @@ import { useStore } from "../store";
 import type { PrInfo, Worktree } from "../types";
 import { isMergeComplete, wtId } from "../utils";
 import { Button } from "./Button";
+import { Tooltip } from "./Tooltip";
 
 type RebaseButtonState =
   | { kind: "hidden" }
@@ -89,14 +90,15 @@ export function RebaseButton({
   }
   if (mode === "chat") {
     return (
-      <Button
-        variant="ghost"
-        disabled={!base}
-        title={base ? undefined : "Couldn't detect a base branch"}
-        onClick={() => base && askClaudeToRebase(wt, base)}
-      >
-        Rebase
-      </Button>
+      <Tooltip label={base ? undefined : "Couldn't detect a base branch"}>
+        <Button
+          variant="ghost"
+          disabled={!base}
+          onClick={() => base && askClaudeToRebase(wt, base)}
+        >
+          Rebase
+        </Button>
+      </Tooltip>
     );
   }
   if (rebasing) {

@@ -2,6 +2,7 @@ import { X } from "lucide-react";
 import { closeWindow } from "../lib/window-chrome";
 import { useStore } from "../store";
 import { Button } from "./Button";
+import { Tooltip } from "./Tooltip";
 
 /**
  * Fallback close-only control for window managers that don't draw their
@@ -20,15 +21,17 @@ export function WindowControls() {
 
   return (
     <div className="fixed top-0 right-0 z-50 flex items-center">
-      <Button
-        variant="ghost"
-        square
-        className="window-close-btn"
-        title="Close Corral"
-        onClick={() => closeWindow()}
-      >
-        <X size={14} />
-      </Button>
+      <Tooltip label="Close Corral" placement="left">
+        <Button
+          variant="ghost"
+          square
+          className="window-close-btn"
+          aria-label="Close Corral"
+          onClick={() => closeWindow()}
+        >
+          <X size={14} />
+        </Button>
+      </Tooltip>
     </div>
   );
 }

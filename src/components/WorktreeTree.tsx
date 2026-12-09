@@ -25,6 +25,7 @@ import {
 import { Button } from "./Button";
 import { Highlight } from "./Highlight";
 import { ProjectIcon } from "./ProjectIcon";
+import { Tooltip } from "./Tooltip";
 import { WorktreeRow } from "./WorktreeRow";
 
 type DragOver = { project: string; side: "before" | "after" };
@@ -230,34 +231,38 @@ export function WorktreeTree() {
             </span>
           </div>
           <div className="flex items-center gap-1 flex-none">
-            <Button
-              variant="ghost"
-              square
-              className="opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity duration-100 text-muted hover:text-text"
-              title={`Provisioning settings for ${project}`}
-              onClick={() => openProjectSettingsDialog(project)}
-            >
-              <Settings size={14} />
-            </Button>
-            <Button
-              variant="ghost"
-              square
-              className={clsx(
-                "text-muted hover:text-text",
-                worktreeNudgeTarget === project && "project-add-nudge",
-              )}
-              title={`New feature in ${project}`}
-              data-project-add={project}
-              onClick={() =>
-                createWorktree(project).catch((err) =>
-                  showError(
-                    `Couldn't build the pen. Check the path and try again. (${err})`,
-                  ),
-                )
-              }
-            >
-              <Plus size={14} />
-            </Button>
+            <Tooltip label={`Provisioning settings for ${project}`}>
+              <Button
+                variant="ghost"
+                square
+                className="opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity duration-100 text-muted hover:text-text"
+                aria-label={`Provisioning settings for ${project}`}
+                onClick={() => openProjectSettingsDialog(project)}
+              >
+                <Settings size={14} />
+              </Button>
+            </Tooltip>
+            <Tooltip label={`New feature in ${project}`}>
+              <Button
+                variant="ghost"
+                square
+                className={clsx(
+                  "text-muted hover:text-text",
+                  worktreeNudgeTarget === project && "project-add-nudge",
+                )}
+                aria-label={`New feature in ${project}`}
+                data-project-add={project}
+                onClick={() =>
+                  createWorktree(project).catch((err) =>
+                    showError(
+                      `Couldn't build the pen. Check the path and try again. (${err})`,
+                    ),
+                  )
+                }
+              >
+                <Plus size={14} />
+              </Button>
+            </Tooltip>
           </div>
         </div>
         {rows}

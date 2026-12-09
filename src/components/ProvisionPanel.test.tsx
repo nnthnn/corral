@@ -83,14 +83,14 @@ describe("ProvisionPanel", () => {
     expect(
       screen.getByText(/No setup command configured for corral/),
     ).toBeInTheDocument();
-    expect(screen.getByTitle("Re-run setup")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Re-run setup" })).toBeDisabled();
   });
 
   it("shows a 'hasn't run' empty state with a usable Re-run before any output", () => {
     render(<ProvisionPanel wt={wt} />);
     expect(screen.getByText("Setup hasn't run")).toBeInTheDocument();
     expect(screen.getByText(/No setup output yet/)).toBeInTheDocument();
-    expect(screen.getByTitle("Re-run setup")).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Re-run setup" })).toBeEnabled();
   });
 
   it("reattaches retained backend output on mount", async () => {
@@ -184,7 +184,9 @@ describe("ProvisionPanel", () => {
       ).toBeInTheDocument(),
     );
     expect(screen.queryByText(/went down/)).not.toBeInTheDocument();
-    expect(screen.queryByTitle("Stop setup")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Stop setup" }),
+    ).not.toBeInTheDocument();
   });
 
   it("replays the full backlog into a fresh terminal on mount", () => {
@@ -216,7 +218,7 @@ describe("ProvisionPanel", () => {
     );
     render(<ProvisionPanel wt={wt} />);
 
-    fireEvent.click(screen.getByTitle("Re-run setup"));
+    fireEvent.click(screen.getByRole("button", { name: "Re-run setup" }));
 
     expect(invoke).toHaveBeenCalledWith("rerun_provision", {
       project: "corral",
@@ -241,7 +243,7 @@ describe("ProvisionPanel", () => {
     );
     render(<ProvisionPanel wt={wt} />);
 
-    fireEvent.click(screen.getByTitle("Re-run setup"));
+    fireEvent.click(screen.getByRole("button", { name: "Re-run setup" }));
 
     await waitFor(() =>
       expect(useStore.getState().toasts).toEqual([
@@ -267,7 +269,9 @@ describe("ProvisionPanel", () => {
       ]),
     });
     const { rerender } = render(<ProvisionPanel wt={wt} />);
-    expect(screen.queryByTitle("Stop setup")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Stop setup" }),
+    ).not.toBeInTheDocument();
 
     useStore.setState({
       provisioning: new Map([
@@ -278,7 +282,9 @@ describe("ProvisionPanel", () => {
       ]),
     });
     rerender(<ProvisionPanel wt={wt} />);
-    expect(screen.getByTitle("Stop setup")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Stop setup" }),
+    ).toBeInTheDocument();
   });
 
   it("stops a running setup command", () => {
@@ -290,7 +296,7 @@ describe("ProvisionPanel", () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
     render(<ProvisionPanel wt={wt} />);
 
-    fireEvent.click(screen.getByTitle("Stop setup"));
+    fireEvent.click(screen.getByRole("button", { name: "Stop setup" }));
 
     expect(invoke).toHaveBeenCalledWith("stop_provision", {
       key: "corral/weeding",
@@ -310,7 +316,7 @@ describe("ProvisionPanel", () => {
     );
     render(<ProvisionPanel wt={wt} />);
 
-    fireEvent.click(screen.getByTitle("Stop setup"));
+    fireEvent.click(screen.getByRole("button", { name: "Stop setup" }));
 
     await waitFor(() =>
       expect(useStore.getState().toasts).toEqual([

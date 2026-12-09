@@ -132,7 +132,7 @@ export function WorktreeRow({
           variant="ghost-danger"
           square
           className="col-start-1 row-start-1 text-muted opacity-0 pointer-events-none transition-opacity duration-100 group-hover:opacity-100 group-hover:pointer-events-auto hover:text-danger"
-          title={`Remove ${id}`}
+          aria-label={`Remove ${id}`}
           onClick={(e) => {
             e.stopPropagation();
             onRemove(wt);

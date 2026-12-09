@@ -16,6 +16,7 @@ import { runningSessionCount, useStore } from "../store";
 import { formatBytes } from "../utils";
 import { Button } from "./Button";
 import { ResizeHandle } from "./ResizeHandle";
+import { Tooltip } from "./Tooltip";
 import { WorktreeTree } from "./WorktreeTree";
 
 export function toggleSidebar(): void {
@@ -65,52 +66,64 @@ export function Sidebar() {
           Projects
         </span>
         <div className="flex gap-1">
-          <Button
-            variant="ghost"
-            icon
-            className="size-7 p-0 flex items-center justify-center"
-            title="Command palette (Ctrl/Cmd K)"
-            onClick={() => useStore.setState({ paletteOpen: true })}
-          >
-            <Search size={14} />
-          </Button>
-          <Button
-            variant="ghost"
-            icon
-            active={attentionOnly}
-            className="size-7 p-0 flex items-center justify-center"
-            title="Show only worktrees waiting at the gate"
-            onClick={() => useStore.setState({ attentionOnly: !attentionOnly })}
-          >
-            <Bell size={14} />
-          </Button>
-          <Button
-            variant="ghost"
-            icon
-            className="size-7 p-0 flex items-center justify-center"
-            title="Refresh"
-            onClick={() => loadAll()}
-          >
-            <RefreshCw size={14} />
-          </Button>
-          <Button
-            variant="ghost"
-            icon
-            className="size-7 p-0 flex items-center justify-center"
-            title="New project"
-            onClick={() => openNewProjectDialog()}
-          >
-            <FolderGit2 size={14} />
-          </Button>
-          <Button
-            variant="ghost"
-            icon
-            className="size-7 p-0 flex items-center justify-center"
-            title="Add project"
-            onClick={() => void addProject()}
-          >
-            <FolderPlus size={14} />
-          </Button>
+          <Tooltip label="Command palette (Ctrl/Cmd K)">
+            <Button
+              variant="ghost"
+              icon
+              className="size-7 p-0 flex items-center justify-center"
+              aria-label="Command palette"
+              onClick={() => useStore.setState({ paletteOpen: true })}
+            >
+              <Search size={14} />
+            </Button>
+          </Tooltip>
+          <Tooltip label="Show only worktrees waiting at the gate">
+            <Button
+              variant="ghost"
+              icon
+              active={attentionOnly}
+              className="size-7 p-0 flex items-center justify-center"
+              aria-label="Show only worktrees waiting"
+              onClick={() =>
+                useStore.setState({ attentionOnly: !attentionOnly })
+              }
+            >
+              <Bell size={14} />
+            </Button>
+          </Tooltip>
+          <Tooltip label="Refresh">
+            <Button
+              variant="ghost"
+              icon
+              className="size-7 p-0 flex items-center justify-center"
+              aria-label="Refresh"
+              onClick={() => loadAll()}
+            >
+              <RefreshCw size={14} />
+            </Button>
+          </Tooltip>
+          <Tooltip label="New project">
+            <Button
+              variant="ghost"
+              icon
+              className="size-7 p-0 flex items-center justify-center"
+              aria-label="New project"
+              onClick={() => openNewProjectDialog()}
+            >
+              <FolderGit2 size={14} />
+            </Button>
+          </Tooltip>
+          <Tooltip label="Add project">
+            <Button
+              variant="ghost"
+              icon
+              className="size-7 p-0 flex items-center justify-center"
+              aria-label="Add project"
+              onClick={() => void addProject()}
+            >
+              <FolderPlus size={14} />
+            </Button>
+          </Tooltip>
         </div>
       </div>
       <div className="sidebar-filter pt-2 px-2">
@@ -148,21 +161,22 @@ export function Sidebar() {
           <span className="text-label text-muted">{runningCount} running</span>
         )}
         {memoryUsage !== null && (
-          <span
-            className="font-mono text-label text-muted opacity-70"
-            title="Total memory: corral + all agent processes"
-          >
-            {formatBytes(memoryUsage)}
-          </span>
+          <Tooltip label="Total memory: corral + all agent processes">
+            <span className="font-mono text-label text-muted opacity-70">
+              {formatBytes(memoryUsage)}
+            </span>
+          </Tooltip>
         )}
-        <Button
-          variant="ghost"
-          square
-          title="Settings (Ctrl/Cmd ,)"
-          onClick={() => useStore.setState({ settingsOpen: true })}
-        >
-          <Settings size={16} />
-        </Button>
+        <Tooltip label="Settings (Ctrl/Cmd ,)">
+          <Button
+            variant="ghost"
+            square
+            aria-label="Settings"
+            onClick={() => useStore.setState({ settingsOpen: true })}
+          >
+            <Settings size={16} />
+          </Button>
+        </Tooltip>
       </footer>
       {!sidebarCollapsed && (
         <ResizeHandle

@@ -16,6 +16,7 @@ import { wtId } from "../utils";
 import { BullSpinner } from "./BullSpinner";
 import { LassoSpinner } from "./LassoSpinner";
 import { WagonWheelSpinner } from "./spinners";
+import { Tooltip } from "./Tooltip";
 
 const NAV_CLASS =
   "tab-bar flex gap-1 pt-1.5 px-3 border-b border-border bg-surface";
@@ -101,31 +102,34 @@ export function TabBar() {
               {id === "pr" ? `PR #${prInfo?.number}` : TAB_LABEL[id]}
             </span>
             {closable && (
-              <button
-                type="button"
-                className="tab-close bg-transparent border-none cursor-pointer opacity-60 rounded-sm px-1 flex items-center hover:opacity-100 hover:bg-surface-2/80 ml-2 -mr-3"
-                title="Close tab"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeTab(id);
-                }}
-              >
-                <X size={13} />
-              </button>
+              <Tooltip label="Close tab">
+                <button
+                  type="button"
+                  className="tab-close bg-transparent border-none cursor-pointer opacity-60 rounded-sm px-1 flex items-center hover:opacity-100 hover:bg-surface-2/80 ml-2 -mr-3"
+                  aria-label="Close tab"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeTab(id);
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              </Tooltip>
             )}
           </div>
         );
       })}
       {githubWhy && !prInfo && (
-        <button
-          type="button"
-          title="GitHub features aren't available — open the explanation"
-          onClick={() => useStore.setState({ activeTab: "pr" })}
-          className="ml-auto inline-flex min-w-0 cursor-pointer items-center gap-1.5 border-none bg-transparent pl-3 text-left text-sub text-warning [font:inherit] hover:text-text"
-        >
-          <GitPullRequest size={13} className="shrink-0" />
-          <span className="truncate">{githubHeadline(githubWhy)}</span>
-        </button>
+        <Tooltip label="GitHub features aren't available — open the explanation">
+          <button
+            type="button"
+            onClick={() => useStore.setState({ activeTab: "pr" })}
+            className="ml-auto inline-flex min-w-0 cursor-pointer items-center gap-1.5 border-none bg-transparent pl-3 text-left text-sub text-warning [font:inherit] hover:text-text"
+          >
+            <GitPullRequest size={13} className="shrink-0" />
+            <span className="truncate">{githubHeadline(githubWhy)}</span>
+          </button>
+        </Tooltip>
       )}
     </nav>
   );
