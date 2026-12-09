@@ -552,23 +552,57 @@ describe("SettingsPanel", () => {
     expect(saved.terminal_command).not.toBe("");
   });
 
-  it("shows a saving/saved sequence on the Save button, then reverts", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+  it("stays on Save instead of flashing a saved state", async () => {
     useStore.setState({ settingsOpen: true });
-    mockInvoke({ save_settings: async () => undefined });
+    let resolveSave: (() => void) | undefined;
+    mockInvoke({
+      save_settings: () =>
+        new Promise<unknown>((resolve) => {
+          resolveSave = () => resolve(undefined);
+        }),
+    });
     render(<SettingsPanel />);
 
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
-    await screen.findByText("Saved");
+    // In flight: the label says so and the button is disabled, which is the
+    // only motion left now that the pop/tint/shake animations are gone.
+    expect(await screen.findByText("Saving…")).toBeVisible();
+    expect(screen.getByRole("button", { name: /saving/i })).toBeDisabled();
 
-    vi.advanceTimersByTime(1500);
+    resolveSave?.();
     await vi.waitFor(() =>
-      expect(screen.getByRole("button", { name: /save/i })).toHaveTextContent(
-        "Save",
-      ),
+      expect(screen.getByRole("button", { name: "Save" })).toBeEnabled(),
     );
+    // No lingering "Saved" — there is nothing between idle and the next edit.
+    expect(screen.queryByText("Saved")).not.toBeInTheDocument();
+  });
 
-    vi.useRealTimers();
+  it("saves on Ctrl/Cmd+S, including from inside a field", async () => {
+    useStore.setState({ settingsOpen: true });
+    const save = vi.fn(async () => undefined);
+    mockInvoke({ save_settings: save });
+    render(<SettingsPanel />);
+
+    // Scrollback (unlike the font sizes, which go through SessionManager) is
+    // a plain field written straight into the settings blob.
+    const scrollback = screen.getByLabelText("Scrollback buffer (KB)");
+    act(() => {
+      fireEvent.change(scrollback, { target: { value: "512" } });
+    });
+    fireEvent.keyDown(scrollback, { key: "s", ctrlKey: true });
+
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(useStore.getState().settings.scrollback_kb).toBe(512);
+  });
+
+  it("saves on Cmd+S too", async () => {
+    useStore.setState({ settingsOpen: true });
+    const save = vi.fn(async () => undefined);
+    mockInvoke({ save_settings: save });
+    render(<SettingsPanel />);
+
+    fireEvent.keyDown(window, { key: "s", metaKey: true });
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
   });
 
   it("marks the Save button with an error state on save failure", async () => {
@@ -581,11 +615,8 @@ describe("SettingsPanel", () => {
     render(<SettingsPanel />);
 
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
-    await screen.findByText("Error: disk full");
-
-    expect(screen.getByRole("button", { name: /save/i })).toHaveClass(
-      styles.saveBtnError,
-    );
+    // The error message is the feedback; the Save button no longer animates.
+    expect(await screen.findByText("Error: disk full")).toBeVisible();
   });
 
   // DEV-10: the diagnostics control used to be `ghost` (no border, no hover

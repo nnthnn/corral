@@ -20,7 +20,11 @@ import { GithubSection } from "./GithubSection";
 import styles from "./SettingsForm.module.css";
 import { Tooltip } from "./Tooltip";
 
-type SaveState = "idle" | "saving" | "saved" | "error";
+/** The Save button's own state. There is no "saved" value: a successful save
+ * is confirmed by the error line staying empty, and by closing the panel — the
+ * button flashing "Saved" for a second and then flipping back added motion
+ * without adding information. */
+type SaveState = "idle" | "saving";
 
 /** Settings' two pages. "General" is everything a new user adjusts in the
  * first week; "Advanced" holds the once-ever (or never) controls — integrations
@@ -381,6 +385,10 @@ export function SettingsForm() {
   const searching = searchNow.trim() !== "";
   const [error, setError] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("idle");
+  /** Guards a double-save: the button disables itself, but the shortcut and a
+   * fast second Enter don't. A ref, not `saveState`, because the guard has to
+   * be true the instant a save starts, not one render later. */
+  const savingRef = useRef(false);
   // `noMatches` reads the DOM, so it must be measured *after* the fields have
   // re-filtered — a value computed during render is one keystroke behind.
   // `noMatches` and `hiddenGroups` read the DOM, so they are measured after
@@ -496,12 +504,16 @@ export function SettingsForm() {
     : null;
   const defaultTerminal = platformDefaults?.terminal_command ?? "ghostty";
 
-  async function handleSubmit(e: FormEvent) {
+  /** Save the form. Called from the submit button, Enter in a field, and
+   * Ctrl/Cmd+S — so it takes the event optionally rather than requiring one. */
+  async function save(e?: FormEvent | KeyboardEvent) {
     // Fields can be required and not on screen (the other page, or filtered
     // out by search), and a native validation bubble would then focus an
     // invisible control instead of saving. The values are validated below and
     // clamped on the way in anyway, so opt out and report in place.
-    e.preventDefault();
+    e?.preventDefault();
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaveState("saving");
     const trimmedWorktreesRoot = worktreesRoot.trim();
     if (
@@ -512,8 +524,8 @@ export function SettingsForm() {
       )
     ) {
       setError("Worktrees root must be an absolute path or start with ~");
-      setSaveState("error");
-      setTimeout(() => setSaveState("idle"), 1500);
+      savingRef.current = false;
+      setSaveState("idle");
       return;
     }
     const s = useStore.getState();
@@ -604,14 +616,30 @@ export function SettingsForm() {
       // state any longer than necessary.
       setLinearApiKey("");
       setError(null);
-      setSaveState("saved");
-      setTimeout(() => setSaveState("idle"), 1500);
+      setSaveState("idle");
+      savingRef.current = false;
     } catch (err) {
       setError(String(err));
-      setSaveState("error");
-      setTimeout(() => setSaveState("idle"), 1500);
+      setSaveState("idle");
+      savingRef.current = false;
     }
   }
+
+  // Ctrl/Cmd+S saves from anywhere in Settings, including while a field has
+  // focus — which is the shortcut's whole point. Capture phase on `window` so
+  // it beats the webview's own save-page handling.
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() !== "s") return;
+      e.preventDefault();
+      void save();
+    }
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+    // `save` closes over every field's state, so this re-binds on each render
+    // rather than capturing a stale draft.
+  });
 
   // The window can be refocused straight into Settings (a WM keybind, or the
   // app relaunching with it open), and `useSuspendHoverOnBlur` leaves the
@@ -625,7 +653,13 @@ export function SettingsForm() {
   }, []);
 
   return (
-    <form onSubmit={handleSubmit} className={styles.form} noValidate>
+    <form
+      onSubmit={(e) => {
+        void save(e);
+      }}
+      className={styles.form}
+      noValidate
+    >
       <div className="settings-header">
         <div className="settings-title-row flex items-center gap-3">
           <h2>Settings</h2>
@@ -671,24 +705,13 @@ export function SettingsForm() {
           <Button
             type="submit"
             variant="primary"
-            className={clsx(
-              styles.saveBtn,
-              saveState === "error" && styles.saveBtnError,
-              saveState === "saved" && styles.saveBtnSuccess,
-            )}
+            className={styles.saveBtn}
             disabled={saveState === "saving"}
           >
             {saveState === "saving" && (
               <Loader2 size={14} className="animate-spin" />
             )}
-            {saveState === "saved" && (
-              <Check size={14} className={styles.checkIcon} />
-            )}
-            {saveState === "saving"
-              ? "Saving…"
-              : saveState === "saved"
-                ? "Saved"
-                : "Save"}
+            {saveState === "saving" ? "Saving…" : "Save"}
           </Button>
         </div>
       </div>
