@@ -376,6 +376,49 @@ describe("SettingsPanel", () => {
     ).toBeTruthy();
   });
 
+  it("shows a save error on whichever page is open", () => {
+    useStore.setState({ settingsOpen: true });
+    mockInvoke({
+      save_settings: async () => {
+        throw new Error("disk full");
+      },
+    });
+    render(<SettingsPanel />);
+
+    // Start on Advanced, then save: the error used to render inside General's
+    // panel, invisible from here.
+    act(() => {
+      fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    return screen.findByText("Error: disk full").then((error) => {
+      expect(error).toBeVisible();
+    });
+  });
+
+  it("starts from the whole form again when reopened", () => {
+    useStore.setState({ settingsOpen: true });
+    const { rerender } = render(<SettingsPanel />);
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Search settings"), {
+        target: { value: "harness" },
+      });
+    });
+
+    act(() => {
+      useStore.setState({ settingsOpen: false });
+    });
+    rerender(<SettingsPanel />);
+    act(() => {
+      useStore.setState({ settingsOpen: true });
+    });
+    rerender(<SettingsPanel />);
+
+    expect(
+      (screen.getByLabelText("Search settings") as HTMLInputElement).value,
+    ).toBe("");
+  });
+
   it("has a single Cancel button, in the header", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);

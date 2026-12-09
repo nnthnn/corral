@@ -166,6 +166,16 @@ export function matchSetting(
 let searchQuery = "";
 const searchSubscribers = new Set<() => void>();
 
+export function setSettingsSearch(next: string): void {
+  setSearchQuery(next);
+}
+
+/** The current query, for callers that reset it on open (see
+ * `SettingsPanel`). */
+export function settingsSearchValue(): string {
+  return searchQuery;
+}
+
 function setSearchQuery(next: string) {
   searchQuery = next;
   for (const notify of searchSubscribers) notify();
@@ -476,6 +486,10 @@ export function SettingsForm() {
   const defaultTerminal = platformDefaults?.terminal_command ?? "ghostty";
 
   async function handleSubmit(e: FormEvent) {
+    // Fields can be required and not on screen (the other page, or filtered
+    // out by search), and a native validation bubble would then focus an
+    // invisible control instead of saving. The values are validated below and
+    // clamped on the way in anyway, so opt out and report in place.
     e.preventDefault();
     setSaveState("saving");
     const trimmedWorktreesRoot = worktreesRoot.trim();
@@ -600,7 +614,7 @@ export function SettingsForm() {
   }, []);
 
   return (
-    <form onSubmit={handleSubmit} className={styles.form}>
+    <form onSubmit={handleSubmit} className={styles.form} noValidate>
       <div className="settings-header">
         <div className="settings-title-row flex items-center gap-3">
           <h2>Settings</h2>
@@ -1346,8 +1360,11 @@ export function SettingsForm() {
               />
             </div>
           </div>
-          {error && <p className="error">{error}</p>}
         </fieldset>
+        {/* Both live outside the two panels: an error from the Save button
+            applies whichever page is on screen, and the no-match note is the
+            answer to the header's search box. */}
+        {error && <p className="error">{error}</p>}
         {searching && noMatches && (
           <p className={styles.noResults}>No settings match “{searchNow}”.</p>
         )}
