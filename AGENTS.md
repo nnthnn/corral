@@ -743,6 +743,28 @@ see: matching was a plain substring, so killing session `abc` also killed
     accessible name; tests query them by `getByRole("button", { name })`, not by
     `title`. `title=` is still fine on non-interactive text (truncated paths,
     status spans) where it's purely descriptive.
+- **Open a dialog or a panel with `{open ? <Thing /> : null}` — never by
+  leaving it mounted and gating on `open` inside it.** A component that stays
+  mounted while "closed" keeps every field, query, selection and error it was
+  last showing in its own state, and nothing resets them unless someone
+  remembered to write a reset. Settings did exactly this: an edit abandoned
+  with Cancel reappeared on the next open, which reads as a silent save
+  (`SettingsPanel` now keys the form per open to force the remount). Mounting
+  on open also means the component reads fresh store data on its first render
+  instead of whatever it captured the first time it was shown.
+  - **Exceptions are fine when the component's own identity has to survive
+    being closed, and each one should say why in a comment.** Mounting per open
+    throws away the component's whole state — including things that aren't a
+    draft: a native `<dialog>` open/modal transition, a scroll position a
+    short-lived reopen should restore, or state that has to react to a store
+    change *while* the thing is closed. Three still gate internally today:
+    `CommandPalette` (reruns its own reset per open), `LinearIssueDialog` (its
+    render-phase reset also copes with a key being added while it's open), and
+    the four native-`<dialog>` modals (*Delete*, *Rename*, *RemoveProject*,
+    *ProjectSettings*), which are uncontrolled DOM shown through
+    `useDialogRef`. Don't add another without a stated reason.
+  - A panel wrapper may stay mounted to own layout and `hidden`; the rule
+    applies to its contents.
 - **Always use `clsx` for `className`, never string concatenation.** Enforced
   by a Biome GritQL plugin (`biome-plugins/no-classname-concat.grit`) that
   flags `className={... + ...}`.
