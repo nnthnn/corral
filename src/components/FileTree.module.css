@@ -22,8 +22,7 @@
     color: var(--color-text);
   }
   .untracked {
-    color: var(--color-decorative);
-    color: color-mix(in srgb, var(--color-decorative) 70%, var(--color-text));
+    color: color-mix(in srgb, var(--color-decorative) 55%, var(--color-text));
   }
   .ignored,
   .not_a_repo {
@@ -31,7 +30,9 @@
   }
 }
 
-/* A symlink is a link, not a file: underlined, which no git state uses. */
+/* A symlink is a link, not a file: underlined, which no git state uses.
+ * Links are inert in the tree (the preview commands don't follow them), so
+ * the row also dims and loses its hover affordance — see `Row`. */
 .symlink {
   text-decoration: underline;
   text-decoration-style: dotted;

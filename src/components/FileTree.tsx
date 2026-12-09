@@ -10,7 +10,6 @@ import {
   FileJson,
   FileLock,
   FileSpreadsheet,
-  FileSymlink,
   FileText,
   FileVideo,
   Folder,
@@ -92,12 +91,6 @@ function iconForFile(name: string): LucideIcon {
   return ICON_BY_EXTENSION[ext] ?? File;
 }
 
-/** Files get the generic link glyph: Lucide ships one symlink icon, and the
- * arrow on it is what distinguishes a link at a glance. */
-function symlinkIconForFile(): LucideIcon {
-  return FileSymlink;
-}
-
 function Row({
   wt,
   entry,
@@ -110,19 +103,20 @@ function Row({
   const key = dirKey(wt, entry.path);
   const expanded = useStore((s) => s.expandedDirs.has(key));
   const active = useStore((s) => s.fileTab?.path === entry.path);
-  // A symlink's arrow-form icon says "this is a link", while the file/folder
-  // it points at still decides which glyph it gets. Links are opened like
-  // files, never expanded: the backend lists the link itself, not the target.
+  // A symlink's arrow-form icon says "this is a link". Links are inert: the
+  // preview commands refuse them (see `resolve_within`, which rejects a
+  // listing that escapes the worktree root, and links are never followed),
+  // so clicking one would only produce an error. Not expandable either — a
+  // link to a directory would let the tree loop.
   const Icon = entry.is_symlink
-    ? entry.is_dir
-      ? FolderSymlink
-      : symlinkIconForFile()
+    ? FolderSymlink
     : entry.is_dir
       ? Folder
       : iconForFile(entry.name);
 
   function handleActivate() {
-    if (!entry.is_dir || entry.is_symlink) {
+    if (entry.is_symlink) return;
+    if (!entry.is_dir) {
       openFileView(wt, entry.path);
       return;
     }
@@ -144,12 +138,22 @@ function Row({
        * row, which makes the same call. */}
       <div
         className={clsx(
-          "file-row w-full flex items-center gap-1.5 py-1 px-1.5 rounded-md hover:bg-surface-2 cursor-pointer font-mono text-caption",
+          "file-row w-full flex items-center gap-1.5 py-1 px-1.5 rounded-md font-mono text-caption",
+          entry.is_symlink
+            ? // Inert: no hover affordance, no keyboard activation.
+              "cursor-default opacity-80"
+            : "hover:bg-surface-2 cursor-pointer",
           active && "bg-surface-2",
         )}
         style={{ paddingLeft: `${6 + depth * 14}px` }}
         role="button"
-        tabIndex={0}
+        tabIndex={entry.is_symlink ? -1 : 0}
+        aria-disabled={entry.is_symlink || undefined}
+        title={
+          entry.is_symlink
+            ? `${entry.name} — symlink (open through your editor)`
+            : undefined
+        }
         onClick={handleActivate}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {

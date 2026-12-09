@@ -129,7 +129,7 @@ describe("FileTree", () => {
     expect(screen.getByTitle("Ignored by git")).toBeInTheDocument();
   });
 
-  it("renders a symlink as a link: link glyph, dotted underline, opens as a file", async () => {
+  it("renders a symlink as an inert link, never loading its target", () => {
     useStore.setState({
       fileTree: new Map([
         [
@@ -146,20 +146,27 @@ describe("FileTree", () => {
         ],
       ]),
     });
-    vi.mocked(invoke).mockImplementation((async (cmd: string) =>
-      cmd === "is_image_file" ? false : { kind: "text", text: "x" }) as never);
     render(<FileTree />);
+    const row = screen.getByText("dirlink").closest(".file-row") as HTMLElement;
     expect(screen.getByText("dirlink").className).toContain(styles.symlink);
-    fireEvent.click(screen.getByText("dirlink"));
-    // Opened, not expanded into a (possibly looping) directory listing.
-    await vi.waitFor(() =>
-      expect(useStore.getState().fileTab).toEqual({ path: "dirlink" }),
+    expect(row).toHaveAttribute("aria-disabled", "true");
+    expect(row).toHaveAttribute("tabindex", "-1");
+    expect(row).toHaveAttribute(
+      "title",
+      "dirlink — symlink (open through your editor)",
     );
-    expect(invoke).not.toHaveBeenCalledWith("list_worktree_dir", {
-      project: "corral",
-      feature: "hulling",
-      path: "dirlink",
-    });
+
+    // Neither expands (no directory listing) nor opens a preview.
+    fireEvent.click(row);
+    expect(useStore.getState().fileTab).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith(
+      "list_worktree_dir",
+      expect.objectContaining({ path: "dirlink" }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "read_worktree_file",
+      expect.anything(),
+    );
   });
 
   it("fetches a directory's listing on first expand", () => {
