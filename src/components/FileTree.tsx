@@ -152,24 +152,28 @@ function Row({
         ) : (
           <span className="w-3 flex-none" />
         )}
-        <Icon
-          size={13}
-          className={clsx("flex-none", styles[entry.git_state])}
-        />
-        <span className="flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
-          {entry.name}
+        <span
+          className={clsx(
+            "flex flex-1 min-w-0 items-center gap-1.5 overflow-hidden",
+            styles[entry.git_state],
+          )}
+        >
+          <Icon size={13} className="flex-none" />
+          <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+            {entry.name}
+          </span>
+          {entry.git_state === "untracked" || entry.git_state === "ignored" ? (
+            <span
+              className={styles.mark}
+              title={
+                entry.git_state === "untracked"
+                  ? "Untracked — not in git yet"
+                  : "Ignored by git"
+              }
+              aria-hidden="true"
+            />
+          ) : null}
         </span>
-        {entry.git_state === "untracked" || entry.git_state === "ignored" ? (
-          <span
-            className={clsx(styles.mark, styles[entry.git_state])}
-            title={
-              entry.git_state === "untracked"
-                ? "Untracked — not in git yet"
-                : "Ignored by git"
-            }
-            aria-hidden="true"
-          />
-        ) : null}
       </div>
       {entry.is_dir && expanded && (
         <DirContents wt={wt} path={entry.path} depth={depth + 1} />

@@ -109,6 +109,12 @@ describe("FileTree", () => {
     // Only the not-in-git states get the dot marker.
     const dots = document.querySelectorAll(`.${styles.mark}`);
     expect(dots).toHaveLength(2);
+    // The state class sits on the entry's content element, so the icon *and*
+    // the name inherit one color. (Unit tests get class-name proxies, so this
+    // asserts placement, not the computed color.)
+    expect(
+      screen.getByText("a.txt").parentElement?.className,
+    ).toContain(styles.tracked);
     expect(screen.getByTitle("Untracked — not in git yet")).toBeInTheDocument();
     expect(screen.getByTitle("Ignored by git")).toBeInTheDocument();
   });
