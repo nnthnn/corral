@@ -6,6 +6,7 @@ import { type DiffLineKind, languageForPath, splitDiff } from "../lib/diffView";
 import { highlightCode } from "../lib/highlight";
 import { useStore } from "../store";
 import { Button } from "./Button";
+import { Tooltip } from "./Tooltip";
 
 /** Above this many raw diff lines, per-line syntax highlighting is skipped
  * (lines still get their add/del/ctx coloring) so opening a huge diff doesn't
@@ -85,34 +86,42 @@ export function DiffViewer() {
           {diffTab?.path ?? ""}
         </p>
         <div className="diff-tools flex items-center gap-1 pr-2">
-          <Button
-            variant="ghost"
-            square
-            title="Previous file (k / ↑)"
-            onClick={() => stepDiff(-1)}
-          >
-            <ChevronUp size={14} />
-          </Button>
-          <Button
-            variant="ghost"
-            square
-            title="Next file (j / ↓)"
-            onClick={() => stepDiff(1)}
-          >
-            <ChevronDown size={14} />
-          </Button>
-          <Button
-            variant="ghost"
-            square
-            active={hideUnchanged}
-            aria-pressed={hideUnchanged}
-            title={
+          <Tooltip label="Previous file (k / ↑)">
+            <Button
+              variant="ghost"
+              square
+              aria-label="Previous file"
+              onClick={() => stepDiff(-1)}
+            >
+              <ChevronUp size={14} />
+            </Button>
+          </Tooltip>
+          <Tooltip label="Next file (j / ↓)">
+            <Button
+              variant="ghost"
+              square
+              aria-label="Next file"
+              onClick={() => stepDiff(1)}
+            >
+              <ChevronDown size={14} />
+            </Button>
+          </Tooltip>
+          <Tooltip
+            label={
               hideUnchanged ? "Show unchanged lines" : "Hide unchanged lines"
             }
-            onClick={() => setHideUnchanged((v) => !v)}
           >
-            <EyeOff size={14} />
-          </Button>
+            <Button
+              variant="ghost"
+              square
+              active={hideUnchanged}
+              aria-pressed={hideUnchanged}
+              aria-label="Toggle unchanged lines"
+              onClick={() => setHideUnchanged((v) => !v)}
+            >
+              <EyeOff size={14} />
+            </Button>
+          </Tooltip>
         </div>
       </div>
       <pre

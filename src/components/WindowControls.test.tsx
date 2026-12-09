@@ -24,7 +24,9 @@ describe("WindowControls", () => {
   it("renders only a Close button when custom chrome is needed", () => {
     useStore.setState({ needsCustomChrome: true });
     render(<WindowControls />);
-    expect(screen.getByTitle("Close Corral")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Close Corral" }),
+    ).toBeInTheDocument();
     expect(screen.queryByTitle("Minimize")).not.toBeInTheDocument();
     expect(screen.queryByTitle("Maximize")).not.toBeInTheDocument();
   });
@@ -32,7 +34,7 @@ describe("WindowControls", () => {
   it("calls closeWindow when the close button is clicked", async () => {
     useStore.setState({ needsCustomChrome: true });
     render(<WindowControls />);
-    await userEvent.click(screen.getByTitle("Close Corral"));
+    await userEvent.click(screen.getByRole("button", { name: "Close Corral" }));
     expect(closeWindow).toHaveBeenCalled();
   });
 });

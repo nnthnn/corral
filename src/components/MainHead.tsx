@@ -39,6 +39,7 @@ import type { Worktree } from "../types";
 import { worktreeTitle, wtId } from "../utils";
 import { Button } from "./Button";
 import { toggleSidebar } from "./Sidebar";
+import { Tooltip } from "./Tooltip";
 
 const HEADER_CLASS =
   "main-head flex items-center gap-3 py-2 px-4 border-b border-border bg-surface h-12";
@@ -57,36 +58,46 @@ function toggleChanges(): void {
 function SidebarToggle() {
   const sidebarCollapsed = useStore((s) => s.settings.sidebar_collapsed);
   return (
-    <Button
-      variant="ghost"
-      square
-      title="Toggle sidebar"
-      onClick={toggleSidebar}
+    <Tooltip
+      label={`${sidebarCollapsed ? "Show" : "Hide"} sidebar`}
+      placement="bottom"
     >
-      {sidebarCollapsed ? (
-        <PanelLeftOpen size={16} />
-      ) : (
-        <PanelLeftClose size={16} />
-      )}
-    </Button>
+      <Button
+        variant="ghost"
+        square
+        aria-label="Toggle sidebar"
+        onClick={toggleSidebar}
+      >
+        {sidebarCollapsed ? (
+          <PanelLeftOpen size={16} />
+        ) : (
+          <PanelLeftClose size={16} />
+        )}
+      </Button>
+    </Tooltip>
   );
 }
 
 function ChangesToggle() {
   const changesCollapsed = useStore((s) => s.settings.changes_collapsed);
   return (
-    <Button
-      variant="ghost"
-      square
-      title="Toggle changes pane"
-      onClick={toggleChanges}
+    <Tooltip
+      label={`${changesCollapsed ? "Show" : "Hide"} changes pane`}
+      placement="bottom"
     >
-      {changesCollapsed ? (
-        <PanelRightOpen size={16} />
-      ) : (
-        <PanelRightClose size={16} />
-      )}
-    </Button>
+      <Button
+        variant="ghost"
+        square
+        aria-label="Toggle changes pane"
+        onClick={toggleChanges}
+      >
+        {changesCollapsed ? (
+          <PanelRightOpen size={16} />
+        ) : (
+          <PanelRightClose size={16} />
+        )}
+      </Button>
+    </Tooltip>
   );
 }
 
@@ -128,24 +139,28 @@ function GithubWarning({ wt }: { wt: Worktree }) {
   const prKnown = useStore((s) => prRecordKnown(wt, s.prByWtId));
   const why = githubPrHint(cap, wt, prKnown);
   if (!why) return null;
+  const headline = githubHeadline(why) ?? "GitHub features aren't available";
   return (
     <div className="flex items-center gap-1">
-      <Button
-        variant="ghost"
-        icon
-        title={`${githubHeadline(why)} — open the explanation`}
-        onClick={() => useStore.setState({ activeTab: "pr" })}
-      >
-        <TriangleAlert size={16} className="text-warning" />
-      </Button>
-      <Button
-        variant="ghost"
-        className="px-2 py-1 text-sub text-warning"
-        title="Install or sign in to the GitHub CLI"
-        onClick={openGithubSettings}
-      >
-        Configure
-      </Button>
+      <Tooltip label={headline}>
+        <Button
+          variant="ghost"
+          icon
+          aria-label={headline}
+          onClick={() => useStore.setState({ activeTab: "pr" })}
+        >
+          <TriangleAlert size={16} className="text-warning" />
+        </Button>
+      </Tooltip>
+      <Tooltip label="Install or sign in to the GitHub CLI">
+        <Button
+          variant="ghost"
+          className="px-2 py-1 text-sub text-warning"
+          onClick={openGithubSettings}
+        >
+          Configure
+        </Button>
+      </Tooltip>
     </div>
   );
 }
@@ -199,14 +214,16 @@ function MainHeadActions({
       </div>
       <div className="head-actions ml-auto flex gap-1.5 items-center shrink-0">
         {running ? (
-          <Button
-            variant="ghost"
-            icon
-            title="Stop agent"
-            onClick={() => stopAgent(id)}
-          >
-            <Square size={16} />
-          </Button>
+          <Tooltip label="Stop agent">
+            <Button
+              variant="ghost"
+              icon
+              aria-label="Stop agent"
+              onClick={() => stopAgent(id)}
+            >
+              <Square size={16} />
+            </Button>
+          </Tooltip>
         ) : suppressStart ? (
           <Button
             disabled
@@ -221,81 +238,99 @@ function MainHeadActions({
             )}
           </Button>
         ) : starting ? (
-          <Button disabled icon title="Starting…">
-            <Loader2 size={16} className="animate-spin" />
-          </Button>
+          <Tooltip label="Starting…">
+            <Button disabled icon aria-label="Starting">
+              <Loader2 size={16} className="animate-spin" />
+            </Button>
+          </Tooltip>
         ) : (
           <>
-            <Button
-              icon
-              title={agentButtonLabel(wt)}
-              onClick={() => startAgent(wt)}
-            >
-              {wt.has_resumable_session ? (
-                <StepForward size={16} />
-              ) : (
-                <Play size={16} />
-              )}
-            </Button>
-            <Button
-              variant="ghost"
-              icon
-              title="New session"
-              onClick={() => startAgent(wt, true)}
-            >
-              <Plus size={16} />
-            </Button>
+            <Tooltip label={agentButtonLabel(wt)}>
+              <Button
+                icon
+                aria-label={agentButtonLabel(wt)}
+                onClick={() => startAgent(wt)}
+              >
+                {wt.has_resumable_session ? (
+                  <StepForward size={16} />
+                ) : (
+                  <Play size={16} />
+                )}
+              </Button>
+            </Tooltip>
+            <Tooltip label="New session">
+              <Button
+                variant="ghost"
+                icon
+                aria-label="New session"
+                onClick={() => startAgent(wt, true)}
+              >
+                <Plus size={16} />
+              </Button>
+            </Tooltip>
           </>
         )}
         <GithubWarning wt={wt} />
-        <Button
-          variant="ghost"
-          icon
-          title="Attach Linear ticket"
-          onClick={() => useStore.setState({ linearDialogOpen: true })}
-        >
-          <Ticket size={16} />
-        </Button>
-        <Button
-          variant="ghost"
-          icon
-          title="Rename"
-          onClick={() => openRenameDialog(wt)}
-        >
-          <Pencil size={16} />
-        </Button>
-        <Button
-          variant="ghost"
-          icon
-          title="Open in Zed"
-          onClick={() => openZed(wt)}
-        >
-          <Code2 size={16} />
-        </Button>
-        <Button
-          variant="ghost"
-          icon
-          title="Open terminal"
-          onClick={() => openTerminal(wt)}
-        >
-          <Terminal size={16} />
-        </Button>
-        <Button
-          variant="ghost"
-          icon
-          title="Repaint terminal (Ctrl/Cmd+Shift+R)"
-          onClick={() => useStore.getState().sessionMgr?.repaintActive()}
-        >
-          <RotateCw size={16} />
-        </Button>
-        <Button
-          variant="ghost"
-          icon
-          title="Remove"
-          onClick={() => openDeleteDialog(wt)}
-        >
-          <Trash2 size={16} />
-        </Button>
+        <Tooltip label="Attach Linear ticket">
+          <Button
+            variant="ghost"
+            icon
+            aria-label="Attach Linear ticket"
+            onClick={() => useStore.setState({ linearDialogOpen: true })}
+          >
+            <Ticket size={16} />
+          </Button>
+        </Tooltip>
+        <Tooltip label="Rename">
+          <Button
+            variant="ghost"
+            icon
+            aria-label="Rename worktree"
+            onClick={() => openRenameDialog(wt)}
+          >
+            <Pencil size={16} />
+          </Button>
+        </Tooltip>
+        <Tooltip label="Open in Zed">
+          <Button
+            variant="ghost"
+            icon
+            aria-label="Open in Zed"
+            onClick={() => openZed(wt)}
+          >
+            <Code2 size={16} />
+          </Button>
+        </Tooltip>
+        <Tooltip label="Open terminal">
+          <Button
+            variant="ghost"
+            icon
+            aria-label="Open terminal"
+            onClick={() => openTerminal(wt)}
+          >
+            <Terminal size={16} />
+          </Button>
+        </Tooltip>
+        <Tooltip label="Repaint terminal (Ctrl/Cmd+Shift+R)">
+          <Button
+            variant="ghost"
+            icon
+            aria-label="Repaint terminal"
+            onClick={() => useStore.getState().sessionMgr?.repaintActive()}
+          >
+            <RotateCw size={16} />
+          </Button>
+        </Tooltip>
+        <Tooltip label="Remove">
+          <Button
+            variant="ghost"
+            icon
+            aria-label="Remove worktree"
+            onClick={() => openDeleteDialog(wt)}
+          >
+            <Trash2 size={16} />
+          </Button>
+        </Tooltip>
         <div className="ml-2">
           <ChangesToggle />
         </div>

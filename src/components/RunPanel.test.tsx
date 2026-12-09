@@ -138,7 +138,7 @@ describe("RunPanel", () => {
       ),
     );
 
-    fireEvent.click(screen.getByTitle("Run"));
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
 
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("start_run", {
@@ -176,10 +176,14 @@ describe("RunPanel", () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
     render(<RunPanel wt={wt} />);
 
-    expect(screen.getByTitle("Stop run")).toBeInTheDocument();
-    expect(screen.queryByTitle("Run")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Stop run" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Run" }),
+    ).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByTitle("Stop run"));
+    fireEvent.click(screen.getByRole("button", { name: "Stop run" }));
 
     expect(invoke).toHaveBeenCalledWith("stop_run", { key: "corral/weeding" });
   });
@@ -238,7 +242,7 @@ describe("RunPanel", () => {
       ),
     );
 
-    fireEvent.click(screen.getByTitle("Run"));
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
 
     await waitFor(() =>
       expect(useStore.getState().toasts).toEqual([
@@ -269,7 +273,7 @@ describe("RunPanel", () => {
       ),
     );
 
-    fireEvent.click(screen.getByTitle("Run"));
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
 
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("start_run", {
@@ -312,7 +316,8 @@ describe("RunPanel", () => {
     // settles the entry it was asked about; the click's probe is the one that
     // finds the live run. Let that first answer land before clicking, so the
     // probe is the snapshot under test.
-    const runButton = await screen.findByTitle("Run");
+    const runButton = await screen.findByRole("button", { name: "Run" });
+    await waitFor(() => expect(runButton).toBeEnabled());
     await waitFor(() => {
       const e = useStore.getState().run.get("corral/weeding");
       expect(e?.running).toBe(false);
@@ -363,7 +368,7 @@ describe("RunPanel", () => {
       ),
     );
 
-    fireEvent.click(screen.getByTitle("Run"));
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("start_run", {
         project: "corral",
@@ -409,7 +414,7 @@ describe("RunPanel", () => {
     probeOnly = true;
     render(<RunPanel wt={wt} />);
     await waitFor(() => expect(writtenText()).toBe("h"));
-    fireEvent.click(screen.getByTitle("Run"));
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
 
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(useStore.getState().run.get("corral/weeding")?.output).toEqual([
@@ -439,7 +444,7 @@ describe("RunPanel", () => {
     });
     render(<RunPanel wt={wt} />);
     // The mount fetch settles the stale entry to exited-without-code.
-    const runButton = await screen.findByTitle("Run");
+    const runButton = await screen.findByRole("button", { name: "Run" });
     await waitFor(() =>
       expect(
         screen.getByText("Exited — exit code unknown"),
@@ -492,7 +497,7 @@ describe("RunPanel", () => {
     );
 
     paused = true;
-    fireEvent.click(screen.getByTitle("Run"));
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
     // The probe is in flight (its promise is the only unsettled `invoke`)
     // while the other window's first chunk reaches the store.
     await waitFor(() => expect(probeIssued).toBe(true));
@@ -551,7 +556,7 @@ describe("RunPanel", () => {
     await waitFor(() => expect(writtenText()).toBe("h"));
 
     paused = true;
-    fireEvent.click(screen.getByTitle("Run"));
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
     await waitFor(() => expect(probeIssued).toBe(true));
     await act(async () => {
       const run = new Map(useStore.getState().run);
@@ -594,7 +599,7 @@ describe("RunPanel", () => {
       ),
     );
 
-    fireEvent.click(screen.getByTitle("Run"));
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
 
     await waitFor(() =>
       expect(useStore.getState().toasts).toEqual(
@@ -626,7 +631,9 @@ describe("RunPanel", () => {
     render(<RunPanel wt={wt} />);
 
     await waitFor(() =>
-      expect(screen.queryByTitle("Stop run")).not.toBeInTheDocument(),
+      expect(
+        screen.queryByRole("button", { name: "Stop run" }),
+      ).not.toBeInTheDocument(),
     );
     expect(useStore.getState().run.get("corral/weeding")).toEqual({
       output: [],
@@ -665,7 +672,10 @@ describe("RunPanel", () => {
     const dev = await screen.findByRole("button", { name: "dev" });
     expect(screen.getByRole("button", { name: "test" })).toBeInTheDocument();
     expect(screen.getByText("just")).toBeInTheDocument();
-    expect(dev).toHaveAttribute("title", "just dev — start the dev server");
+    fireEvent.mouseEnter(dev.parentElement as Element);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "just dev — start the dev server",
+    );
     expect(dev).not.toHaveClass(styles.selected);
 
     fireEvent.click(dev);
@@ -705,8 +715,8 @@ describe("RunPanel", () => {
 
     const build = await screen.findByRole("button", { name: "build" });
     expect(screen.getByText("pnpm")).toBeInTheDocument();
-    expect(build).toHaveAttribute(
-      "title",
+    fireEvent.mouseEnter(build.parentElement as Element);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
       "pnpm run build — tsc && vite build",
     );
 
@@ -783,7 +793,10 @@ describe("RunPanel", () => {
     render(<RunPanel wt={wt} />);
 
     const deploy = await screen.findByRole("button", { name: "deploy" });
-    expect(deploy).toHaveAttribute("title", "just deploy — needs: env");
+    fireEvent.mouseEnter(deploy.parentElement as Element);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "just deploy — needs: env",
+    );
 
     fireEvent.click(deploy);
 

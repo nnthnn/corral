@@ -78,7 +78,7 @@ describe("TabBar", () => {
       activeTab: "agent",
     });
     render(<TabBar />);
-    const close = screen.getByTitle("Close tab");
+    const close = screen.getByRole("button", { name: "Close tab" });
     close.focus();
     fireEvent.keyDown(close, { key: "Enter" });
     expect(useStore.getState().activeTab).toBe("agent");
@@ -92,7 +92,7 @@ describe("TabBar", () => {
       activeTab: "diff",
     });
     render(<TabBar />);
-    fireEvent.click(screen.getByTitle("Close tab"));
+    fireEvent.click(screen.getByRole("button", { name: "Close tab" }));
     expect(useStore.getState().diffTab).toBeNull();
     expect(useStore.getState().activeTab).toBe("agent");
   });
@@ -135,7 +135,7 @@ describe("TabBar", () => {
       activeTab: "file",
     });
     render(<TabBar />);
-    fireEvent.click(screen.getByTitle("Close tab"));
+    fireEvent.click(screen.getByRole("button", { name: "Close tab" }));
     expect(useStore.getState().fileTab).toBeNull();
     expect(useStore.getState().activeTab).toBe("agent");
   });

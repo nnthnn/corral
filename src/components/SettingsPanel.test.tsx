@@ -329,7 +329,7 @@ describe("SettingsPanel", () => {
   it("closes via the back button", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);
-    fireEvent.click(screen.getByTitle("Back (Esc)"));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(useStore.getState().settingsOpen).toBe(false);
   });
 

@@ -46,6 +46,7 @@ import { Button } from "./Button";
 import { GithubUnavailable } from "./GithubUnavailable";
 import { LassoSpinner } from "./LassoSpinner";
 import { MarkdownPreview } from "./MarkdownPreview";
+import { Tooltip } from "./Tooltip";
 
 /** "Nothing known about this PR's checks yet" — distinct from a fetched,
  * genuinely empty list only via `checksKnown`, so callers must not treat a
@@ -134,15 +135,17 @@ function CheckRow({ wt, check }: { wt: Worktree; check: CheckRun }) {
           Add to chat
         </Button>
       )}
-      <a
-        href={check.url}
-        target="_blank"
-        rel="noreferrer"
-        title="View on GitHub"
-        className="text-muted hover:text-text"
-      >
-        <ExternalLink size={16} />
-      </a>
+      <Tooltip label="View on GitHub">
+        <a
+          href={check.url}
+          target="_blank"
+          rel="noreferrer"
+          aria-label="View on GitHub"
+          className="text-muted hover:text-text"
+        >
+          <ExternalLink size={16} />
+        </a>
+      </Tooltip>
     </div>
   );
 }
@@ -191,15 +194,17 @@ function ReviewRow({ review, prUrl }: { review: PrReview; prUrl?: string }) {
         {relativeTime(new Date(review.submitted_at).getTime() / 1000)}
       </span>
       {prUrl && (
-        <a
-          href={prUrl}
-          target="_blank"
-          rel="noreferrer"
-          title="View review on GitHub"
-          className="text-muted hover:text-text"
-        >
-          <ExternalLink size={16} />
-        </a>
+        <Tooltip label="View review on GitHub">
+          <a
+            href={prUrl}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="View review on GitHub"
+            className="text-muted hover:text-text"
+          >
+            <ExternalLink size={16} />
+          </a>
+        </Tooltip>
       )}
     </div>
   );
@@ -1041,14 +1046,16 @@ export function PrPane({
           )}
           <div className="ml-auto flex shrink-0 items-center gap-2">
             {prInfo && (
-              <Button
-                variant="ghost"
-                icon
-                title="Open PR in browser"
-                onClick={() => openUrl(prInfo.url)}
-              >
-                <ExternalLink size={16} />
-              </Button>
+              <Tooltip label="Open PR in browser">
+                <Button
+                  variant="ghost"
+                  icon
+                  aria-label="Open PR in browser"
+                  onClick={() => openUrl(prInfo.url)}
+                >
+                  <ExternalLink size={16} />
+                </Button>
+              </Tooltip>
             )}
             {prInfo?.is_draft && (
               <Button
@@ -1060,19 +1067,21 @@ export function PrPane({
                 {markingReady ? "Marking ready…" : "Ready for review"}
               </Button>
             )}
-            <Button
-              variant="ghost"
-              square
-              title="Refresh"
-              onClick={() => refresh({ force: true })}
-              disabled={refreshing}
-            >
-              {refreshing ? (
-                <Loader2 size={14} className="animate-spin text-muted" />
-              ) : (
-                <RefreshCw size={14} />
-              )}
-            </Button>
+            <Tooltip label="Refresh">
+              <Button
+                variant="ghost"
+                square
+                aria-label="Refresh"
+                onClick={() => refresh({ force: true })}
+                disabled={refreshing}
+              >
+                {refreshing ? (
+                  <Loader2 size={14} className="animate-spin text-muted" />
+                ) : (
+                  <RefreshCw size={14} />
+                )}
+              </Button>
+            </Tooltip>
           </div>
         </header>
 

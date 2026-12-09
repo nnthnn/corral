@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { dismissToast } from "../lib/toasts";
 import { useStore } from "../store";
 import { Button } from "./Button";
+import { Tooltip } from "./Tooltip";
 
 /** Renders the stack of non-blocking error toasts pushed via `showError` —
  * mounted once in `App.tsx` alongside the other always-mounted overlays. */
@@ -26,15 +27,17 @@ export function ToastHost() {
           >
             {t.message}
           </span>
-          <Button
-            variant="ghost"
-            square
-            className="flex-none size-5 p-0 text-muted"
-            title="Dismiss"
-            onClick={() => dismissToast(t.id)}
-          >
-            <X size={13} />
-          </Button>
+          <Tooltip label="Dismiss">
+            <Button
+              variant="ghost"
+              square
+              className="flex-none size-5 p-0 text-muted"
+              aria-label="Dismiss"
+              onClick={() => dismissToast(t.id)}
+            >
+              <X size={13} />
+            </Button>
+          </Tooltip>
         </div>
       ))}
     </div>
