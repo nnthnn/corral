@@ -95,6 +95,8 @@ export function ChangesPane() {
   const changes = useStore((s) => s.changes);
   const changesCollapsed = useStore((s) => s.settings.changes_collapsed);
   const panelTab = useStore((s) => s.changesPanelTab);
+  const diffTab = useStore((s) => s.diffTab);
+  const fileTab = useStore((s) => s.fileTab);
   /** Known PR for this worktree, if the backend poll has fetched one — the
    * same condition that makes the center pane's PR tab appear, so this header
    * shortcut and that tab can't disagree about whether a PR exists. */
@@ -164,9 +166,34 @@ export function ChangesPane() {
     }
   }
 
+  /** Path highlighted in the list below: whichever file the center pane is
+   * actually showing. The Diff tab can only be open on a file this list
+   * contains (`openDiff`/`stepDiff` both drive it from here), whereas the
+   * File tab can show anything in the worktree, so each panel tab honors its
+   * own source. */
+  const openPath = panelTab === "files" ? fileTab?.path : diffTab?.path;
+  // Images have no text diff, so `openDiff` opens their File-tab preview
+  // instead. Follow it to the Files panel — the row was clicked in the
+  // Changes list, but the thing now on screen is a file preview. Gated on the
+  // image having actually loaded, so this can't fire before `openDiff`'s
+  // async image check has decided.
+  const fileContent = useStore((s) => s.fileContent);
+  const filePath = fileTab?.path ?? null;
+  useEffect(() => {
+    if (filePath && fileContent?.kind === "image") {
+      useStore.setState({ changesPanelTab: "files" });
+    }
+  }, [filePath, fileContent]);
+
   function openRowDiff(f: ChangedFile) {
     setRevertPath(null);
-    if (wt) openDiff(wt, f.path);
+    if (!wt) return;
+    // `openDiff` routes images to the File tab (there's no text diff to show).
+    // That decision is async, so the panel follows it in the effect above,
+    // once the image has actually landed in the File tab.
+    openDiff(wt, f.path).catch((err) =>
+      showError(`Couldn't open ${f.path}: ${err}`),
+    );
   }
 
   return (
@@ -264,7 +291,12 @@ export function ChangesPane() {
                 // biome-ignore lint/a11y/useSemanticElements: nests the real copy <button> below, invalid inside a <button>
                 <div
                   key={f.path}
-                  className="change group w-full flex items-center gap-2 py-1 px-1.5 rounded-md hover:bg-surface-2 cursor-pointer"
+                  className={clsx(
+                    "change group w-full flex items-center gap-2 py-1 px-1.5 rounded-md hover:bg-surface-2 cursor-pointer",
+                    f.path === openPath &&
+                      "bg-surface-2 ring-1 ring-inset ring-primary/50",
+                  )}
+                  aria-current={f.path === openPath ? "true" : undefined}
                   role="button"
                   tabIndex={0}
                   onClick={() => openRowDiff(f)}

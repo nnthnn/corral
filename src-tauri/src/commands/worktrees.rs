@@ -50,6 +50,15 @@ pub fn branch_changes(
     corral_core::git::branch_changes(&path).str_err()
 }
 
+/// Whether the Changes pane should preview `path` as an image rather than
+/// open a (binary) text diff for it. Delegates to `files::is_image_path` so
+/// the answer matches exactly what `read_worktree_file` returns as
+/// `FileContent::Image`.
+#[tauri::command]
+pub fn is_image_file(path: String) -> bool {
+    corral_core::files::is_image_path(&path)
+}
+
 #[tauri::command]
 pub fn file_diff(project: String, feature: String, path: String) -> Result<String, String> {
     let wt = resolve(&project, &feature)?;

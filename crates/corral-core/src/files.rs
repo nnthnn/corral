@@ -131,6 +131,11 @@ const BINARY_SNIFF_BYTES: usize = 8192;
 /// format, so it flows through the normal text path and the frontend offers
 /// a rendered/source toggle on top. Raster formats have no useful source
 /// view, so they're decoded here and shown directly.
+///
+/// Also the frontend-facing "is this a renderable image?" predicate — the
+/// Changes pane uses it (via `is_image_path`) to show an image preview
+/// instead of a binary diff, so the two must agree on exactly which
+/// extensions are image data.
 fn image_mime(path: &str) -> Option<&'static str> {
     let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
@@ -143,6 +148,13 @@ fn image_mime(path: &str) -> Option<&'static str> {
         "avif" => "image/avif",
         _ => return None,
     })
+}
+
+/// Whether `path` is a raster image [`read_file`] returns as
+/// [`FileContent::Image`] — same [`image_mime`] extension table, so anything
+/// this accepts previews as an image (and vice versa).
+pub fn is_image_path(path: &str) -> bool {
+    image_mime(path).is_some()
 }
 
 /// Reads `root.join(relative_path)` for the file preview panel.
@@ -377,6 +389,30 @@ mod tests {
                 FileContent::Image { mime: got, .. } => assert_eq!(got, mime, "for {name}"),
                 other => panic!("expected image for {name}, got {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn is_image_path_matches_the_image_mime_table() {
+        // The Changes pane trusts this to decide image-preview vs binary
+        // diff, so it must agree with what `read_file` actually renders.
+        for path in [
+            "a.png",
+            "dir/a.JPG",
+            "a.jpeg",
+            "a.gif",
+            "a.webp",
+            "a.bmp",
+            "a.ico",
+            "a.avif",
+        ] {
+            assert!(is_image_path(path), "{path} should preview as an image");
+        }
+        for path in ["icon.svg", "a.txt", "a.rs", "a.png.txt", "png", "a.tiff"] {
+            assert!(
+                !is_image_path(path),
+                "{path} should not preview as an image"
+            );
         }
     }
 

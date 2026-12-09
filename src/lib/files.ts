@@ -58,6 +58,22 @@ export function isSvgPath(path: string): boolean {
   return /\.svg$/i.test(path);
 }
 
+/** Whether `path` is a raster image (PNG, JPEG, GIF, …) the preview renders
+ * in an `<img>` — asked of the backend so this agrees exactly with what
+ * `read_worktree_file` returns as `kind: "image"`, rather than duplicating
+ * the extension table on the TS side. `.svg` is deliberately not an image
+ * here (it previews as text with a rendered/source toggle).
+ *
+ * Resolves `false` on IPC failure: a caller then takes the normal
+ * text/binary path, which is the pre-existing behavior. */
+export async function isImageFile(path: string): Promise<boolean> {
+  try {
+    return await invoke("is_image_file", { path });
+  } catch {
+    return false;
+  }
+}
+
 /** True for markdown paths that get a rendered view. `.mdx` is deliberately
  * excluded: it can contain JSX/expressions that a plain GFM renderer would
  * mangle, so those stay in the highlighted source view. */

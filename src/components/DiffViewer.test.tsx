@@ -141,8 +141,10 @@ describe("DiffViewer", () => {
 
     function select(diffPath = "b.rs") {
       // Resolve `file_diff` so a successful nav updates diffContent to a
-      // string (matching the real backend) rather than `undefined`.
-      vi.mocked(invoke).mockResolvedValue("diff");
+      // string (matching the real backend) rather than `undefined`, and
+      // answer `is_image_file` (asked first by `openDiff`) with "not an image".
+      vi.mocked(invoke).mockImplementation((async (cmd: string) =>
+        cmd === "is_image_file" ? false : "diff") as never);
       useStore.setState({
         worktrees: [wt],
         selectedId: "corral/hulling",
@@ -152,26 +154,30 @@ describe("DiffViewer", () => {
       });
     }
 
-    it("steps to the next file on j", () => {
+    it("steps to the next file on j", async () => {
       select();
       render(<DiffViewer />);
       fireEvent.keyDown(window, { key: "j" });
-      expect(invoke).toHaveBeenCalledWith("file_diff", {
-        project: "corral",
-        feature: "hulling",
-        path: "c.rs",
-      });
+      await vi.waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("file_diff", {
+          project: "corral",
+          feature: "hulling",
+          path: "c.rs",
+        }),
+      );
     });
 
-    it("steps to the previous file on k", () => {
+    it("steps to the previous file on k", async () => {
       select();
       render(<DiffViewer />);
       fireEvent.keyDown(window, { key: "k" });
-      expect(invoke).toHaveBeenCalledWith("file_diff", {
-        project: "corral",
-        feature: "hulling",
-        path: "a.rs",
-      });
+      await vi.waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("file_diff", {
+          project: "corral",
+          feature: "hulling",
+          path: "a.rs",
+        }),
+      );
     });
 
     it("does not wrap past the ends", () => {

@@ -86,7 +86,7 @@ describe("ChangesPane", () => {
     );
   });
 
-  it("renders a row per changed file and opens its diff on click", () => {
+  it("renders a row per changed file and opens its diff on click", async () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
@@ -106,18 +106,107 @@ describe("ChangesPane", () => {
         ],
       },
     });
-    vi.mocked(invoke).mockResolvedValueOnce("diff content");
+    vi.mocked(invoke).mockImplementation((async (cmd: string) =>
+      cmd === "is_image_file" ? false : "diff content") as never);
     render(<ChangesPane />);
     expect(screen.getByTitle("src/main.rs")).toBeInTheDocument();
     fireEvent.click(screen.getByText("main.rs"));
-    expect(invoke).toHaveBeenCalledWith("file_diff", {
-      project: "corral",
-      feature: "hulling",
-      path: "src/main.rs",
-    });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("file_diff", {
+        project: "corral",
+        feature: "hulling",
+        path: "src/main.rs",
+      }),
+    );
   });
 
-  it("opens the diff when clicking the trailing added/removed stat", () => {
+  it("highlights the row of the file open in the Diff tab", async () => {
+    useStore.setState({
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      changes: {
+        base: "main",
+        files: [
+          {
+            path: "src/main.rs",
+            status: "modified",
+            old_path: null,
+            staged: false,
+            sync_state: "uncommitted",
+            dirty: true,
+            added: 3,
+            removed: 1,
+          },
+          {
+            path: "src/lib.rs",
+            status: "modified",
+            old_path: null,
+            staged: false,
+            sync_state: "uncommitted",
+            dirty: true,
+            added: 1,
+            removed: 0,
+          },
+        ],
+      },
+    });
+    vi.mocked(invoke).mockResolvedValue("diff content");
+    render(<ChangesPane />);
+    fireEvent.click(screen.getByText("lib.rs"));
+    await vi.waitFor(() =>
+      expect(screen.getByText("lib.rs").closest(".change")).toHaveAttribute(
+        "aria-current",
+        "true",
+      ),
+    );
+    expect(screen.getByText("main.rs").closest(".change")).not.toHaveAttribute(
+      "aria-current",
+    );
+  });
+
+  it("opens an image row in the File tab and follows the panel to Files", async () => {
+    useStore.setState({
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      changes: {
+        base: "main",
+        files: [
+          {
+            path: "docs/logo.png",
+            status: "modified",
+            old_path: null,
+            staged: false,
+            sync_state: "uncommitted",
+            dirty: true,
+            added: 0,
+            removed: 0,
+          },
+        ],
+      },
+    });
+    vi.mocked(invoke).mockImplementation((async (cmd: string) => {
+      if (cmd === "is_image_file") return true;
+      if (cmd === "read_worktree_file")
+        return { kind: "image", mime: "image/png", data: "aGk=" };
+      if (cmd === "list_worktree_dir") return [];
+      throw new Error(`unexpected ${cmd}`);
+    }) as never);
+    render(<ChangesPane />);
+    fireEvent.click(screen.getByText("logo.png"));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("read_worktree_file", {
+        project: "corral",
+        feature: "hulling",
+        path: "docs/logo.png",
+      }),
+    );
+    // No text diff is asked for — the preview is the whole point.
+    expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
+    expect(useStore.getState().activeTab).toBe("file");
+    expect(useStore.getState().changesPanelTab).toBe("files");
+  });
+
+  it("opens the diff when clicking the trailing added/removed stat", async () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
@@ -137,7 +226,8 @@ describe("ChangesPane", () => {
         ],
       },
     });
-    vi.mocked(invoke).mockResolvedValueOnce("diff content");
+    vi.mocked(invoke).mockImplementation((async (cmd: string) =>
+      cmd === "is_image_file" ? false : "diff content") as never);
     render(<ChangesPane />);
     // The header also shows a +3 total, so scope to the row's own stat.
     fireEvent.click(
@@ -145,11 +235,13 @@ describe("ChangesPane", () => {
         "+3",
       ),
     );
-    expect(invoke).toHaveBeenCalledWith("file_diff", {
-      project: "corral",
-      feature: "hulling",
-      path: "src/main.rs",
-    });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("file_diff", {
+        project: "corral",
+        feature: "hulling",
+        path: "src/main.rs",
+      }),
+    );
   });
 
   it("copies the file path without opening the diff", () => {

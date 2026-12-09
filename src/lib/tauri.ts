@@ -36,6 +36,7 @@ interface CommandMap {
     args: { project: string; feature: string; path: string };
     result: string;
   };
+  is_image_file: { args: { path: string }; result: boolean };
   revert_file: {
     args: {
       project: string;

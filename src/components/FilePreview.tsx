@@ -44,6 +44,18 @@ function HighlightedText({ html }: { html: string }) {
   );
 }
 
+/** Centered, fit-to-view canvas for a rendered image (raster or SVG), on a
+ * subtle checkerboard so transparent PNGs/GIFs/SVGs read as transparent
+ * without shouting. Shared with `DiffViewer`, whose image "diff" is the same
+ * kind of preview. */
+export function ImageView({ src, alt }: { src: string; alt: string }) {
+  return (
+    <div className={styles.imageBody}>
+      <img className={styles.image} src={src} alt={alt} />
+    </div>
+  );
+}
+
 /** Preview/Source segmented control for a file that has both views (SVG,
  * markdown). */
 function ViewToggle({
@@ -131,19 +143,16 @@ export function FilePreview() {
         )}
       </div>
       {showImage ? (
-        <div className={styles.imageBody}>
-          <img
-            className={styles.image}
-            src={
-              fileContent?.kind === "image"
-                ? imageDataUrl(fileContent.mime, fileContent.data)
-                : fileContent?.kind === "text"
-                  ? svgDataUrl(fileContent.text)
-                  : ""
-            }
-            alt={path}
-          />
-        </div>
+        <ImageView
+          src={
+            fileContent?.kind === "image"
+              ? imageDataUrl(fileContent.mime, fileContent.data)
+              : fileContent?.kind === "text"
+                ? svgDataUrl(fileContent.text)
+                : ""
+          }
+          alt={path}
+        />
       ) : showMarkdown ? (
         <MarkdownPreview
           wt={wt}

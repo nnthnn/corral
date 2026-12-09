@@ -27,9 +27,9 @@ beforeEach(() => {
 
 describe("openDiff", () => {
   it("opens the diff tab and loads content on success", async () => {
-    vi.mocked(invoke).mockResolvedValueOnce(
-      "--- a/src/main.rs\n+++ b/src/main.rs\n",
-    );
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce("--- a/src/main.rs\n+++ b/src/main.rs\n");
     await openDiff(wt, "src/main.rs");
     expect(invoke).toHaveBeenCalledWith("file_diff", {
       project: "corral",
@@ -43,16 +43,27 @@ describe("openDiff", () => {
   });
 
   it("records an error string on failure", async () => {
-    vi.mocked(invoke).mockRejectedValueOnce(new Error("no such file"));
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error("no such file"));
     await openDiff(wt, "src/gone.rs");
     expect(useStore.getState().diffError).toBe("Error: no such file");
     expect(useStore.getState().diffContent).toBeNull();
   });
 
   it("ignores a stale response after a different file was opened", async () => {
-    vi.mocked(invoke)
-      .mockResolvedValueOnce("stale diff content")
-      .mockResolvedValueOnce("fresh diff content");
+    // Each open asks `is_image_file`, then `file_diff` (see `isImage`).
+    vi.mocked(invoke).mockImplementation((async (
+      cmd: string,
+      args: {
+        path: string;
+      },
+    ) =>
+      cmd === "is_image_file"
+        ? false
+        : args.path === "src/first.rs"
+          ? "stale diff content"
+          : "fresh diff content") as never);
     const first = openDiff(wt, "src/first.rs");
     await openDiff(wt, "src/second.rs");
     await first;
@@ -64,14 +75,18 @@ describe("openDiff", () => {
     const other: Worktree = { ...wt, feature: "churning" };
     // The first (slow) fetch belongs to hulling; by the time it resolves we've
     // switched to churning and opened that worktree's same-named file.
-    vi.mocked(invoke)
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) =>
-            setTimeout(() => resolve("hulling diff"), 0),
-          ),
-      )
-      .mockResolvedValueOnce("churning diff");
+    vi.mocked(invoke).mockImplementation((async (
+      cmd: string,
+      args: { feature: string },
+    ) => {
+      if (cmd === "is_image_file") return false;
+      if (args.feature === "hulling") {
+        return new Promise((resolve) =>
+          setTimeout(() => resolve("hulling diff"), 0),
+        );
+      }
+      return "churning diff";
+    }) as never);
 
     const first = openDiff(wt, "src/main.rs");
     useStore.setState({ selectedId: "corral/churning" });
@@ -79,6 +94,26 @@ describe("openDiff", () => {
     await first;
 
     expect(useStore.getState().diffContent).toBe("churning diff");
+  });
+
+  it("opens an image's File-tab preview instead of a diff", async () => {
+    vi.mocked(invoke).mockImplementation((async (cmd: string) => {
+      if (cmd === "is_image_file") return true;
+      if (cmd === "read_worktree_file")
+        return { kind: "image", mime: "image/png", data: "aGk=" };
+      throw new Error(`unexpected ${cmd}`);
+    }) as never);
+    await openDiff(wt, "docs/logo.png");
+    expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
+    expect(invoke).toHaveBeenCalledWith("read_worktree_file", {
+      project: "corral",
+      feature: "hulling",
+      path: "docs/logo.png",
+    });
+    const s = useStore.getState();
+    expect(s.diffTab).toBeNull();
+    expect(s.fileTab).toEqual({ path: "docs/logo.png" });
+    expect(s.activeTab).toBe("file");
   });
 });
 
@@ -126,37 +161,46 @@ describe("stepDiff", () => {
     });
   }
 
+  beforeEach(() => {
+    // `openDiff` asks `is_image_file` first; these files aren't images.
+    vi.mocked(invoke).mockImplementation((async (cmd: string) =>
+      cmd === "is_image_file" ? false : undefined) as never);
+  });
+
   it("opens the next file in the changes list", async () => {
     select("b.rs");
     stepDiff(1);
-    await Promise.resolve();
-    expect(invoke).toHaveBeenCalledWith("file_diff", {
-      project: "corral",
-      feature: "hulling",
-      path: "c.rs",
-    });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("file_diff", {
+        project: "corral",
+        feature: "hulling",
+        path: "c.rs",
+      }),
+    );
   });
 
   it("opens the previous file in the changes list", async () => {
     select("b.rs");
     stepDiff(-1);
-    await Promise.resolve();
-    expect(invoke).toHaveBeenCalledWith("file_diff", {
-      project: "corral",
-      feature: "hulling",
-      path: "a.rs",
-    });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("file_diff", {
+        project: "corral",
+        feature: "hulling",
+        path: "a.rs",
+      }),
+    );
   });
 
   it("jumps to the first file when the current path is not in the list", async () => {
     select("ghost.rs");
     stepDiff(1);
-    await Promise.resolve();
-    expect(invoke).toHaveBeenCalledWith("file_diff", {
-      project: "corral",
-      feature: "hulling",
-      path: "a.rs",
-    });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("file_diff", {
+        project: "corral",
+        feature: "hulling",
+        path: "a.rs",
+      }),
+    );
   });
 
   it("does nothing past the ends", () => {

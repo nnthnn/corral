@@ -194,6 +194,7 @@ pub fn run() {
             commands::worktrees::set_worktree_note,
             commands::worktrees::branch_changes,
             commands::worktrees::file_diff,
+            commands::worktrees::is_image_file,
             commands::worktrees::revert_file,
             commands::worktrees::list_worktree_dir,
             commands::worktrees::read_worktree_file,
