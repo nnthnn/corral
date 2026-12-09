@@ -173,7 +173,9 @@ describe("ChangesPane", () => {
       },
     });
     render(<ChangesPane />);
-    fireEvent.click(screen.getByRole("button", { name: "Copy path" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Copy path: src/main.rs" }),
+    );
     expect(writeText).toHaveBeenCalledWith("src/main.rs");
     expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
   });
@@ -201,7 +203,9 @@ describe("ChangesPane", () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
     render(<ChangesPane />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Discard changes: src/main.rs" }),
+    );
     expect(screen.getByText("Discard changes?")).toBeInTheDocument();
     expect(invoke).not.toHaveBeenCalledWith("revert_file", expect.anything());
 
@@ -238,7 +242,9 @@ describe("ChangesPane", () => {
       },
     });
     render(<ChangesPane />);
-    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Discard changes: src/main.rs" }),
+    );
     expect(screen.getByText("Discard changes?")).toBeInTheDocument();
 
     act(() => useStore.setState({ selectedId: "corral/churning" }));
@@ -268,7 +274,7 @@ describe("ChangesPane", () => {
     });
     render(<ChangesPane />);
     expect(
-      screen.queryByRole("button", { name: "Discard changes" }),
+      screen.queryByRole("button", { name: "Discard changes: src/main.rs" }),
     ).not.toBeInTheDocument();
   });
 
@@ -294,7 +300,7 @@ describe("ChangesPane", () => {
     });
     render(<ChangesPane />);
     expect(
-      screen.getByRole("button", { name: "Discard changes" }),
+      screen.getByRole("button", { name: "Discard changes: src/main.rs" }),
     ).toBeInTheDocument();
   });
 
@@ -360,10 +366,10 @@ describe("ChangesPane", () => {
     // The work has landed: discarding a local edit could only lose work, and
     // copying/diffing stay available.
     expect(
-      screen.queryByRole("button", { name: "Discard changes" }),
+      screen.queryByRole("button", { name: "Discard changes: src/main.rs" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Copy path" }),
+      screen.getByRole("button", { name: "Copy path: src/main.rs" }),
     ).toBeInTheDocument();
   });
 
@@ -430,7 +436,7 @@ describe("ChangesPane", () => {
     });
     render(<ChangesPane />);
     expect(
-      screen.getByRole("button", { name: "Discard changes" }),
+      screen.getByRole("button", { name: "Discard changes: src/main.rs" }),
     ).toBeInTheDocument();
   });
 
@@ -478,7 +484,9 @@ describe("ChangesPane", () => {
       },
     });
     render(<ChangesPane />);
-    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Discard changes: src/main.rs" }),
+    );
     expect(screen.getByText("Discard changes?")).toBeInTheDocument();
 
     act(() =>

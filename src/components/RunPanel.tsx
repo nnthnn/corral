@@ -409,18 +409,18 @@ export function RunPanel({ wt }: { wt: Worktree }) {
             {targets.source}
           </span>
           {targets.targets.map((target) => (
-            <Button
-              key={target.command}
-              className={clsx(
-                "font-mono",
-                target.label === lastTarget && styles.selected,
-              )}
-              title={targetTitle(target)}
-              disabled={running}
-              onClick={() => handleTarget(target)}
-            >
-              {target.label}
-            </Button>
+            <Tooltip key={target.command} label={targetTitle(target)}>
+              <Button
+                className={clsx(
+                  "font-mono",
+                  target.label === lastTarget && styles.selected,
+                )}
+                disabled={running}
+                onClick={() => handleTarget(target)}
+              >
+                {target.label}
+              </Button>
+            </Tooltip>
           ))}
         </div>
       )}

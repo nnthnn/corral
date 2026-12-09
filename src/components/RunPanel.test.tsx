@@ -317,6 +317,7 @@ describe("RunPanel", () => {
     // finds the live run. Let that first answer land before clicking, so the
     // probe is the snapshot under test.
     const runButton = await screen.findByRole("button", { name: "Run" });
+    await waitFor(() => expect(runButton).toBeEnabled());
     await waitFor(() => {
       const e = useStore.getState().run.get("corral/weeding");
       expect(e?.running).toBe(false);
@@ -671,7 +672,10 @@ describe("RunPanel", () => {
     const dev = await screen.findByRole("button", { name: "dev" });
     expect(screen.getByRole("button", { name: "test" })).toBeInTheDocument();
     expect(screen.getByText("just")).toBeInTheDocument();
-    expect(dev).toHaveAttribute("title", "just dev — start the dev server");
+    fireEvent.mouseEnter(dev.parentElement as Element);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "just dev — start the dev server",
+    );
     expect(dev).not.toHaveClass(styles.selected);
 
     fireEvent.click(dev);
@@ -711,8 +715,8 @@ describe("RunPanel", () => {
 
     const build = await screen.findByRole("button", { name: "build" });
     expect(screen.getByText("pnpm")).toBeInTheDocument();
-    expect(build).toHaveAttribute(
-      "title",
+    fireEvent.mouseEnter(build.parentElement as Element);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
       "pnpm run build — tsc && vite build",
     );
 
@@ -789,7 +793,10 @@ describe("RunPanel", () => {
     render(<RunPanel wt={wt} />);
 
     const deploy = await screen.findByRole("button", { name: "deploy" });
-    expect(deploy).toHaveAttribute("title", "just deploy — needs: env");
+    fireEvent.mouseEnter(deploy.parentElement as Element);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "just deploy — needs: env",
+    );
 
     fireEvent.click(deploy);
 

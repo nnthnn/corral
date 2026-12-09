@@ -14,14 +14,7 @@ import {
   useRole,
 } from "@floating-ui/react";
 import { clsx } from "clsx";
-import {
-  cloneElement,
-  type ReactElement,
-  type ReactNode,
-  type Ref,
-  useRef,
-  useState,
-} from "react";
+import { type ReactElement, type ReactNode, useRef, useState } from "react";
 
 export type TooltipPlacement = "top" | "bottom" | "left" | "right";
 
@@ -30,9 +23,9 @@ interface TooltipProps {
    * label that isn't known yet (e.g. a prop that may be `undefined`) doesn't
    * wrap the trigger in a pointless provider. */
   label: ReactNode;
-  /** The single element that opens the tooltip on hover/focus. It must
-   * forward a ref and spread the event handlers it's given — plain DOM
-   * elements and the design system's `<Button>` both do. */
+  /** The single element the tooltip annotates. It's rendered inside a
+   * wrapper `<span>` that carries the hover/focus handlers (see below), so it
+   * can be a `<Button>`, plain `<button>`, `<a>`, or a status `<span>`. */
   children: ReactElement;
   placement?: TooltipPlacement;
   /** Show an arrow pointing at the trigger. Off by default: the icons this
@@ -93,16 +86,23 @@ export function Tooltip({
 
   if (label === null || label === undefined || label === "") return children;
 
-  // Floating UI's reference props include a `ref`; merge it with any ref the
-  // child already carries so wrappers that hold their own ref keep working.
-  const childProps = children.props as { ref?: Ref<Element> };
-
+  // Handlers go on a wrapping span rather than the trigger itself: a
+  // `<button disabled>` receives no mouse/focus events, so a handler bound to
+  // it would never fire (the "why is this dead?" hint must survive that), and
+  // a stable wrapper means a button flipping enabled <-> disabled doesn't
+  // remount (which would drop focus). `inline-flex` keeps the wrapper
+  // layout-neutral in the flex toolbars these controls live in. The trigger
+  // keeps whatever ref it already carries; only floating-ui's reference ref
+  // lands on the span.
   return (
     <>
-      {cloneElement(children, {
-        ...getReferenceProps({ ref: childProps.ref }),
-        ref: refs.setReference,
-      } as never)}
+      <span
+        ref={refs.setReference}
+        {...getReferenceProps()}
+        className="inline-flex"
+      >
+        {children}
+      </span>
       {open && (
         <FloatingPortal>
           <div

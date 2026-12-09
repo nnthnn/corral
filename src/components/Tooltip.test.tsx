@@ -33,40 +33,70 @@ function renderRefresh() {
       <Button aria-label="Refresh">R</Button>
     </Tooltip>,
   );
-  return { ...result, btn: screen.getByRole("button", { name: "Refresh" }) };
+  const btn = screen.getByRole("button", { name: "Refresh" });
+  // The reference (and its hover/focus handlers) is the wrapping span.
+  const trigger = btn.parentElement as Element;
+  return { ...result, btn, trigger };
 }
 
 describe("Tooltip", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it("clones the trigger without adding a native title attribute", () => {
+  it("does not put a native title on the trigger", () => {
     const { btn } = renderRefresh();
     expect(btn.getAttribute("title")).toBeNull();
   });
 
   it("shows the label in a tooltip role on hover", () => {
-    const { btn } = renderRefresh();
-    hover(btn, { afterDelay: true });
+    const { trigger } = renderRefresh();
+    hover(trigger, { afterDelay: true });
     expect(screen.getByRole("tooltip")).toHaveTextContent("Refresh");
   });
 
   it("does not render until the hover delay elapses", () => {
-    const { btn } = renderRefresh();
-    hover(btn, { afterDelay: false });
+    const { trigger } = renderRefresh();
+    hover(trigger, { afterDelay: false });
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
-  it("renders only the trigger (no wrapper) when the label is empty", () => {
+  it("renders just the trigger when the label is empty", () => {
     const { container } = render(
       <Tooltip label={null}>
         <Button aria-label="Refresh">R</Button>
       </Tooltip>,
     );
-    // The trigger is rendered directly — no extra DOM wrapper element.
+    // No wrapper span is added — the button is the only element.
     expect(container.firstElementChild).toBe(
       screen.getByRole("button", { name: "Refresh" }),
     );
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("preserves a ref passed to the trigger", () => {
+    const ref = { current: null as HTMLButtonElement | null };
+    render(
+      <Tooltip label="Refresh">
+        <button type="button" ref={ref} aria-label="Refresh">
+          R
+        </button>
+      </Tooltip>,
+    );
+    expect(ref.current).toBeInstanceOf(HTMLButtonElement);
+  });
+
+  it("shows the tooltip on hover of a disabled trigger", () => {
+    render(
+      <Tooltip label="Can't do it yet">
+        <Button disabled aria-label="Rebase">
+          Rebase
+        </Button>
+      </Tooltip>,
+    );
+    const btn = screen.getByRole("button", { name: "Rebase" });
+    // A disabled button swallows pointer events, so the tooltip is bound to
+    // the wrapping span — hover that.
+    hover(btn.parentElement as Element, { afterDelay: true });
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Can't do it yet");
   });
 });

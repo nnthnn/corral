@@ -341,7 +341,7 @@ export function ChangesPane() {
                               variant="ghost"
                               square
                               className="size-5 text-muted"
-                              aria-label="Copy path"
+                              aria-label={`Copy path: ${f.path}`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 writeText(f.path).catch((err) =>
@@ -358,7 +358,7 @@ export function ChangesPane() {
                                 variant="ghost"
                                 square
                                 className="size-5 text-muted hover:text-danger"
-                                aria-label="Discard changes"
+                                aria-label={`Discard changes: ${f.path}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setRevertPath(f.path);
