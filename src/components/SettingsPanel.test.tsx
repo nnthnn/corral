@@ -349,11 +349,14 @@ describe("SettingsPanel", () => {
     expect(screen.queryByText(/isn't among/)).not.toBeInTheDocument();
   });
 
-  it("closes via the back button", () => {
+  it("has no back arrow — the Esc hint in the header is the way out", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);
-    fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    expect(useStore.getState().settingsOpen).toBe(false);
+    expect(
+      screen.queryByRole("button", { name: "Back" }),
+    ).not.toBeInTheDocument();
+    // The hint that replaces it is still advertised.
+    expect(screen.getByText("Esc")).toBeVisible();
   });
 
   it("has no bottom Close button", () => {

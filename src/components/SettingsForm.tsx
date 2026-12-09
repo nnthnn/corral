@@ -1,6 +1,6 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import clsx from "clsx";
-import { ArrowLeft, Check, Copy, Loader2, Search, Volume2 } from "lucide-react";
+import { Check, Copy, Loader2, Search, Volume2 } from "lucide-react";
 import React, { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   FALLBACK_MONOSPACE_FONTS,
@@ -603,16 +603,6 @@ export function SettingsForm() {
     <form onSubmit={handleSubmit} className={styles.form}>
       <div className="settings-header">
         <div className="settings-title-row flex items-center gap-3">
-          <Tooltip label="Back (Esc)">
-            <Button
-              variant="ghost"
-              square
-              aria-label="Back"
-              onClick={() => useStore.setState({ settingsOpen: false })}
-            >
-              <ArrowLeft size={16} />
-            </Button>
-          </Tooltip>
           <h2>Settings</h2>
           <div
             className={styles.pageTabs}
