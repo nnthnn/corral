@@ -650,6 +650,27 @@ describe("SettingsPanel", () => {
     ).toHaveLength(1);
   });
 
+  it("puts the sound picker in its own field, next to its toggle", () => {
+    useStore.setState({ settingsOpen: true });
+    const { container } = render(<SettingsPanel />);
+
+    const legends = [...container.querySelectorAll("legend")].map(
+      (l) => l.textContent,
+    );
+    expect(legends).toContain("Play a sound when an agent starts waiting");
+    expect(legends).toContain("Sound");
+    // The picker used to live inside the toggle's field, where its caption
+    // sat at the same weight as the toggle's sentence.
+    const soundField = [...container.querySelectorAll("fieldset")].find(
+      (f) => f.querySelector("legend")?.textContent === "Sound",
+    );
+    expect(
+      soundField
+        ?.querySelector("legend")
+        ?.parentElement?.querySelector("label"),
+    ).toBeNull();
+  });
+
   it("opens directly on Advanced for a deep-linked section", () => {
     useStore.setState({ settingsOpen: true, settingsSection: "github" });
     render(<SettingsPanel />);

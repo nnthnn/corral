@@ -1064,36 +1064,44 @@ export function SettingsForm() {
                     checked={soundEnabled}
                     onChange={(e) => setSoundEnabled(e.target.checked)}
                   />
-                  <span>Play the chosen sound</span>
+                  <span>Play a sound</span>
                 </label>
-                <label>
-                  Sound
-                  <span className={styles.soundRow}>
-                    <select
-                      value={soundChoice}
-                      onChange={(e) =>
-                        setSoundChoice(e.target.value as SoundChoice)
-                      }
+              </SettingsField>
+              {/* The picker carries its own label, so it is its own field —
+                  nesting it inside the toggle's meant two labels in one
+                  group, and the inner "Sound" caption sat at the same weight
+                  as the sentence above it. */}
+              <SettingsField
+                label="Sound"
+                hidden={page !== "general"}
+                keywords="chime whistle holler moo selected tone"
+                group="notifications"
+              >
+                <span className={styles.soundRow}>
+                  <select
+                    value={soundChoice}
+                    onChange={(e) =>
+                      setSoundChoice(e.target.value as SoundChoice)
+                    }
+                  >
+                    {SOUND_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <Tooltip label="Preview this sound">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      icon
+                      aria-label="Preview this sound"
+                      onClick={() => playSoundChoice(soundChoice)}
                     >
-                      {SOUND_OPTIONS.map((opt) => (
-                        <option key={opt.id} value={opt.id}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                    <Tooltip label="Preview this sound">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        icon
-                        aria-label="Preview this sound"
-                        onClick={() => playSoundChoice(soundChoice)}
-                      >
-                        <Volume2 size={14} />
-                      </Button>
-                    </Tooltip>
-                  </span>
-                </label>
+                      <Volume2 size={14} />
+                    </Button>
+                  </Tooltip>
+                </span>
                 <p className="hint">
                   Independent of the notification popup — combine both, either,
                   or neither.
