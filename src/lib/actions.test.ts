@@ -10,7 +10,6 @@ import * as data from "./data";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("./data", () => ({
   loadAll: vi.fn(),
-  reconcileWorktrees: vi.fn(),
 }));
 
 const wt: Worktree = {
@@ -29,7 +28,6 @@ beforeEach(() => {
   vi.mocked(invoke).mockReset();
   vi.mocked(invoke).mockResolvedValue({ base: null, files: [] });
   vi.mocked(data.loadAll).mockReset().mockResolvedValue(undefined);
-  vi.mocked(data.reconcileWorktrees).mockReset().mockResolvedValue(undefined);
 });
 
 describe("selectWorktree", () => {
@@ -498,8 +496,8 @@ describe("removeWorktree", () => {
       // Nothing was swept: the worktree never went away.
       expect(after.sessions.has("corral/hulling")).toBe(true);
       expect(after.checksByWtId.has("corral/hulling")).toBe(true);
-      // And the real list is re-read, in case the backend half-removed it.
-      expect(data.reconcileWorktrees).toHaveBeenCalledTimes(1);
+      // The backend removed nothing, so the list is already right — no reload.
+      expect(invoke).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
@@ -531,7 +529,7 @@ describe("removeWorktree", () => {
       expect(after.worktrees).toEqual([wt]);
       expect(after.removingIds.has("corral/hulling")).toBe(false);
       expect(after.rowResurrection.has("corral/hulling")).toBe(true);
-      expect(data.reconcileWorktrees).toHaveBeenCalledTimes(1);
+      expect(invoke).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

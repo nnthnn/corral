@@ -2,7 +2,6 @@ import { sessionStatus, type TabId, useStore } from "../store";
 import type { Worktree } from "../types";
 import { adjacentWorktreeId, wtId } from "../utils";
 import { loadChanges } from "./changes";
-import { reconcileWorktrees } from "./data";
 import { refreshGithubCapability } from "./github";
 import { forgetPrState, movePrState } from "./pr";
 import { invoke } from "./tauri";
@@ -80,7 +79,11 @@ export function closeTab(id: TabId): void {
     useStore.setState({ activeTab: "agent" });
 }
 
-const ROW_EXIT_MS = 200;
+/** How long the sidebar row's collapse/expand transition runs — shared by the
+ * removal (which waits it out before dropping the row) and the sidebar (which
+ * waits it out before handing a resurrected row back). Mirrors the `.wt-item`
+ * transition in `styles.css`; keep them in step. */
+export const ROW_EXIT_MS = 200;
 
 /** Removes a worktree optimistically. The confirm dialog closes and the
  * sidebar row collapses immediately; the deletion (git worktree remove, branch
@@ -90,11 +93,13 @@ const ROW_EXIT_MS = 200;
  * returning it.
  *
  * If the backend fails, the row slides back in — with its session and other
- * state intact — and `reconcileWorktrees` re-reads the real list, so a
- * worktree the backend did manage to remove (say, unregistered but with a
- * directory it couldn't delete) doesn't linger. Either way the confirm
- * dialog's spinner waits for the collapse, so a failure's error lands as the
- * row returns rather than before it. Rejects with the backend's error. */
+ * state intact — and this rejects so the caller can say why. The rejection is
+ * held until the collapse window has elapsed, so the error toast lands as the
+ * row returns rather than before it. The backend's contract is all-or-nothing
+ * (`worktree::remove` only errors before `git worktree remove` runs; the
+ * branch/remote/session cleanup afterwards is best-effort), so a failure also
+ * means nothing was removed — the row and the list are already correct and
+ * need no re-read. */
 export async function removeWorktree(
   wt: Worktree,
   deleteBranch: boolean,
@@ -127,18 +132,18 @@ export async function removeWorktree(
   showSuccess("Cleared out.");
 }
 
-/** Puts a failed removal's row back out of its exit animation and re-reads the
- * real worktree list — a backend that removed only part of it must not leave
- * a row claiming it is still there. `finishRowExit` never ran for it, so its
- * session and the rest of its state are untouched. */
+/** Puts a failed removal's row back out of its exit animation. The backend
+ * removed nothing, so its session and the rest of its state are untouched
+ * (`finishRowExit` never ran for it). */
 function restoreRemovedRow(id: string): void {
   const rowResurrection = new Set(useStore.getState().rowResurrection);
   rowResurrection.add(id);
   const removingIds = new Set(useStore.getState().removingIds);
   removingIds.delete(id);
   useStore.setState({ rowResurrection, removingIds });
-  // `finishRowExit` moved the selection to a neighbour when the row went away;
-  // come back to where the user was.
+  // The row never actually left `worktrees`, so the selection never moved;
+  // re-assert it only if something else (a background reload, a click) moved
+  // it meanwhile. The open tab is deliberately left alone.
   const current = useStore.getState();
   if (
     current.selectedId !== id &&
@@ -146,7 +151,6 @@ function restoreRemovedRow(id: string): void {
   ) {
     useStore.setState({ selectedId: id });
   }
-  void reconcileWorktrees();
 }
 
 /** Drops `key` from `map`, returning the *same* map when it's already absent

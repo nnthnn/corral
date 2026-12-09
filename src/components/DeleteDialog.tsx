@@ -33,8 +33,9 @@ export function DeleteDialog() {
   // surfaces as a toast, so nothing here waits on the backend.
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    // The button never disables: `removeWorktree` ends by clearing
-    // `deleteTarget`, which closes the dialog, and a render can lag a click.
+    // Guards a double submit that lands before React re-renders `wt` to null;
+    // `removeWorktree` clears `deleteTarget` synchronously, which closes the
+    // dialog.
     if (!wt || removing) return;
     setRemoving(true);
     void removeWorktree(wt, deleteBranch)

@@ -102,4 +102,61 @@ describe("WorktreeTree", () => {
       vi.useRealTimers();
     }
   });
+
+  it("lets a later removal of a restored row animate normally", () => {
+    vi.useFakeTimers();
+    try {
+      useStore.setState({
+        worktrees: [wt("hulling")],
+        removingIds: new Set(["corral/hulling"]),
+        rowResurrection: new Set(["corral/hulling"]),
+      });
+      render(<WorktreeTree />);
+      act(() => vi.advanceTimersByTime(200));
+      // The row is back for good; a new removal must collapse it again.
+      act(() => {
+        useStore.setState({ removingIds: new Set(["corral/hulling"]) });
+      });
+      expect(screen.getByRole("button", { name: "hulling" })).toHaveClass(
+        "exiting",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives two concurrent resurrections their own deadlines", () => {
+    vi.useFakeTimers();
+    try {
+      useStore.setState({
+        worktrees: [wt("hulling"), wt("churning")],
+        removingIds: new Set(["corral/hulling"]),
+        rowResurrection: new Set(["corral/hulling"]),
+      });
+      render(<WorktreeTree />);
+      // A second failure lands 150ms in — it must not restart the first's
+      // slide-in, nor leave the second collapsed forever.
+      act(() => vi.advanceTimersByTime(150));
+      act(() => {
+        useStore.setState({
+          removingIds: new Set(["corral/hulling", "corral/churning"]),
+          rowResurrection: new Set(["corral/hulling", "corral/churning"]),
+        });
+      });
+      act(() => vi.advanceTimersByTime(50));
+      expect(useStore.getState().rowResurrection.has("corral/hulling")).toBe(
+        false,
+      );
+      expect(useStore.getState().removingIds.has("corral/hulling")).toBe(false);
+      act(() => vi.advanceTimersByTime(150));
+      expect(useStore.getState().rowResurrection.has("corral/churning")).toBe(
+        false,
+      );
+      expect(useStore.getState().removingIds.has("corral/churning")).toBe(
+        false,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

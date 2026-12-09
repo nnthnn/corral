@@ -183,7 +183,9 @@ export interface AppState {
   /** Set briefly by `removeWorktree` when it had to auto-reselect after
    * removing the currently-selected worktree — `MainPane` reads this to
    * play a short opacity cue instead of jump-cutting to the new selection,
-   * then clears it back to `false` once the cue has played. */
+   * then clears it back to `false` once the cue has played. Deliberately not
+   * touched when a removal *fails*: the row never left, so there is no
+   * jump-cut to soften. */
   reselectFlash: boolean;
   /** Set by `focusFirstProjectCreate` (the homepage's "New worktree" card)
    * to the first project in sidebar order — `WorktreeTree` reads this to
