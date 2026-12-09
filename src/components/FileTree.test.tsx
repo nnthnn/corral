@@ -148,7 +148,7 @@ describe("FileTree", () => {
     });
     render(<FileTree />);
     const row = screen.getByText("dirlink").closest(".file-row") as HTMLElement;
-    expect(screen.getByText("dirlink").className).toContain(styles.symlink);
+    expect(screen.getByText("dirlink").className).toContain(styles.symlinkName);
     expect(row).toHaveAttribute("aria-disabled", "true");
     expect(row).toHaveAttribute("tabindex", "-1");
     expect(row).toHaveAttribute(

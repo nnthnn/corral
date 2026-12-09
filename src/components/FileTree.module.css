@@ -1,39 +1,33 @@
 @reference "../styles.css";
 
-/* Files-tree entry colors by git state — a single state color per row,
- * applied to the icon *and* the name so the whole entry reads as one thing.
+/* Files-tree entry colors by git state — one state color per row, applied to
+ * the icon, name and dot together so the whole entry reads as one thing.
  *
  * - tracked    → the normal text color
- * - untracked  → the theme's decorative purple. Deliberately not the "amber"
- *                warning token the Changes pane uses for sync state: files
- *                are untracked nearly all the time while an agent works, and
- *                an in-progress state shouldn't read as a warning. This stays
- *                distinct from every diff color while being far more legible
- *                than a washed-out amber.
- * - ignored    → muted and dimmed, so `node_modules`/`target` recede without
- *                disappearing (they're still reachable and openable)
- * - not_a_repo → muted, same as ignored
- *
- * Declared in an explicit layer so Tailwind's own `text-*` utilities (the
- * row's `text-caption`, the folder chevron's `text-muted`) can't silently
- * win by cascade order — plain single-class rules in a module would. */
+ * - symlink    → muted: it can't be opened here, so it steps back
+ * - untracked  → soft white (a step down from tracked): in the working tree,
+ *                not yet in git. Legible, not alarming
+ * - ignored    → the same muted gray as everywhere else in the UI. Still
+ *                clearly readable — "ignored" means "not in git", not
+ *                "out of focus" */
 @layer components {
   .tracked {
     color: var(--color-text);
   }
+  .symlink {
+    color: var(--color-muted);
+  }
   .untracked {
-    color: color-mix(in srgb, var(--color-decorative) 55%, var(--color-text));
+    color: color-mix(in srgb, var(--color-text) 70%, var(--color-muted) 30%);
   }
   .ignored,
   .not_a_repo {
-    color: color-mix(in srgb, var(--color-muted) 65%, transparent);
+    color: var(--color-muted);
   }
 }
 
-/* A symlink is a link, not a file: underlined, which no git state uses.
- * Links are inert in the tree (the preview commands don't follow them), so
- * the row also dims and loses its hover affordance — see `Row`. */
-.symlink {
+/* A symlink is a link, not a file: dotted underline, which no git state uses. */
+.symlinkName {
   text-decoration: underline;
   text-decoration-style: dotted;
   text-underline-offset: 2px;
