@@ -752,6 +752,18 @@ export function PrPane({
     usePolled || livePendingOnly
       ? checksSummary.pending > 0
       : checksArePending(checkList);
+  // The header's "Checks running" chip is a verdict, and it must agree with the
+  // summary card below it (DEV-88): a push re-runs CI, so it is normal to have
+  // some checks pending *and* one already failed. The card calls that "Checks
+  // failed" (the failure outranks running); the chip claiming "running" beside
+  // it read as a contradiction. A failure — or a merged/closed PR, whose runs
+  // are history — settles it, so the chip only shows while nothing has failed
+  // and the PR is still open.
+  const showChecksRunningChip =
+    checksRunning &&
+    checksSummary.failed === 0 &&
+    prInfo?.state !== "merged" &&
+    prInfo?.state !== "closed";
   // Whether the column's detail is still guesswork: nothing known yet, or a
   // live list that only has in-flight runs (its "0/1 passed" is true but
   // reads like a settled count).
@@ -1012,7 +1024,7 @@ export function PrPane({
             </h2>
           )}
           {prInfo && <PrStatusBadge info={prInfo} />}
-          {checksRunning && (
+          {showChecksRunningChip && (
             <span className="inline-flex shrink-0 items-center gap-1.5 text-sub text-warning">
               <LassoSpinner className="size-3.5" />
               Checks running

@@ -10,7 +10,7 @@ import {
   githubNeedsGh,
   openGithubSettings,
 } from "./github";
-import { resolvePr, syncPr } from "./pr";
+import { syncPr } from "./pr";
 import { toggleSetting } from "./settings";
 import { invoke } from "./tauri";
 import { showError, showSuccess } from "./toasts";
@@ -252,8 +252,47 @@ export async function askClaudeToRebase(
   useStore.getState().sessionMgr?.pasteToActive(prompt);
 }
 
-function pullRequestInstructionsMarkdown(wt: Worktree): string {
+type PrPreparationKind = "create" | "update";
+
+function pullRequestInstructionsMarkdown(
+  wt: Worktree,
+  kind: PrPreparationKind,
+): string {
   const status = wt.status;
+  const snapshot = `## Status snapshot
+
+- Commits ahead of base: ${status?.commits_ahead_of_base ?? "unknown"}
+- Staged files: ${status?.staged ?? "unknown"}
+- Modified files: ${status?.modified ?? "unknown"}
+- Untracked files: ${status?.untracked ?? "unknown"}
+- Conflicts: ${status?.conflicts ?? "unknown"}
+`;
+  // "Push updates" (an open PR with unpushed work) and "Open PR" (no PR yet)
+  // are different jobs, and a single "create or update" instruction makes the
+  // former read as "open another PR" — which is exactly the DEV-73 report.
+  if (kind === "update") {
+    return `# Push updates to the pull request for \`${wt.branch}\`
+
+Worktree: \`${wt.path}\`
+
+## Instructions
+
+This branch already has an open pull request. Push the local commits to it.
+Inspect the complete diff and current repository state before acting.
+
+- If there are uncommitted files, explain what they are and ask the user whether
+  they should be included. Do not commit them without confirmation.
+- Do **not** create a new pull request and do **not** rebase onto the base
+  branch: this is an update to an existing PR, not a fresh PR.
+- Run appropriate tests and checks before pushing.
+- Push the branch with \`git push\` (use \`--force-with-lease\` only if the
+  history genuinely needs rewriting). Do not force-push over a rebase this task
+  did not perform.
+- Do not open a second PR, and do not merge the pull request.
+- Report what was pushed, any decisions requested from the user, and the PR URL.
+
+${snapshot}`;
+  }
   return `# Prepare a pull request for \`${wt.branch}\`
 
 Worktree: \`${wt.path}\`
@@ -271,21 +310,13 @@ repository state before acting.
   aborting automatically. Do not merge the base branch into this branch.
 - Run appropriate tests and checks after resolving conflicts.
 - Push the branch with \`git push --force-with-lease\` when a rebase requires it.
-- Create or update the GitHub pull request with \`gh\`, generating a concise,
-  specific title and a Markdown description with Summary, Changes, and Testing
-  sections.
+- Create the GitHub pull request with \`gh\`, generating a concise, specific
+  title and a Markdown description with Summary, Changes, and Testing sections.
 - Do not merge the pull request.
 - Report the actions taken, any decisions requested from the user, and the PR
   URL when available.
 
-## Status snapshot
-
-- Commits ahead of base: ${status?.commits_ahead_of_base ?? "unknown"}
-- Staged files: ${status?.staged ?? "unknown"}
-- Modified files: ${status?.modified ?? "unknown"}
-- Untracked files: ${status?.untracked ?? "unknown"}
-- Conflicts: ${status?.conflicts ?? "unknown"}
-`;
+${snapshot}`;
 }
 
 let nextPrPreparationToken = 0;
@@ -300,9 +331,13 @@ function clearPrPreparation(id: string, token: number): void {
 }
 
 /** Hands PR preparation to the active agent instead of duplicating an AI
- * integration in Corral's PR shell command. */
+ * integration in Corral's PR shell command. `kind` distinguishes the two
+ * buttons that call this: `"create"` (Open PR — no PR yet) asks the agent to
+ * open one, `"update"` (Push updates — an open PR with unpushed commits) asks
+ * it to just push, never to open a second PR (DEV-73). */
 export async function askAgentToPreparePullRequest(
   wt: Worktree,
+  kind: PrPreparationKind = "create",
 ): Promise<void> {
   const id = wtId(wt);
   const initial = useStore.getState();
@@ -338,18 +373,10 @@ export async function askAgentToPreparePullRequest(
   const preparingPr = new Map(initial.preparingPr);
   preparingPr.set(id, {
     token,
-    // The one PR-reading surface that deliberately uses `resolvePr`'s *poll*
-    // fallback rather than `prRecordKnown`/`settledPrInfo`. The choice is
-    // create-vs-update, and being wrong is cheap and self-correcting: the
-    // agent is told to "create or update the PR" either way, so a stale
-    // "open" just makes it update a PR that exists. Waiting for a live read
-    // here would instead refuse to prepare a PR whenever `gh` is slow or
-    // failing — which is precisely when the user is asking the agent to go
-    // and do it.
-    kind:
-      resolvePr(wt, initial.prByWtId).info?.state === "open"
-        ? "update"
-        : "create",
+    // The caller owns this decision now, not a second guess from the PR read:
+    // MergeButton only reaches `push_updates` when the live record says the PR
+    // is open, so "update" here means exactly "push to the PR that exists".
+    kind,
     initialAhead: wt.status?.ahead ?? 0,
     waits: 0,
   });
@@ -360,11 +387,16 @@ export async function askAgentToPreparePullRequest(
   );
 
   const path = await invoke("save_text_attachment", {
-    text: pullRequestInstructionsMarkdown(wt),
+    text: pullRequestInstructionsMarkdown(wt, kind),
   }).catch(() => null);
-  const prompt = path
-    ? `Prepare this branch for a pull request using the instructions in "${path}". Ask me before including any uncommitted files.`
-    : "Prepare this branch for a pull request. Inspect the diff, ask before including uncommitted files, rebase and resolve conflicts, run checks, push safely, then create or update the PR without merging it.";
+  const prompt =
+    kind === "update"
+      ? path
+        ? `Push my local commits to the pull request that already exists for this branch, using the instructions in "${path}". Ask me before including any uncommitted files, and do not open a new PR.`
+        : "Push my local commits to the pull request that already exists for this branch. Inspect the diff, ask before including uncommitted files, run checks, and push — do not create a new PR or merge it."
+      : path
+        ? `Prepare this branch for a pull request using the instructions in "${path}". Ask me before including any uncommitted files.`
+        : "Prepare this branch for a pull request. Inspect the diff, ask before including uncommitted files, rebase and resolve conflicts, run checks, push safely, then create the PR without merging it.";
   const current = useStore.getState();
   if (current.selectedId !== id || !current.sessions.get(id)?.running) {
     clearPrPreparation(id, token);
@@ -379,7 +411,11 @@ export async function askAgentToPreparePullRequest(
     showError("Couldn't send PR instructions to the active agent.");
     return;
   }
-  showSuccess("Asked the agent to prepare this pull request.");
+  showSuccess(
+    kind === "update"
+      ? "Asked the agent to push updates to this pull request."
+      : "Asked the agent to prepare this pull request.",
+  );
 }
 
 /** Fetch and cache PR state for `wt`, keyed by `wtId`.
