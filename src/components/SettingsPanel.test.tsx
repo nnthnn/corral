@@ -625,6 +625,31 @@ describe("SettingsPanel", () => {
     expect(worktreesRoot[0]).toHaveAttribute("hidden");
   });
 
+  it("uses a setting name for each workflow toggle's legend", () => {
+    useStore.setState({ settingsOpen: true });
+    const { container } = render(<SettingsPanel />);
+
+    // The heading names the setting; the checkbox keeps the full sentence,
+    // so the sentence no longer appears twice above itself.
+    // Legends in a flex-column fieldset don't surface as ARIA headings, so
+    // read them from the DOM.
+    const legends = [...container.querySelectorAll("legend")].map(
+      (l) => l.textContent,
+    );
+    expect(legends).toEqual(
+      expect.arrayContaining([
+        "Commit trailer",
+        "Permission prompts",
+        "Branch deletion",
+      ]),
+    );
+    expect(
+      screen.getAllByText(
+        'Add "Co-Authored-By: Corral" to commits Claude creates',
+      ),
+    ).toHaveLength(1);
+  });
+
   it("opens directly on Advanced for a deep-linked section", () => {
     useStore.setState({ settingsOpen: true, settingsSection: "github" });
     render(<SettingsPanel />);

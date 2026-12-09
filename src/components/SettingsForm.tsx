@@ -810,8 +810,8 @@ export function SettingsForm() {
               </GroupHeading>
               <SettingsField
                 group="workflow"
-                label='Add "Co-Authored-By: Corral" to commits Claude creates'
-                keywords="coauthor trailer commit"
+                label="Commit trailer"
+                keywords="coauthor co-authored by commits"
               >
                 <label className="checkbox-row">
                   <input
@@ -819,12 +819,20 @@ export function SettingsForm() {
                     checked={coAuthorTrailer}
                     onChange={(e) => setCoAuthorTrailer(e.target.checked)}
                   />
-                  Add "Co-Authored-By: Corral" to commits Claude creates
+                  <span className="min-w-0">
+                    Add "Co-Authored-By: Corral" to commits Claude creates
+                  </span>
                 </label>
                 <p className="hint">
                   Instructs fresh sessions to include the trailer. Doesn't apply
                   retroactively.
                 </p>
+              </SettingsField>
+              <SettingsField
+                group="workflow"
+                label="Permission prompts"
+                keywords="skip permissions trusted bypass auto"
+              >
                 <label className="checkbox-row">
                   <input
                     type="checkbox"
@@ -832,43 +840,45 @@ export function SettingsForm() {
                     disabled={harness !== "claude" && harness !== "opencode2"}
                     onChange={(e) => setSkipPermissions(e.target.checked)}
                   />
-                  Skip permission prompts
+                  <span className="min-w-0">Skip permission prompts</span>
                 </label>
                 <p className="warn">
-                  Bypasses permission prompts (Claude Code:{" "}
-                  <code>--dangerously-skip-permissions</code>, OpenCode v2:{" "}
-                  <code>--auto</code>). Trusted worktrees only; new sessions
-                  only.{" "}
+                  Bypasses permission prompts — Claude Code{" "}
+                  <code>--dangerously-skip-permissions</code>, OpenCode v2{" "}
+                  <code>--auto</code>. Trusted worktrees only, new sessions
+                  only.
                   {harness === "opencode" && (
                     <>
+                      {" "}
                       OpenCode v1 (legacy) has no equivalent flag, so this has
-                      no effect while that harness is selected above.
+                      no effect while that harness is selected.
                     </>
                   )}
                   {harness === "pi" && (
                     <>
+                      {" "}
                       Pi has no built-in permission prompts, so this has no
-                      effect while that harness is selected above.
+                      effect while that harness is selected.
                     </>
                   )}
                 </p>
-                <SettingsField
-                  group="workflow"
-                  label='Default "Also delete branch" to checked when removing a worktree'
-                  keywords="remove delete branch cleanup"
-                >
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={deleteBranchDefault}
-                      onChange={(e) => setDeleteBranchDefault(e.target.checked)}
-                    />
-                    <span className="min-w-0">
-                      Default "Also delete branch" to checked when removing a
-                      worktree
-                    </span>
-                  </label>
-                </SettingsField>
+              </SettingsField>
+              <SettingsField
+                group="workflow"
+                label="Branch deletion"
+                keywords="remove delete branch cleanup worktree"
+              >
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={deleteBranchDefault}
+                    onChange={(e) => setDeleteBranchDefault(e.target.checked)}
+                  />
+                  <span className="min-w-0">
+                    Tick "Also delete branch" by default when removing a
+                    worktree
+                  </span>
+                </label>
               </SettingsField>
             </div>
             <div className={styles.column}>

@@ -734,6 +734,26 @@ body.suspend-hover * {
   #settings-pane {
     @apply overflow-auto bg-bg;
   }
+  /* Inline code inside running text. The block-level look (border, rounded
+   * background, box padding) reads as a floating chip that sits off the
+   * baseline and shreds the paragraph's line spacing — which is fine for a
+   * short command shown on its own line, but wrong for a word inside a
+   * sentence, which is how `.hint`/`.warn` copy uses it ("the same thing
+   * `corral doctor` prints"). Drop the border and the box, keep a faint tint
+   * and a little side padding, and let it ride the text baseline. */
+  .hint code,
+  .warn code,
+  .error code {
+    display: inline;
+    padding: 0 0.2em;
+    border: 0;
+    border-radius: 0.2em;
+    background: color-mix(in srgb, var(--color-surface-2) 60%, transparent);
+    font-size: 0.95em;
+    vertical-align: baseline;
+    overflow-x: visible;
+    white-space: nowrap;
+  }
   .hint {
     @apply m-0 text-muted text-caption;
   }
