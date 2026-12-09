@@ -640,11 +640,12 @@ export function SettingsForm() {
               aria-label="Search settings"
             />
           </search>
-          <Tooltip label="Esc">
-            <Button onClick={() => useStore.setState({ settingsOpen: false })}>
-              Close
-            </Button>
-          </Tooltip>
+          <Button
+            variant="ghost"
+            onClick={() => useStore.setState({ settingsOpen: false })}
+          >
+            Cancel
+          </Button>
           <Button
             type="submit"
             variant="primary"

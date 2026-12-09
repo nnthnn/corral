@@ -349,13 +349,13 @@ describe("SettingsPanel", () => {
     expect(screen.queryByText(/isn't among/)).not.toBeInTheDocument();
   });
 
-  it("closes via the header's Close button, which replaces the back arrow", () => {
+  it("closes via the header's Cancel button, which replaces the back arrow", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);
     expect(
       screen.queryByRole("button", { name: "Back" }),
     ).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(useStore.getState().settingsOpen).toBe(false);
   });
 
@@ -365,21 +365,21 @@ describe("SettingsPanel", () => {
     expect(screen.queryByText("Esc")).not.toBeInTheDocument();
   });
 
-  it("puts Save on the outside, after Close", () => {
+  it("puts Save on the outside, after Cancel", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);
 
-    const close = screen.getByRole("button", { name: "Close" });
+    const cancel = screen.getByRole("button", { name: "Cancel" });
     const save = screen.getByRole("button", { name: "Save" });
     expect(
-      close.compareDocumentPosition(save) & Node.DOCUMENT_POSITION_FOLLOWING,
+      cancel.compareDocumentPosition(save) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
 
-  it("has a single Close button, in the header", () => {
+  it("has a single Cancel button, in the header", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);
-    expect(screen.getAllByRole("button", { name: "Close" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
   });
 
   it("shows an error on save failure", async () => {
