@@ -1,0 +1,34 @@
+@reference "../styles.css";
+
+/* Files-tree entry colors by git state — one state color per row, applied to
+ * the icon, name and dot together so the whole entry reads as one thing.
+ *
+ * - tracked    → the normal text color
+ * - symlink    → no color of its own: a dotted underline marks it (see
+ *                `.symlinkName`), so it keeps whatever git state it has
+ * - untracked  → soft white (a step down from tracked): in the working tree,
+ *                not yet in git. Legible, not alarming
+ * - ignored    → the diff's context-line gray, so "not in git" reads like
+ *                plain unchanged text rather than a different, dimmer
+ *                palette. Readability is the point: it's still a file you
+ *                might want to open. */
+@layer components {
+  .tracked {
+    color: var(--color-text);
+  }
+  .untracked {
+    @apply text-text/80;
+  }
+  .ignored,
+  .not_a_repo {
+    @apply text-text/60;
+  }
+}
+
+/* A symlink is a link, not a file: dotted underline, the only marker it
+ * gets. It keeps its git-state color like any other entry. */
+.symlinkName {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+}

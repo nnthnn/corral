@@ -32,6 +32,7 @@
     "allow-set-worktree-note",
     "allow-branch-changes",
     "allow-file-diff",
+    "allow-is-image-file",
     "allow-revert-file",
     "allow-list-worktree-dir",
     "allow-read-worktree-file",

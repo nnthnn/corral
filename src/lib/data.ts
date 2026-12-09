@@ -30,7 +30,7 @@ export async function loadAll(): Promise<void> {
     const { selectedId } = useStore.getState();
     if (selectedId && worktrees.some((w) => wtId(w) === selectedId)) {
       // Already selected — just refresh its data, don't reset activeTab/
-      // diffTab (that reset is for genuine user-initiated selection
+      // fileTab (that reset is for genuine user-initiated selection
       // changes, see `selectWorktree`).
       syncSelectedWorktree(selectedId);
     } else if (worktrees.length) {

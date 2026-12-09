@@ -48,11 +48,11 @@ describe("selectWorktree", () => {
   it("closes an open diff tab, falling back to the agent tab", () => {
     useStore.setState({
       worktrees: [wt],
-      diffTab: { path: "src/main.rs" },
-      activeTab: "diff",
+      fileTab: { path: "src/main.rs" },
+      activeTab: "file",
     });
     selectWorktree("corral/hulling");
-    expect(useStore.getState().diffTab).toBeNull();
+    expect(useStore.getState().fileTab).toBeNull();
     expect(useStore.getState().activeTab).toBe("agent");
   });
 
@@ -60,13 +60,13 @@ describe("selectWorktree", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
-      diffTab: { path: "src/main.rs" },
-      activeTab: "diff",
+      fileTab: { path: "src/main.rs" },
+      activeTab: "file",
       changesPanelTab: "files",
     });
     selectWorktree("corral/hulling");
-    expect(useStore.getState().diffTab).toEqual({ path: "src/main.rs" });
-    expect(useStore.getState().activeTab).toBe("diff");
+    expect(useStore.getState().fileTab).toEqual({ path: "src/main.rs" });
+    expect(useStore.getState().activeTab).toBe("file");
     expect(useStore.getState().changesPanelTab).toBe("files");
   });
 
@@ -203,13 +203,13 @@ describe("clearSelection", () => {
   it("resets selection, diff tab, and active tab", () => {
     useStore.setState({
       selectedId: "corral/hulling",
-      diffTab: { path: "src/main.rs" },
-      activeTab: "diff",
+      fileTab: { path: "src/main.rs" },
+      activeTab: "file",
     });
     clearSelection();
     expect(useStore.getState()).toMatchObject({
       selectedId: null,
-      diffTab: null,
+      fileTab: null,
       activeTab: "agent",
     });
   });

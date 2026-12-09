@@ -4,7 +4,7 @@ import clsx from "clsx";
 import { AlertTriangle, Copy, ExternalLink, Undo2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { revertFile } from "../lib/changes";
-import { openDiff } from "../lib/diff";
+import { openFileView } from "../lib/diff";
 import { loadDir } from "../lib/files";
 import { resolvePr } from "../lib/pr";
 import { showError } from "../lib/toasts";
@@ -95,6 +95,7 @@ export function ChangesPane() {
   const changes = useStore((s) => s.changes);
   const changesCollapsed = useStore((s) => s.settings.changes_collapsed);
   const panelTab = useStore((s) => s.changesPanelTab);
+  const fileTab = useStore((s) => s.fileTab);
   /** Known PR for this worktree, if the backend poll has fetched one — the
    * same condition that makes the center pane's PR tab appear, so this header
    * shortcut and that tab can't disagree about whether a PR exists. */
@@ -164,9 +165,22 @@ export function ChangesPane() {
     }
   }
 
+  /** Path highlighted in the list below: the file open in the center File
+   * tab, whichever body it's showing. Rows can only be opened from here (or
+   * stepped to from the tab itself), so an open diff always matches one. */
+  const openPath = fileTab?.path;
+  // A file opened from the *Files* tree had no row to click in this list; one
+  // opened from the Changes list keeps the Changes panel, so the row above is
+  // still the one that was clicked. */
+
   function openRowDiff(f: ChangedFile) {
     setRevertPath(null);
-    if (wt) openDiff(wt, f.path);
+    if (!wt) return;
+    // `openFileView` picks the diff or preview body for this file; either way
+    // it lands in the one File tab, so the row above stays the marked one.
+    openFileView(wt, f.path).catch((err) =>
+      showError(`Couldn't open ${f.path}: ${err}`),
+    );
   }
 
   return (
@@ -264,7 +278,12 @@ export function ChangesPane() {
                 // biome-ignore lint/a11y/useSemanticElements: nests the real copy <button> below, invalid inside a <button>
                 <div
                   key={f.path}
-                  className="change group w-full flex items-center gap-2 py-1 px-1.5 rounded-md hover:bg-surface-2 cursor-pointer"
+                  className={clsx(
+                    "change group w-full flex items-center gap-2 py-1 px-1.5 rounded-md hover:bg-surface-2 cursor-pointer",
+                    f.path === openPath &&
+                      "bg-surface-2 ring-1 ring-inset ring-primary/50",
+                  )}
+                  aria-current={f.path === openPath ? "true" : undefined}
                   role="button"
                   tabIndex={0}
                   onClick={() => openRowDiff(f)}

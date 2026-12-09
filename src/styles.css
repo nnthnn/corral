@@ -406,6 +406,24 @@
     @apply block whitespace-pre;
     padding: 0 16px;
   }
+  /* Click-to-copy line gutter. A fixed-width, right-aligned, muted column that
+   * only lights up on hover/focus, so it reads as a reference rather than part
+   * of the code. Inline (not a grid) keeps the row's own text layout intact. */
+  .diff-lineno {
+    @apply inline-block w-10 mr-4 text-right text-muted/50 select-none;
+    margin-left: -0.5rem;
+    font-variant-numeric: tabular-nums;
+    background: transparent;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+  }
+  .diff-line:hover .diff-lineno:not(:disabled) {
+    @apply text-muted;
+  }
+  .diff-lineno:disabled {
+    @apply cursor-default;
+  }
   .diff-line.add {
     background: rgba(143, 174, 109, 0.12);
     color: color-mix(in srgb, var(--color-success) 55%, var(--color-text) 45%);

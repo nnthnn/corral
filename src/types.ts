@@ -86,10 +86,20 @@ export interface BranchChanges {
   files: ChangedFile[];
 }
 
+/** A file entry's relationship to git's index — drives the Files tree's
+ * coloring. `not_a_repo` covers a folder outside any repository (or git
+ * couldn't be asked). */
+export type GitState = "tracked" | "untracked" | "ignored" | "not_a_repo";
+
 export interface FileEntry {
   name: string;
   path: string;
   is_dir: boolean;
+  /** A symlink. `is_dir` is false for a symlinked directory (the backend
+   * doesn't follow links), so this is what draws it as a link and keeps the
+   * tree from expanding into a link loop. */
+  is_symlink: boolean;
+  git_state: GitState;
 }
 
 export type FileContent =

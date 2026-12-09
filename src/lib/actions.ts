@@ -10,7 +10,7 @@ import { showError, showSuccess } from "./toasts";
 import { fetchPrStatus } from "./worktrees";
 
 /** Refreshes the derived state tied to `id` — changes, the worktree
- * watcher, PR status — without touching `activeTab`/`diffTab`. Split out
+ * watcher, PR status — without touching `activeTab`/`fileTab`. Split out
  * of `selectWorktree` so `loadAll` can re-affirm an already-selected
  * worktree's data (e.g. after a background refresh) without yanking the
  * user back to the Agent tab or closing their open Diff tab. */
@@ -52,7 +52,6 @@ export function selectWorktree(id: string): void {
     selectedId: id,
     unreadOutput,
     acknowledgedWaiting,
-    diffTab: null,
     fileTab: null,
     activeTab: "agent",
     changesPanelTab: "changes",
@@ -69,7 +68,6 @@ export function selectWorktree(id: string): void {
 export function clearSelection(): void {
   useStore.setState({
     selectedId: null,
-    diffTab: null,
     fileTab: null,
     activeTab: "agent",
     changesPanelTab: "changes",
@@ -77,7 +75,6 @@ export function clearSelection(): void {
 }
 
 export function closeTab(id: TabId): void {
-  if (id === "diff") useStore.setState({ diffTab: null });
   if (id === "file") useStore.setState({ fileTab: null });
   if (useStore.getState().activeTab === id)
     useStore.setState({ activeTab: "agent" });

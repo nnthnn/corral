@@ -33,23 +33,28 @@ describe("TabBar", () => {
     expect(screen.getByText("Run")).toBeInTheDocument();
   });
 
-  it("shows a closable diff tab labeled 'Diff'", () => {
+  it("names the one File tab after the open file", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
-      diffTab: { path: "src/main.rs" },
-      activeTab: "diff",
+      fileTab: { path: "src/deep/main.rs" },
+      activeTab: "file",
     });
     render(<TabBar />);
-    expect(screen.getByText("Diff")).toBeInTheDocument();
+    expect(screen.getByText("main.rs")).toBeInTheDocument();
+    // A single file tab now: no separate Diff tab alongside it.
+    expect(screen.queryByText("Diff")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Close tab" })).toHaveLength(
+      1,
+    );
   });
 
   it("switches the active tab on click", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
-      diffTab: { path: "src/main.rs" },
-      activeTab: "diff",
+      fileTab: { path: "src/main.rs" },
+      activeTab: "file",
     });
     render(<TabBar />);
     fireEvent.click(screen.getByText("Agent"));
@@ -60,8 +65,8 @@ describe("TabBar", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
-      diffTab: { path: "src/main.rs" },
-      activeTab: "diff",
+      fileTab: { path: "src/main.rs" },
+      activeTab: "file",
     });
     render(<TabBar />);
     const agentTab = screen.getByText("Agent").closest('[role="button"]');
@@ -74,7 +79,7 @@ describe("TabBar", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
-      diffTab: { path: "src/main.rs" },
+      fileTab: { path: "src/main.rs" },
       activeTab: "agent",
     });
     render(<TabBar />);
@@ -88,12 +93,12 @@ describe("TabBar", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
-      diffTab: { path: "src/main.rs" },
-      activeTab: "diff",
+      fileTab: { path: "src/main.rs" },
+      activeTab: "file",
     });
     render(<TabBar />);
     fireEvent.click(screen.getByRole("button", { name: "Close tab" }));
-    expect(useStore.getState().diffTab).toBeNull();
+    expect(useStore.getState().fileTab).toBeNull();
     expect(useStore.getState().activeTab).toBe("agent");
   });
 
@@ -101,7 +106,7 @@ describe("TabBar", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
-      diffTab: null,
+      fileTab: null,
     });
     render(<TabBar />);
     expect(screen.getByText("Run")).toBeInTheDocument();
@@ -116,7 +121,7 @@ describe("TabBar", () => {
     expect(screen.getByText("Setup")).toBeInTheDocument();
   });
 
-  it("shows a closable file tab labeled 'File'", () => {
+  it("shows the open file's name on its single, closable tab", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
@@ -124,7 +129,10 @@ describe("TabBar", () => {
       activeTab: "file",
     });
     render(<TabBar />);
-    expect(screen.getByText("File")).toBeInTheDocument();
+    expect(screen.getByText("README.md")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Close tab" }),
+    ).toBeInTheDocument();
   });
 
   it("closes the file tab and reverts to Agent", () => {

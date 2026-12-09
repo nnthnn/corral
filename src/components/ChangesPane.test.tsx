@@ -25,6 +25,16 @@ const wt: Worktree = {
   note: "",
 };
 
+/** The file tab's opener only lands when the tab is already pointing at the
+ * file being opened (that guard is what stops a slow answer from yanking the
+ * tab back). A test that simulates a click has to leave a placeholder tab
+ * behind, exactly as the real "click twice quickly" flow does. */
+function markOpened(path?: string) {
+  if (path) {
+    act(() => useStore.setState({ fileTab: { path }, activeTab: "file" }));
+  }
+}
+
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
   vi.mocked(invoke).mockReset();
@@ -86,7 +96,7 @@ describe("ChangesPane", () => {
     );
   });
 
-  it("renders a row per changed file and opens its diff on click", () => {
+  it("renders a row per changed file and opens its diff on click", async () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
@@ -106,18 +116,113 @@ describe("ChangesPane", () => {
         ],
       },
     });
-    vi.mocked(invoke).mockResolvedValueOnce("diff content");
+    vi.mocked(invoke).mockImplementation((async (cmd: string) =>
+      cmd === "is_image_file" ? false : "diff content") as never);
     render(<ChangesPane />);
     expect(screen.getByTitle("src/main.rs")).toBeInTheDocument();
+    markOpened("src/main.rs");
     fireEvent.click(screen.getByText("main.rs"));
-    expect(invoke).toHaveBeenCalledWith("file_diff", {
-      project: "corral",
-      feature: "hulling",
-      path: "src/main.rs",
-    });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("file_diff", {
+        project: "corral",
+        feature: "hulling",
+        path: "src/main.rs",
+      }),
+    );
   });
 
-  it("opens the diff when clicking the trailing added/removed stat", () => {
+  it("highlights the row of the file open in the Diff tab", async () => {
+    useStore.setState({
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      changes: {
+        base: "main",
+        files: [
+          {
+            path: "src/main.rs",
+            status: "modified",
+            old_path: null,
+            staged: false,
+            sync_state: "uncommitted",
+            dirty: true,
+            added: 3,
+            removed: 1,
+          },
+          {
+            path: "src/lib.rs",
+            status: "modified",
+            old_path: null,
+            staged: false,
+            sync_state: "uncommitted",
+            dirty: true,
+            added: 1,
+            removed: 0,
+          },
+        ],
+      },
+    });
+    vi.mocked(invoke).mockResolvedValue("diff content");
+    render(<ChangesPane />);
+    markOpened("src/lib.rs");
+    fireEvent.click(screen.getByText("lib.rs"));
+    await vi.waitFor(() =>
+      expect(screen.getByText("lib.rs").closest(".change")).toHaveAttribute(
+        "aria-current",
+        "true",
+      ),
+    );
+    expect(screen.getByText("main.rs").closest(".change")).not.toHaveAttribute(
+      "aria-current",
+    );
+  });
+
+  it("opens an image row as a preview and keeps the Changes panel", async () => {
+    useStore.setState({
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      changes: {
+        base: "main",
+        files: [
+          {
+            path: "docs/logo.png",
+            status: "modified",
+            old_path: null,
+            staged: false,
+            sync_state: "uncommitted",
+            dirty: true,
+            added: 0,
+            removed: 0,
+          },
+        ],
+      },
+    });
+    vi.mocked(invoke).mockImplementation((async (cmd: string) => {
+      if (cmd === "is_image_file") return true;
+      if (cmd === "read_worktree_file")
+        return { kind: "image", mime: "image/png", data: "aGk=" };
+      if (cmd === "list_worktree_dir") return [];
+      throw new Error(`unexpected ${cmd}`);
+    }) as never);
+    render(<ChangesPane />);
+    markOpened("docs/logo.png");
+    fireEvent.click(screen.getByText("logo.png"));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("read_worktree_file", {
+        project: "corral",
+        feature: "hulling",
+        path: "docs/logo.png",
+      }),
+    );
+    // No text diff is asked for — the preview is the whole point.
+    expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
+    expect(useStore.getState().activeTab).toBe("file");
+    expect(useStore.getState().fileTab).toEqual({ path: "docs/logo.png" });
+    // One file tab now serves both bodies, so there's no tab swap — the row
+    // the user clicked stays the marked one in the list they clicked it in.
+    expect(useStore.getState().changesPanelTab).toBe("changes");
+  });
+
+  it("opens the diff when clicking the trailing added/removed stat", async () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
@@ -137,19 +242,23 @@ describe("ChangesPane", () => {
         ],
       },
     });
-    vi.mocked(invoke).mockResolvedValueOnce("diff content");
+    vi.mocked(invoke).mockImplementation((async (cmd: string) =>
+      cmd === "is_image_file" ? false : "diff content") as never);
     render(<ChangesPane />);
     // The header also shows a +3 total, so scope to the row's own stat.
+    markOpened("src/main.rs");
     fireEvent.click(
       within(document.querySelector(".changes-list") as HTMLElement).getByText(
         "+3",
       ),
     );
-    expect(invoke).toHaveBeenCalledWith("file_diff", {
-      project: "corral",
-      feature: "hulling",
-      path: "src/main.rs",
-    });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("file_diff", {
+        project: "corral",
+        feature: "hulling",
+        path: "src/main.rs",
+      }),
+    );
   });
 
   it("copies the file path without opening the diff", () => {
@@ -675,7 +784,13 @@ describe("ChangesPane", () => {
       changes: { base: "main", files: [] },
     });
     vi.mocked(invoke).mockResolvedValueOnce([
-      { name: "README.md", path: "README.md", is_dir: false },
+      {
+        name: "README.md",
+        path: "README.md",
+        is_dir: false,
+        is_symlink: false,
+        git_state: "tracked",
+      },
     ]);
     render(<ChangesPane />);
     fireEvent.click(screen.getByText("Files"));
