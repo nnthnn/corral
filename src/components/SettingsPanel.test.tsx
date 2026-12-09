@@ -349,13 +349,13 @@ describe("SettingsPanel", () => {
     expect(screen.queryByText(/isn't among/)).not.toBeInTheDocument();
   });
 
-  it("closes via the header's close button, which replaces the back arrow", () => {
+  it("closes via the header's Close button, which replaces the back arrow", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);
     expect(
       screen.queryByRole("button", { name: "Back" }),
     ).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(useStore.getState().settingsOpen).toBe(false);
   });
 
@@ -365,10 +365,10 @@ describe("SettingsPanel", () => {
     expect(screen.queryByText("Esc")).not.toBeInTheDocument();
   });
 
-  it("has no bottom Close button", () => {
+  it("has a single Close button, in the header", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);
-    expect(screen.queryByText("Close")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Close" })).toHaveLength(1);
   });
 
   it("shows an error on save failure", async () => {

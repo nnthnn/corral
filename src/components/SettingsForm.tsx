@@ -1,6 +1,6 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import clsx from "clsx";
-import { Check, Copy, Loader2, Search, Volume2, X } from "lucide-react";
+import { Check, Copy, Loader2, Search, Volume2 } from "lucide-react";
 import React, { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   FALLBACK_MONOSPACE_FONTS,
@@ -662,14 +662,9 @@ export function SettingsForm() {
                 ? "Saved"
                 : "Save"}
           </Button>
-          <Tooltip label="Close (Esc)">
-            <Button
-              variant="ghost"
-              square
-              aria-label="Close settings"
-              onClick={() => useStore.setState({ settingsOpen: false })}
-            >
-              <X size={16} />
+          <Tooltip label="Esc">
+            <Button onClick={() => useStore.setState({ settingsOpen: false })}>
+              Close
             </Button>
           </Tooltip>
         </div>
