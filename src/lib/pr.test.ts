@@ -3,6 +3,7 @@ import { useStore } from "../store";
 import type { PrDetails, PrInfo, PrRead, Worktree } from "../types";
 import {
   detailsAreCurrent,
+  forgetPrState,
   movePrState,
   pollSaysMerged,
   prDetailsFetching,
@@ -1043,6 +1044,24 @@ describe("movePrState", () => {
     expect(useStore.getState().prDetailsRefreshing.has("corral/new")).toBe(
       true,
     );
+  });
+
+  it("forgetPrState sweeps a parked failure keyed by PR version", () => {
+    // The park is keyed `<id>\0<detailsKey>`, so a sweep by bare id matches
+    // nothing and a re-created worktree with the same project/feature would
+    // read "Couldn't load" from a failure that belonged to the one before it.
+    useStore.setState(useStore.getInitialState());
+    const parked = prParkedKey(worktree(), pr()) as string;
+    useStore.setState({
+      prByWtId: new Map([["corral/churning", { read: read() }]]),
+      prDetailsParked: new Set([parked]),
+      prDetailsRefreshing: new Set(["corral/churning"]),
+    });
+    forgetPrState("corral/churning");
+    const state = useStore.getState();
+    expect(state.prDetailsParked.has(parked)).toBe(false);
+    expect(state.prByWtId.has("corral/churning")).toBe(false);
+    expect(state.prDetailsRefreshing.has("corral/churning")).toBe(false);
   });
 });
 

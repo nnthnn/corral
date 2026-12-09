@@ -579,11 +579,18 @@ export function movePrState(from: string, to: string): void {
 export function forgetPrState(id: string): void {
   generations.delete(id);
   for (const key of inFlightKeysFor(id)) inFlight.delete(key);
+  trackedWriters.delete(id);
   const s = useStore.getState();
   const prDetailsRefreshing = new Set(s.prDetailsRefreshing);
   prDetailsRefreshing.delete(id);
-  const prDetailsParked = new Set(s.prDetailsParked);
-  prDetailsParked.delete(id);
+  // A park is keyed `<id>\0<detailsKey>` (`prParkedKey`), so it must be swept
+  // by prefix: `delete(id)` never matched, and the leftover entry let a
+  // re-created worktree with the same `project/feature` read "Couldn't load"
+  // from a failure that belonged to the worktree before it.
+  const prDetailsParked = new Set<string>();
+  for (const key of s.prDetailsParked) {
+    if (!key.startsWith(`${id}\u0000`)) prDetailsParked.add(key);
+  }
   const prByWtId = new Map(s.prByWtId);
   prByWtId.delete(id);
   useStore.setState({ prDetailsRefreshing, prDetailsParked, prByWtId });
