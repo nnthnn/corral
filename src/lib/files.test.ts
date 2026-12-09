@@ -56,6 +56,7 @@ describe("loadDir", () => {
         name: "main.rs",
         path: "src/main.rs",
         is_dir: false,
+        is_symlink: false,
         git_state: "tracked",
       },
     ]);
@@ -70,6 +71,7 @@ describe("loadDir", () => {
         name: "main.rs",
         path: "src/main.rs",
         is_dir: false,
+        is_symlink: false,
         git_state: "tracked",
       },
     ]);

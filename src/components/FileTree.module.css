@@ -4,7 +4,12 @@
  * applied to the icon *and* the name so the whole entry reads as one thing.
  *
  * - tracked    → the normal text color
- * - untracked  → amber, mirroring the Changes pane's "uncommitted" sync state
+ * - untracked  → the theme's decorative purple. Deliberately not the "amber"
+ *                warning token the Changes pane uses for sync state: files
+ *                are untracked nearly all the time while an agent works, and
+ *                an in-progress state shouldn't read as a warning. This stays
+ *                distinct from every diff color while being far more legible
+ *                than a washed-out amber.
  * - ignored    → muted and dimmed, so `node_modules`/`target` recede without
  *                disappearing (they're still reachable and openable)
  * - not_a_repo → muted, same as ignored
@@ -17,12 +22,20 @@
     color: var(--color-text);
   }
   .untracked {
-    color: var(--color-warning);
+    color: var(--color-decorative);
+    color: color-mix(in srgb, var(--color-decorative) 70%, var(--color-text));
   }
   .ignored,
   .not_a_repo {
     color: color-mix(in srgb, var(--color-muted) 65%, transparent);
   }
+}
+
+/* A symlink is a link, not a file: underlined, which no git state uses. */
+.symlink {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
 }
 
 /* A small dot after the name, so the state is also visible when the name is

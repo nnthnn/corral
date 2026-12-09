@@ -95,6 +95,10 @@ export interface FileEntry {
   name: string;
   path: string;
   is_dir: boolean;
+  /** A symlink. `is_dir` is false for a symlinked directory (the backend
+   * doesn't follow links), so this is what draws it as a link and keeps the
+   * tree from expanding into a link loop. */
+  is_symlink: boolean;
   git_state: GitState;
 }
 

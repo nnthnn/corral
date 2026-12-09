@@ -10,9 +10,11 @@ import {
   FileJson,
   FileLock,
   FileSpreadsheet,
+  FileSymlink,
   FileText,
   FileVideo,
   Folder,
+  FolderSymlink,
   type LucideIcon,
 } from "lucide-react";
 import { openFileView } from "../lib/diff";
@@ -90,6 +92,12 @@ function iconForFile(name: string): LucideIcon {
   return ICON_BY_EXTENSION[ext] ?? File;
 }
 
+/** Files get the generic link glyph: Lucide ships one symlink icon, and the
+ * arrow on it is what distinguishes a link at a glance. */
+function symlinkIconForFile(): LucideIcon {
+  return FileSymlink;
+}
+
 function Row({
   wt,
   entry,
@@ -102,10 +110,19 @@ function Row({
   const key = dirKey(wt, entry.path);
   const expanded = useStore((s) => s.expandedDirs.has(key));
   const active = useStore((s) => s.fileTab?.path === entry.path);
-  const Icon = entry.is_dir ? Folder : iconForFile(entry.name);
+  // A symlink's arrow-form icon says "this is a link", while the file/folder
+  // it points at still decides which glyph it gets. Links are opened like
+  // files, never expanded: the backend lists the link itself, not the target.
+  const Icon = entry.is_symlink
+    ? entry.is_dir
+      ? FolderSymlink
+      : symlinkIconForFile()
+    : entry.is_dir
+      ? Folder
+      : iconForFile(entry.name);
 
   function handleActivate() {
-    if (!entry.is_dir) {
+    if (!entry.is_dir || entry.is_symlink) {
       openFileView(wt, entry.path);
       return;
     }
@@ -159,7 +176,12 @@ function Row({
           )}
         >
           <Icon size={13} className="flex-none" />
-          <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+          <span
+            className={clsx(
+              "min-w-0 overflow-hidden text-ellipsis whitespace-nowrap",
+              entry.is_symlink && styles.symlink,
+            )}
+          >
             {entry.name}
           </span>
           {entry.git_state === "untracked" || entry.git_state === "ignored" ? (

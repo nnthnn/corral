@@ -43,11 +43,18 @@ describe("FileTree", () => {
         [
           "corral/hulling:",
           [
-            { name: "src", path: "src", is_dir: true, git_state: "tracked" },
+            {
+              name: "src",
+              path: "src",
+              is_dir: true,
+              is_symlink: false,
+              git_state: "tracked",
+            },
             {
               name: "README.md",
               path: "README.md",
               is_dir: false,
+              is_symlink: false,
               git_state: "tracked",
             },
           ],
@@ -69,18 +76,21 @@ describe("FileTree", () => {
               name: "a.txt",
               path: "a.txt",
               is_dir: false,
+              is_symlink: false,
               git_state: "tracked",
             },
             {
               name: "b.txt",
               path: "b.txt",
               is_dir: false,
+              is_symlink: false,
               git_state: "untracked",
             },
             {
               name: "c.log",
               path: "c.log",
               is_dir: false,
+              is_symlink: false,
               git_state: "ignored",
             },
           ],
@@ -112,11 +122,44 @@ describe("FileTree", () => {
     // The state class sits on the entry's content element, so the icon *and*
     // the name inherit one color. (Unit tests get class-name proxies, so this
     // asserts placement, not the computed color.)
-    expect(
-      screen.getByText("a.txt").parentElement?.className,
-    ).toContain(styles.tracked);
+    expect(screen.getByText("a.txt").parentElement?.className).toContain(
+      styles.tracked,
+    );
     expect(screen.getByTitle("Untracked — not in git yet")).toBeInTheDocument();
     expect(screen.getByTitle("Ignored by git")).toBeInTheDocument();
+  });
+
+  it("renders a symlink as a link: link glyph, dotted underline, opens as a file", async () => {
+    useStore.setState({
+      fileTree: new Map([
+        [
+          "corral/hulling:",
+          [
+            {
+              name: "dirlink",
+              path: "dirlink",
+              is_dir: false,
+              is_symlink: true,
+              git_state: "tracked",
+            },
+          ],
+        ],
+      ]),
+    });
+    vi.mocked(invoke).mockImplementation((async (cmd: string) =>
+      cmd === "is_image_file" ? false : { kind: "text", text: "x" }) as never);
+    render(<FileTree />);
+    expect(screen.getByText("dirlink").className).toContain(styles.symlink);
+    fireEvent.click(screen.getByText("dirlink"));
+    // Opened, not expanded into a (possibly looping) directory listing.
+    await vi.waitFor(() =>
+      expect(useStore.getState().fileTab).toEqual({ path: "dirlink" }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith("list_worktree_dir", {
+      project: "corral",
+      feature: "hulling",
+      path: "dirlink",
+    });
   });
 
   it("fetches a directory's listing on first expand", () => {
@@ -124,7 +167,15 @@ describe("FileTree", () => {
       fileTree: new Map([
         [
           "corral/hulling:",
-          [{ name: "src", path: "src", is_dir: true, git_state: "tracked" }],
+          [
+            {
+              name: "src",
+              path: "src",
+              is_dir: true,
+              is_symlink: false,
+              git_state: "tracked",
+            },
+          ],
         ],
       ]),
     });
@@ -133,6 +184,7 @@ describe("FileTree", () => {
         name: "main.rs",
         path: "src/main.rs",
         is_dir: false,
+        is_symlink: false,
         git_state: "tracked",
       },
     ]);
@@ -150,7 +202,15 @@ describe("FileTree", () => {
       fileTree: new Map([
         [
           "corral/hulling:",
-          [{ name: "src", path: "src", is_dir: true, git_state: "tracked" }],
+          [
+            {
+              name: "src",
+              path: "src",
+              is_dir: true,
+              is_symlink: false,
+              git_state: "tracked",
+            },
+          ],
         ],
         [
           "corral/hulling:src",
@@ -159,6 +219,7 @@ describe("FileTree", () => {
               name: "main.rs",
               path: "src/main.rs",
               is_dir: false,
+              is_symlink: false,
               git_state: "tracked",
             },
           ],
@@ -176,7 +237,15 @@ describe("FileTree", () => {
       fileTree: new Map([
         [
           "corral/hulling:",
-          [{ name: "src", path: "src", is_dir: true, git_state: "tracked" }],
+          [
+            {
+              name: "src",
+              path: "src",
+              is_dir: true,
+              is_symlink: false,
+              git_state: "tracked",
+            },
+          ],
         ],
         [
           "corral/hulling:src",
@@ -185,6 +254,7 @@ describe("FileTree", () => {
               name: "main.rs",
               path: "src/main.rs",
               is_dir: false,
+              is_symlink: false,
               git_state: "tracked",
             },
           ],
@@ -208,6 +278,7 @@ describe("FileTree", () => {
               name: "README.md",
               path: "README.md",
               is_dir: false,
+              is_symlink: false,
               git_state: "tracked",
             },
           ],

@@ -33,6 +33,12 @@ pub struct FileEntry {
     /// Path relative to the worktree root, forward-slash separated.
     pub path: String,
     pub is_dir: bool,
+    /// A symlink (or a Windows `.lnk`-style reparse point). Symlinked
+    /// directories report `is_dir: false` — `ignore`'s `file_type()` doesn't
+    /// follow the link — so this is the only thing that says to draw them as
+    /// links rather than as plain files, and to skip the directory listing
+    /// `openFileView` expects.
+    pub is_symlink: bool,
     /// This path's state relative to git's index — see [`GitState`]. A
     /// directory's state is the directory's own (a wholly-ignored dir is
     /// `Ignored`), not a roll-up of its contents.
@@ -120,6 +126,9 @@ pub fn list_dir(root: &Path, relative_path: &str) -> Result<Vec<FileEntry>> {
         if name == ".git" {
             continue;
         }
+        // `file_type()` is from the directory listing, so for a symlink it
+        // reports the link itself (no follow) — which is what's wanted here.
+        let is_symlink = entry.file_type().is_some_and(|t| t.is_symlink());
         let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
         let path = entry
             .path()
@@ -132,6 +141,7 @@ pub fn list_dir(root: &Path, relative_path: &str) -> Result<Vec<FileEntry>> {
             name,
             path,
             is_dir,
+            is_symlink,
             git_state: state,
         });
     }
@@ -160,8 +170,13 @@ const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 /// How many leading bytes [`is_binary`] inspects for a null byte.
 const BINARY_SNIFF_BYTES: usize = 8192;
 
-/// A path index for answering [`FileEntry`]'s `git_state` in [`list_dir`],
-/// from one `git status --porcelain=v1 -z --ignored` scan.
+/// A path index for answering [`FileEntry`]'s `git_state` in [`list_dir`].
+///
+/// Built from `git ls-files` (tracked) plus `git status --ignored` (untracked
+/// and ignored) — deliberately **not** from `git status` alone. That's
+/// porcelain-v1's rule: it lists ordinary *unmodified* tracked files as
+/// nothing at all, so a clean index yields an empty status and every tracked
+/// file would read as untracked resp. ignored.
 enum GitStatusIndex {
     NotARepo,
     /// Explicit paths git reported, split by `XY` code. A wholly-ignored or
@@ -175,11 +190,15 @@ enum GitStatusIndex {
 }
 
 impl GitStatusIndex {
-    /// One `git status` pass for the whole tree. `--untracked-files=all`
-    /// expands new directories to their files; `--ignored=traditional` picks
-    /// up ignored directories too. Best-effort: outside a repo, or if git
-    /// fails, everything reads as `NotARepo`.
+    /// One `git ls-files` + one `git status` pass for the whole tree.
+    /// `--untracked-files=all` expands new directories to their files;
+    /// `--ignored=matching` lists ignored paths individually. Best-effort:
+    /// outside a repo, or if git fails, everything reads as `NotARepo`.
     fn read(root: &Path) -> Self {
+        let Ok(tracked_out) = crate::git::git_untrimmed(root, &["ls-files", "-z", "--cached"])
+        else {
+            return Self::NotARepo;
+        };
         let Ok(out) = crate::git::git_untrimmed(
             root,
             &[
@@ -193,7 +212,13 @@ impl GitStatusIndex {
             return Self::NotARepo;
         };
 
-        let mut tracked = std::collections::HashSet::new();
+        // Everything in the index is tracked, whether or not `git status`
+        // mentions it (an unmodified file is mentioned by neither).
+        let mut tracked: std::collections::HashSet<String> = tracked_out
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect();
         let mut untracked = std::collections::HashSet::new();
         let mut ignored = std::collections::HashSet::new();
         // NUL-separated records: `XY <path>`, or for renames/copies
@@ -214,6 +239,9 @@ impl GitStatusIndex {
             match xy {
                 "??" => untracked.insert(key),
                 "!!" => ignored.insert(key),
+                // A modified/added/deleted/renamed path is tracked as well;
+                // it may be absent from `ls-files` only in the rare "deleted
+                // from the worktree" case, where it still *was* tracked.
                 _ => tracked.insert(key),
             };
         }
@@ -251,6 +279,14 @@ impl GitStatusIndex {
         }
         if direct(ignored) {
             return GitState::Ignored;
+        }
+        // A directory recorded as *containing* tracked files is tracked
+        // itself, even though `ls-files` names the files rather than the
+        // folder (it never lists directories). Without this every committed
+        // directory fell through to the ignored fallback below.
+        let tracked_prefix = format!("{key}/");
+        if tracked.iter().any(|p| p.starts_with(&tracked_prefix)) {
+            return GitState::Tracked;
         }
         // Ancestors: `node_modules/` as one record covers `node_modules/x/y`.
         let mut prefix = String::new();
@@ -458,6 +494,76 @@ mod tests {
         let build_entries = list_dir(dir.path(), "build").unwrap();
         let build = state_by_name(&build_entries);
         assert_eq!(build["out.o"], GitState::Ignored);
+    }
+
+    #[test]
+    fn list_dir_flags_directories_holding_tracked_files_as_tracked() {
+        // `git ls-files` names files, never directories, so a directory's
+        // state has to come from the prefix of its contents.
+        let dir = git_repo();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src").join("main.rs"), "x").unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(dir.path())
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        };
+        git(&["add", "src/main.rs"]);
+        git(&["commit", "-q", "-m", "init"]);
+
+        let states = state_by_name(&list_dir(dir.path(), "").unwrap());
+        assert_eq!(states["src"], GitState::Tracked);
+    }
+
+    #[test]
+    fn list_dir_flags_committed_unmodified_files_as_tracked() {
+        // The regression this pins: porcelain-v1 says nothing about a clean,
+        // unmodified tracked file, so deriving "tracked" from `git status`
+        // alone made every committed file read as ignored.
+        let dir = git_repo();
+        std::fs::write(dir.path().join("committed.txt"), "x").unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(dir.path())
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        };
+        git(&["add", "committed.txt"]);
+        git(&["commit", "-q", "-m", "init"]);
+
+        let entries = list_dir(dir.path(), "").unwrap();
+        let states = state_by_name(&entries);
+        assert_eq!(states["committed.txt"], GitState::Tracked);
+    }
+
+    #[test]
+    fn list_dir_marks_symlinks_without_following_them() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("real")).unwrap();
+        std::fs::write(dir.path().join("real").join("f.txt"), "x").unwrap();
+        std::os::unix::fs::symlink("real", dir.path().join("dirlink")).unwrap();
+        std::os::unix::fs::symlink("real/f.txt", dir.path().join("filelink")).unwrap();
+
+        let entries = list_dir(dir.path(), "").unwrap();
+        let by_name: std::collections::HashMap<_, _> =
+            entries.iter().map(|e| (e.name.as_str(), e)).collect();
+        // A symlink to a directory is a link here, not a directory: following
+        // it would let the tree expand into a loop.
+        assert!(by_name["dirlink"].is_symlink);
+        assert!(!by_name["dirlink"].is_dir);
+        assert!(by_name["filelink"].is_symlink);
+        assert!(!by_name["real"].is_symlink);
     }
 
     #[test]

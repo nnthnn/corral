@@ -774,6 +774,7 @@ describe("ChangesPane", () => {
         name: "README.md",
         path: "README.md",
         is_dir: false,
+        is_symlink: false,
         git_state: "tracked",
       },
     ]);
