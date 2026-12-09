@@ -529,6 +529,50 @@ describe("removeWorktree", () => {
       return Promise.resolve({ base: null, files: [] });
     });
     const other: Worktree = { ...wt, feature: "churning" };
+    // A third worktree, so "moved on" means a pick that isn't the one the
+    // removal made.
+    const third: Worktree = { ...wt, feature: "weeding" };
+    useStore.setState({
+      deleteTarget: wt,
+      worktrees: [wt, other, third],
+      selectedId: "corral/hulling",
+      projects: ["corral"],
+    });
+    vi.useFakeTimers();
+    try {
+      const promise = removeWorktree(wt, true);
+      const settled = promise.then(
+        () => null,
+        (err) => err as unknown,
+      );
+      // The removal moved focus to "churning"; the user then deliberately
+      // picks "weeding".
+      expect(useStore.getState().selectedId).toBe("corral/churning");
+      selectWorktree("corral/weeding");
+      rejectInvoke(new Error("boom"));
+      await vi.advanceTimersByTimeAsync(200);
+      expect(String(await settled)).toContain("boom");
+      // The row is back, but focus stays where the user put it.
+      expect(useStore.getState().rowResurrection.has("corral/hulling")).toBe(
+        true,
+      );
+      expect(useStore.getState().selectedId).toBe("corral/weeding");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("returns focus to a failed removal's worktree when the user is still where it left them", async () => {
+    let rejectInvoke: (err: Error) => void = () => {};
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "remove_worktree") {
+        return new Promise((_resolve, reject) => {
+          rejectInvoke = (err) => reject(err);
+        });
+      }
+      return Promise.resolve({ base: null, files: [] });
+    });
+    const other: Worktree = { ...wt, feature: "churning" };
     useStore.setState({
       deleteTarget: wt,
       worktrees: [wt, other],
@@ -542,20 +586,35 @@ describe("removeWorktree", () => {
         () => null,
         (err) => err as unknown,
       );
-      // Removal moved focus to "churning"; the user deliberately picks it too.
+      // Removal moved focus to the only other worktree; nobody touches it.
       expect(useStore.getState().selectedId).toBe("corral/churning");
-      selectWorktree("corral/churning");
       rejectInvoke(new Error("boom"));
       await vi.advanceTimersByTimeAsync(200);
-      expect(String(await settled)).toContain("boom");
-      // The row is back, but focus stays where the user put it.
+      await settled;
+      // The worktree is still there, so the user goes back to it.
       expect(useStore.getState().rowResurrection.has("corral/hulling")).toBe(
         true,
       );
-      expect(useStore.getState().selectedId).toBe("corral/churning");
+      expect(useStore.getState().selectedId).toBe("corral/hulling");
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("never moves focus onto a worktree that is itself being removed", () => {
+    vi.mocked(invoke).mockImplementation(() => new Promise(() => {}));
+    const other: Worktree = { ...wt, feature: "churning" };
+    useStore.setState({
+      deleteTarget: wt,
+      selectedId: "corral/hulling",
+      worktrees: [wt, other],
+      projects: ["corral"],
+      // "churning" is already on its way out.
+      removingIds: new Set(["corral/churning"]),
+    });
+    void removeWorktree(wt, true);
+    // Nothing left to show, so the homepage.
+    expect(useStore.getState().selectedId).toBeNull();
   });
 
   it("puts the row back when a failure arrives after the animation has played", async () => {
