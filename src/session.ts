@@ -19,6 +19,10 @@ import { showError } from "./lib/toasts";
 import { useStore } from "./store";
 import "@xterm/xterm/css/xterm.css";
 
+/** The byte every line-feed-equivalent binding sends: Ctrl+J in xterm, and
+ * what a Shift+Enter on the agent terminal is remapped to. */
+const NEWLINE_KEY = "\n";
+
 export interface SessionInfo {
   id: string;
   project: string;
@@ -338,8 +342,24 @@ export class SessionManager {
    * quoted path like a file drop, instead of surfacing a spurious error.
    */
   private handleKeyEvent(id: string, e: KeyboardEvent): boolean {
-    if (e.type !== "keydown" || !e.ctrlKey || e.altKey || e.metaKey)
-      return true;
+    if (e.type !== "keydown") return true;
+    // Shift+Enter sends a newline in the agent's input box instead of
+    // submitting the prompt (the same bytes as Ctrl+J — xterm itself has no
+    // binding for Shift+Enter and would send a bare CR). Matched on `code`
+    // because the keypad's Enter reports `key: "Enter"` too, and with no
+    // Ctrl/Alt/Meta involved no terminal sequence needs to be synthesised.
+    if (
+      e.code === "Enter" &&
+      e.shiftKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.metaKey
+    ) {
+      e.preventDefault();
+      this.send(id, NEWLINE_KEY);
+      return false;
+    }
+    if (!e.ctrlKey || e.altKey || e.metaKey) return true;
     const entry = this.entries.get(id);
     if (!entry) return true;
 
@@ -373,6 +393,14 @@ export class SessionManager {
       return false;
     }
     return true;
+  }
+
+  /** Write `data` to session `id`'s PTY as if xterm had produced it: the same
+   * input hook and the same error convention as `term.onData` (see
+   * `createTerminal`), so a synthesised key can't bypass either. */
+  private send(id: string, data: string) {
+    this.onInput?.(id);
+    invoke("write_session", { id, data }).catch(() => {});
   }
 
   /**
@@ -728,10 +756,7 @@ export class SessionManager {
     term.open(container);
     const webgl = loadRenderer(term);
     term.attachCustomKeyEventHandler((e) => this.handleKeyEvent(id, e));
-    term.onData((data) => {
-      this.onInput?.(id);
-      invoke("write_session", { id, data }).catch(() => {});
-    });
+    term.onData((data) => this.send(id, data));
 
     this.entries.set(id, { term, fit, container, webgl });
     this.onTerminalsChanged?.();
