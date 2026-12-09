@@ -2,13 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { ChangedFile, Worktree } from "../types";
-import {
-  canStepFiles,
-  openDiff,
-  openFileView,
-  stepDiff,
-  viewFor,
-} from "./diff";
+import { canStepFiles, openDiff, openFileView, stepDiff } from "./diff";
+import { viewFor } from "./files";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -122,43 +117,42 @@ describe("openDiff", () => {
     });
     stepDiff(1);
     await vi.waitFor(() =>
-      expect(useStore.getState().fileTab).toEqual({ path: "logo.png" }),
+      expect(useStore.getState().fileContent).toMatchObject({ kind: "image" }),
     );
+    expect(useStore.getState().fileTab).toEqual({ path: "logo.png" });
     expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
     // The tab stays the same tab all the way through the walk.
     expect(useStore.getState().activeTab).toBe("file");
   });
 
-  it("does not let a slow answer for an earlier file steal the tab", async () => {
-    // A was opened while the tab still pointed at it; by the time A's
-    // `is_image_file` answers, the user has clicked B. A must not reload over
-    // B — the tab it would write isn't the one the user is looking at.
-    let resolveA: (v: boolean) => void = () => {};
-    vi.mocked(invoke).mockImplementation(((
-      cmd: string,
-      args: { path: string },
-    ) => {
-      if (cmd === "is_image_file") {
-        return new Promise((r) => {
-          resolveA = r as (v: boolean) => void;
-        });
-      }
-      return Promise.resolve(`preview of ${args.path}`);
-    }) as never);
+  it.each(["b.rs", "a.rs"])(
+    "ignores an earlier image check after opening %s",
+    async (path) => {
+      let resolveFirst: (isImage: boolean) => void = () => {};
+      vi.mocked(invoke)
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveFirst = resolve;
+            }),
+        )
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce("fresh diff");
 
-    useStore.setState({ fileTab: { path: "a.rs" }, activeTab: "file" });
-    const first = openFileView(wt, "a.rs");
-    useStore.setState({ fileTab: { path: "b.rs" }, activeTab: "file" });
-    resolveA(false);
-    await first;
+      const first = openFileView(wt, "a.rs");
+      expect(useStore.getState().fileTab).toEqual({ path: "a.rs" });
+      await openFileView(wt, path);
+      resolveFirst(true);
+      await first;
 
-    expect(useStore.getState().fileTab).toEqual({ path: "b.rs" });
-    expect(invoke).not.toHaveBeenCalledWith("read_worktree_file", {
-      project: "corral",
-      feature: "hulling",
-      path: "a.rs",
-    });
-  });
+      expect(useStore.getState().fileTab).toEqual({ path });
+      expect(useStore.getState().diffContent).toBe("fresh diff");
+      expect(invoke).not.toHaveBeenCalledWith(
+        "read_worktree_file",
+        expect.anything(),
+      );
+    },
+  );
 
   it("opens an image's preview body instead of a diff", async () => {
     vi.mocked(invoke).mockImplementation((async (cmd: string) => {
@@ -167,12 +161,6 @@ describe("openDiff", () => {
         return { kind: "image", mime: "image/png", data: "aGk=" };
       throw new Error(`unexpected ${cmd}`);
     }) as never);
-    // The opener only commits when the tab already points at the file (its
-    // stale-response guard); a click leaves that placeholder behind.
-    useStore.setState({
-      fileTab: { path: "docs/logo.png" },
-      activeTab: "file",
-    });
     await openFileView(wt, "docs/logo.png");
     expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
     expect(invoke).toHaveBeenCalledWith("read_worktree_file", {

@@ -95,7 +95,7 @@ export interface AppState {
   /** The one file open in the center "File" tab. Its body is a diff when the
    * file has text changes and the preview/rendered view when it doesn't (an
    * image, a markdown/SVG preview flipped to Source, a plain unversioned
-   * file) — see `viewFor` in `lib/diff.ts`. */
+   * file) — see `viewFor` in `lib/files.ts`. */
   fileTab: { path: string } | null;
   /** Loaded diff text (or a formatted error string) for the active
    * `fileTab`, when its view is the diff kind. */
