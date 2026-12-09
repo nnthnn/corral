@@ -230,10 +230,10 @@ impl GitStatusIndex {
             }
             let xy = &record[..2];
             let mut path = record[3..].to_string();
-            if xy.starts_with('R') || xy.starts_with('C') {
-                if let Some(next) = fields.next() {
-                    path = next.to_string();
-                }
+            if (xy.starts_with('R') || xy.starts_with('C'))
+                && let Some(next) = fields.next()
+            {
+                path = next.to_string();
             }
             let key = path.trim_end_matches('/').to_string();
             match xy {

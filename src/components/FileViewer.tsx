@@ -163,7 +163,7 @@ export function FileViewer() {
               <Button
                 variant="ghost"
                 square
-                title="Previous changed file (k / ↑)"
+                aria-label="Previous changed file (k / ↑)"
                 onClick={() => stepDiff(-1)}
               >
                 <ChevronUp size={14} />
@@ -171,7 +171,7 @@ export function FileViewer() {
               <Button
                 variant="ghost"
                 square
-                title="Next changed file (j / ↓)"
+                aria-label="Next changed file (j / ↓)"
                 onClick={() => stepDiff(1)}
               >
                 <ChevronDown size={14} />
@@ -184,9 +184,7 @@ export function FileViewer() {
               square
               active={hideUnchanged}
               aria-pressed={hideUnchanged}
-              title={
-                hideUnchanged ? "Show unchanged lines" : "Hide unchanged lines"
-              }
+              aria-label="Toggle unchanged lines"
               onClick={() => setHideUnchanged((v) => !v)}
             >
               <EyeOff size={14} />

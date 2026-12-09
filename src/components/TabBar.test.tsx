@@ -44,7 +44,9 @@ describe("TabBar", () => {
     expect(screen.getByText("main.rs")).toBeInTheDocument();
     // A single file tab now: no separate Diff tab alongside it.
     expect(screen.queryByText("Diff")).toBeNull();
-    expect(screen.getAllByTitle("Close tab")).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Close tab" })).toHaveLength(
+      1,
+    );
   });
 
   it("switches the active tab on click", () => {
