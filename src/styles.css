@@ -691,7 +691,13 @@ body.suspend-hover * {
   dialog input,
   dialog textarea,
   dialog select,
-  #settings-pane input,
+  /* Form rows. `:not(.settings-search-input)` keeps the header's search
+     field out: it is a pill drawn by its own container, and a form-control
+     border/padding/background inside that pill reads as a second, nested
+     input (and doubles up with the container's focus ring). The exclusion
+     lives here rather than in a competing id rule in the module so the two
+     can't drift apart. */
+  #settings-pane input:not(.settings-search-input),
   #settings-pane textarea,
   #settings-pane select {
     @apply rounded-md border border-border bg-bg text-text;
@@ -720,7 +726,7 @@ body.suspend-hover * {
   dialog input:focus,
   dialog textarea:focus,
   dialog select:focus,
-  #settings-pane input:focus,
+  #settings-pane input:not(.settings-search-input):focus,
   #settings-pane textarea:focus,
   #settings-pane select:focus {
     @apply outline-none border-primary;

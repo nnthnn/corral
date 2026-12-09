@@ -67,6 +67,153 @@
   padding: 20px;
 }
 
+/* One Settings page. Both pages live in the DOM so a page switch never
+   re-runs the form's mount effects (font list, Linear key state, capability
+   probes) — `hidden` is what moves between them. `display: contents` lets the
+   page's own layout (the three-column grid, then full-width groups below it)
+   behave exactly as it did when it sat directly in `.body`. */
+.page {
+  display: contents;
+}
+.page[hidden] {
+  display: none;
+}
+
+/* The page switcher, in the header between the title and the Esc hint. */
+.pageTabs {
+  @apply flex items-center gap-1;
+}
+
+/* The shared `.tab` is a bottom-bordered strip tab (set flush against a
+   content area, tabs of the main pane). The header has no such strip, so reset
+   the border and sit these as small pills. */
+.pageTab {
+  @apply rounded-md border-b-0 py-1 px-3;
+}
+.pageTab.active {
+  @apply border-b-0;
+}
+
+/* One setting: a `<fieldset>` so search can hide the whole group (label,
+   control, hints) and highlight a label cleanly. Its `min-width: 0` matters
+   in the three-column grid — a fieldset's default `min-inline-size: auto`
+   would otherwise refuse to shrink below its content's intrinsic width and
+   blow the column out. No border/padding: it must look exactly like the
+   plain `<label>` rows it replaced. */
+.field {
+  @apply flex min-w-0 flex-col gap-1.5;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.field[hidden] {
+  display: none;
+}
+
+/* The label text that gives each control its accessible name without
+   repeating the fieldset legend on screen. */
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The searchable label, styled like the `#settings-pane label` rows it
+   replaced (muted, small, above the control). */
+.fieldLabel {
+  @apply text-muted text-sub;
+  padding: 0;
+}
+/* The match itself gets the themed highlight, not a browser-y yellow. */
+.fieldLabel mark {
+  @apply text-text rounded-sm;
+  background: color-mix(in srgb, var(--color-primary) 35%, transparent);
+}
+
+/* The header search: one pill, icon and input inline.
+ *
+ * Every property here is plain CSS on purpose. `#settings-pane input` in
+ * styles.css (`@apply rounded-md border border-border bg-bg …`, plus
+ * `padding: 8px 12px`) outranks any class selector on the header's own
+ * `input`, and Tailwind utilities don't override it either — so the input is
+ * reset by id below, and the container carries no utilities that the reset
+ * would then need to fight. */
+.search {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  /* Centred between the title/tabs on the left and the Save button on the
+     right, rather than flushed against the tabs: `margin-inline: auto` takes
+     the free space on both sides. */
+  flex: 0 1 18rem;
+  min-width: 10rem;
+  margin-inline: auto;
+  height: 2rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.375rem;
+  background: var(--color-bg);
+  color: var(--color-muted);
+  font-size: var(--text-sub);
+}
+.search:focus-within {
+  border-color: var(--color-primary);
+}
+.searchIcon {
+  flex-shrink: 0;
+}
+/* The search input inside the pill: no chrome of its own, and no focus ring
+ * of its own either — the pill's `:focus-within` border is the focus signal,
+ * so a second ring inside it would read as two nested inputs. The global
+ * `#settings-pane input` form-control styling is opted out at the source
+ * (`.settings-search-input` exclusion in styles.css); this is only what a
+ * borderless, transparent field still needs. */
+.search input,
+.search input:focus {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-text);
+  outline: none;
+  box-shadow: none;
+  padding: 0;
+  height: 100%;
+  font: inherit;
+  font-size: var(--text-sub);
+  /* The header is never a click target for anything else, and the field has
+     to accept a first click after the window regains focus (see the
+     `suspend-hover` note in App.tsx: that state turns pointer-events off
+     site-wide until the mouse moves). */
+  pointer-events: auto;
+  cursor: text;
+}
+/* WebKit draws its own search decorations (the clear "×") at a size that
+   breaks the 2rem pill; the input is short enough to retype. */
+.search input::-webkit-search-cancel-button,
+.search input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.noResults {
+  @apply text-muted text-sub;
+  margin: 0;
+}
+
+/* Below the three columns: the panels that aren't grid members (prompt
+   briefing, diagnostics, GitHub), each headed like a column so they read as
+   deliberate full-width groups rather than the leftovers of the grid. */
+.fullWidthHeading {
+  @apply m-0 text-text font-semibold text-heading;
+  padding-top: 16px;
+  border-top: 1px solid var(--color-border);
+}
+
 .columns {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -117,6 +264,13 @@
   animation: check-pop 300ms ease-out;
 }
 
+/* Side-by-side action buttons that belong to one field (Remove key /
+   Dismiss), so either one can show without leaving its neighbour alone in a
+   stretched column. */
+.inlineActions {
+  @apply flex items-center gap-2;
+}
+
 .soundRow {
   @apply flex items-center gap-2;
 }
@@ -127,12 +281,11 @@
 
 /* Diagnostics action at the bottom of the form: a button plus its hint,
    visually separated from the preferences above since it doesn't change
-   anything. */
+   anything. Its divider comes from the `> h3, .diagnostics` rule above so the
+   GitHub section after it spaces out identically. */
 .diagnostics {
   @apply flex flex-col items-start gap-1;
   margin-top: 4px;
-  padding-top: 16px;
-  border-top: 1px solid var(--color-border);
 }
 
 /* Outlined button, the same affordance as the other bordered actions in this
@@ -156,7 +309,9 @@
    global sheet). */
 .githubSection {
   @apply flex flex-col gap-2;
-  margin-top: 4px;
+}
+.githubSection > h3,
+.diagnostics {
   padding-top: 16px;
   border-top: 1px solid var(--color-border);
 }

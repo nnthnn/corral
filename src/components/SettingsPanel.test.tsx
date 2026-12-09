@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import styles from "./SettingsForm.module.css";
@@ -109,7 +109,9 @@ describe("SettingsPanel", () => {
     ).toBeInTheDocument();
 
     // Dismissing hides it until the panel is opened again.
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss", hidden: true }),
+    );
     expect(
       screen.queryByText(/enter the key again to restore it/),
     ).not.toBeInTheDocument();
@@ -165,7 +167,9 @@ describe("SettingsPanel", () => {
     expect(
       screen.queryByText("Claude Code executable"),
     ).not.toBeInTheDocument();
-    expect(screen.getByText("OpenCode v1 executable")).toBeInTheDocument();
+    expect(
+      screen.getAllByText("OpenCode v1 executable")[0],
+    ).toBeInTheDocument();
   });
 
   it("shows the Claude Code executable field while the claude harness is selected", () => {
@@ -174,7 +178,9 @@ describe("SettingsPanel", () => {
       settings: { ...s.settings, harness: "claude" },
     }));
     render(<SettingsPanel />);
-    expect(screen.getByText("Claude Code executable")).toBeInTheDocument();
+    expect(
+      screen.getAllByText("Claude Code executable")[0],
+    ).toBeInTheDocument();
     expect(
       screen.queryByText("OpenCode v1 executable"),
     ).not.toBeInTheDocument();
@@ -189,7 +195,9 @@ describe("SettingsPanel", () => {
       settings: { ...s.settings, harness: "opencode2" },
     }));
     render(<SettingsPanel />);
-    expect(screen.getByText("OpenCode v2 executable")).toBeInTheDocument();
+    expect(
+      screen.getAllByText("OpenCode v2 executable")[0],
+    ).toBeInTheDocument();
     expect(
       screen.queryByText("Claude Code executable"),
     ).not.toBeInTheDocument();
@@ -235,7 +243,7 @@ describe("SettingsPanel", () => {
       settings: { ...s.settings, harness: "pi" },
     }));
     render(<SettingsPanel />);
-    expect(screen.getByText("Pi executable")).toBeInTheDocument();
+    expect(screen.getAllByText("Pi executable")[0]).toBeInTheDocument();
     expect(
       screen.queryByText("Claude Code executable"),
     ).not.toBeInTheDocument();
@@ -497,9 +505,133 @@ describe("SettingsPanel", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);
 
-    const button = screen.getByRole("button", { name: /copy diagnostics/i });
+    act(() => {
+      fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+    });
+    const button = screen.getByRole("button", {
+      name: /copy diagnostics/i,
+      hidden: true,
+    });
     expect(button).not.toHaveClass("ghost");
     expect(button).toHaveClass(styles.diagnosticsButton);
     expect(button.querySelector("svg")).toHaveClass(styles.diagnosticsIcon);
+  });
+
+  it("opens on General and keeps both pages in the DOM, switching by tab", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    // General's own fields show; Advanced's don't.
+    expect(screen.getByLabelText("Editor command")).toBeVisible();
+    expect(document.querySelector('input[type="password"]')).not.toBeVisible();
+
+    act(() => {
+      fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+    });
+
+    expect(document.querySelector('input[type="password"]')).toBeVisible();
+    expect(
+      document.querySelector('input[list="editor-command-list"]'),
+    ).not.toBeVisible();
+  });
+
+  it("filters fields across both pages while searching", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    const input = screen.getByLabelText("Search settings");
+    act(() => {
+      fireEvent.change(input, { target: { value: "linear" } });
+    });
+
+    // A hit on Advanced shows even though General is the selected page.
+    expect(screen.getByLabelText("Linear API key")).toBeVisible();
+    expect(
+      document.querySelector('input[list="editor-command-list"]'),
+    ).not.toBeVisible();
+    // The match is highlighted in the searchable label.
+    expect(screen.getByText("Linear", { selector: "mark" })).toBeVisible();
+  });
+
+  it("says so when no setting matches", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    const input = screen.getByLabelText("Search settings");
+    act(() => {
+      fireEvent.change(input, { target: { value: "no-such-setting" } });
+    });
+
+    expect(screen.getByText(/No settings match/)).toBeVisible();
+  });
+
+  it("focuses the search field on open, so it's usable without a mouse", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    expect(screen.getByLabelText("Search settings")).toHaveFocus();
+  });
+
+  it("centres the search field between the tabs and Save", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    const pill = screen.getByLabelText("Search settings").closest("search");
+    expect(pill).toHaveClass(styles.search);
+  });
+
+  it("hides headings whose settings all filtered out", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Search settings"), {
+        target: { value: "harness" },
+      });
+    });
+
+    // The one matching setting keeps its own heading; the other groups'
+    // headings go with their fields instead of standing over empty columns.
+    expect(screen.getByRole("heading", { name: "Agent" })).toBeVisible();
+    // Hidden headings leave the accessibility tree rather than just the view.
+    expect(
+      screen.queryByRole("heading", { name: "Workflow" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Power" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Diagnostics" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("doesn't match a setting on a word from another setting's hint", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Search settings"), {
+        target: { value: "harness" },
+      });
+    });
+
+    // "Harness" is the only label that contains the word; other settings stay
+    // filtered out rather than surfacing through words in neighbouring hints.
+    expect(screen.getByLabelText("Harness")).toBeVisible();
+    const worktreesRoot = [...document.querySelectorAll("fieldset")].filter(
+      (f) => f.querySelector("legend")?.textContent === "Worktrees root",
+    );
+    expect(worktreesRoot).toHaveLength(1);
+    expect(worktreesRoot[0]).toHaveAttribute("hidden");
+  });
+
+  it("opens directly on Advanced for a deep-linked section", () => {
+    useStore.setState({ settingsOpen: true, settingsSection: "github" });
+    render(<SettingsPanel />);
+
+    expect(screen.getByRole("tab", { name: "Advanced" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
   });
 });
