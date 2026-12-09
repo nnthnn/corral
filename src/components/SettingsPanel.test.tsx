@@ -23,20 +23,20 @@ function mockInvoke(
 const PLATFORM_DEFAULTS = {
   editor_command: "zeditor",
   terminal_command: "ghostty",
-  terminal_presets: ["ghostty", "alacritty", "kitty"],
+  terminal_presets: ["alacritty", "ghostty", "kitty"],
 };
 
 const MACOS_DEFAULTS = {
   editor_command: "zed",
   terminal_command: "open",
   terminal_presets: [
-    "Terminal",
-    "iTerm2",
-    "ghostty",
-    "Warp",
-    "kitty",
     "alacritty",
+    "ghostty",
+    "iTerm2",
+    "kitty",
     "Otty",
+    "Terminal",
+    "Warp",
   ],
 };
 

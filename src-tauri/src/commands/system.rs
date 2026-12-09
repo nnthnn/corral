@@ -230,16 +230,16 @@ pub fn platform_defaults() -> PlatformDefaults {
         terminal_command: corral_core::settings::DEFAULT_TERMINAL_COMMAND,
         terminal_presets: if cfg!(target_os = "macos") {
             &[
-                "Terminal",
-                "iTerm2",
-                "ghostty",
-                "Warp",
-                "kitty",
                 "alacritty",
+                "ghostty",
+                "iTerm2",
+                "kitty",
                 "Otty",
+                "Terminal",
+                "Warp",
             ]
         } else {
-            &["ghostty", "alacritty", "kitty"]
+            &["alacritty", "ghostty", "kitty"]
         },
     }
 }
@@ -332,7 +332,7 @@ fn terminal_args(terminal_command: &str, path: &str) -> Vec<String> {
 fn macos_terminal_app(terminal_command: &str, path: &str) -> Option<Command> {
     let mut command = Command::new("/usr/bin/open");
     let bundle = match terminal_command {
-        "open" | "Terminal" => "com.apple.Terminal",
+        "Terminal" => "com.apple.Terminal",
         "iTerm2" => "com.googlecode.iterm2",
         "ghostty" if corral_core::bin::resolve_executable("ghostty").is_none() => {
             "com.mitchellh.ghostty"
@@ -340,7 +340,8 @@ fn macos_terminal_app(terminal_command: &str, path: &str) -> Option<Command> {
         "Warp" => {
             let mut url = url::Url::parse("warp://action/new_window").expect("valid Warp URL");
             url.query_pairs_mut().append_pair("path", path);
-            command.arg(url.as_str());
+            // URL query decoders can read a form-encoded '+' as a literal plus.
+            command.arg(url.as_str().replace('+', "%20"));
             return Some(command);
         }
         _ => return None,
@@ -351,11 +352,18 @@ fn macos_terminal_app(terminal_command: &str, path: &str) -> Option<Command> {
 
 #[cfg(target_os = "macos")]
 fn macos_terminal_executable(terminal_command: &str) -> PathBuf {
+    let configured = PathBuf::from(terminal_command);
     let (executable, bundle_path) = match terminal_command {
         "Otty" => ("otty-cli", "Otty.app/Contents/MacOS/otty-cli"),
         "kitty" => ("kitty", "kitty.app/Contents/MacOS/kitty"),
         "alacritty" => ("alacritty", "Alacritty.app/Contents/MacOS/alacritty"),
-        _ => return PathBuf::from(terminal_command),
+        _ if configured.ends_with("otty") => {
+            return corral_core::bin::resolve_executable(terminal_command)
+                .and_then(|path| path.canonicalize().ok())
+                .filter(|path| path.ends_with("otty-cli"))
+                .unwrap_or(configured);
+        }
+        _ => return configured,
     };
     corral_core::bin::resolve_executable(executable)
         .or_else(|| {
@@ -423,11 +431,11 @@ pub async fn open_terminal(path: String, terminal_command: String) -> Result<(),
 
 #[cfg(test)]
 mod tests {
-    #[cfg(target_os = "macos")]
-    use super::macos_terminal_app;
     use super::{
         cleanup_stale_temp_files_in, save_pasted_image, save_text_attachment, terminal_args,
     };
+    #[cfg(target_os = "macos")]
+    use super::{macos_terminal_app, macos_terminal_executable};
     use std::time::{Duration, SystemTime};
 
     #[test]
@@ -475,10 +483,39 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn macos_resolves_the_installed_otty_alias() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("otty-cli");
+        let alias = dir.path().join("otty");
+        std::fs::write(&cli, "").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&cli, &alias).unwrap();
+
+        let executable = macos_terminal_executable(alias.to_str().unwrap());
+        assert_eq!(executable, cli.canonicalize().unwrap());
+        assert_eq!(
+            terminal_args(executable.to_str().unwrap(), "/some path"),
+            ["open", "/some path"],
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_keeps_legacy_open_on_path() {
+        assert!(macos_terminal_app("open", "/some path").is_none());
+        assert_eq!(
+            macos_terminal_executable("open"),
+            std::path::Path::new("open")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn macos_terminal_apps_receive_the_worktree_directory() {
         let path = "/some path/é & #+";
         for (preset, bundle) in [
-            ("open", "com.apple.Terminal"),
             ("Terminal", "com.apple.Terminal"),
             ("iTerm2", "com.googlecode.iterm2"),
         ] {
@@ -490,6 +527,8 @@ mod tests {
         let command = macos_terminal_app("Warp", path).unwrap();
         assert_eq!(command.get_program(), "/usr/bin/open");
         let url = url::Url::parse(command.get_args().next().unwrap().to_str().unwrap()).unwrap();
+        assert!(url.as_str().contains("some%20path"));
+        assert!(!url.as_str().contains('+'));
         assert_eq!(url.scheme(), "warp");
         assert_eq!(url.host_str(), Some("action"));
         assert_eq!(url.path(), "/new_window");
