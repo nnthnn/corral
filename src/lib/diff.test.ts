@@ -225,9 +225,21 @@ describe("viewFor", () => {
     expect(viewFor(changes, "new.txt", false)).toBe("preview");
   });
 
-  it("previews a file with no branch changes", () => {
-    expect(viewFor(changes, "README.md", false)).toBe("preview");
-    expect(viewFor(null, "README.md", false)).toBe("preview");
+  it("diffs a file that isn't in the changes list, rather than guessing", () => {
+    // Usually a Files-tree file (nothing to diff), but against a base that
+    // doesn't exist `file_diff` falls back to HEAD → working tree, so
+    // "not listed" can't mean "preview". `file_diff` decides.
+    expect(viewFor(changes, "README.md", false)).toBe("diff");
+  });
+
+  it("diffs a text file while the changes list is still loading", () => {
+    // "Not loaded" is not "unchanged": a modified file opened in this window
+    // must still get its diff.
+    expect(viewFor(null, "src/main.rs", false)).toBe("diff");
+  });
+
+  it("previews an image even before the changes list loads", () => {
+    expect(viewFor(null, "logo.png", true)).toBe("preview");
   });
 });
 

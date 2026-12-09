@@ -7,11 +7,23 @@ import { isImageFile, loadFileView } from "./files";
  * file tab (it was split into separate Diff and File tabs), and this is what
  * decides which half of it a given file gets:
  *
- * - `"diff"` — the file is part of the branch's changes and has text, so the
- *   unified diff is the useful view;
- * - `"preview"` — everything else: images (no meaningful text diff), files
- *   with no branch changes (opened from the Files tree — a diff would be
- *   empty), and untracked brand-new files of any type (likewise).
+ * - `"diff"` — the file has a text diff to show;
+ * - `"preview"` — images (no meaningful text diff) and brand-new untracked
+ *   files (nothing to diff against).
+ *
+ * `changes === null` means "the branch diff hasn't loaded yet", which is
+ * **not** the same as "this file has no changes": a modified `src/main.rs`
+ * opened in that window would otherwise preview as plain text and look
+ * unedited. Unknown therefore takes the diff.
+ *
+ * A *loaded* list that doesn't contain the path also takes the diff — it's
+ * normally a file opened from the Files tree, which is outside the branch
+ * diff (a preview), but "not in the list" can't prove that: against a base
+ * that doesn't exist (an unbased branch, or a base that shares no history)
+ * the diff falls back to HEAD → working tree, so a committed, unmodified
+ * file does have something to show — its whole contents. `file_diff` is the
+ * only thing that can answer, and it renders "No textual diff" for a file
+ * with nothing to say.
  *
  * `isImage` is the backend's answer (the same extension table
  * `read_worktree_file` uses), passed in so the caller can ask once. */
@@ -20,9 +32,13 @@ export function viewFor(
   path: string,
   isImage: boolean,
 ): "diff" | "preview" {
+  if (isImage) return "preview";
+  // Untracked is the only "definitely nothing to diff" case a loaded list can
+  // prove. Everything else falls through to the diff, whose body is honest
+  // about having no changes to show — `path` is only read for this one check,
+  // hence the deliberate lookup rather than an early return on a missing file.
   const file = changes?.files.find((f) => f.path === path);
-  if (!file || file.status === "untracked") return "preview";
-  return isImage ? "preview" : "diff";
+  return file?.status === "untracked" ? "preview" : "diff";
 }
 
 /** Opens `path` in the center File tab and loads whichever body it gets.
