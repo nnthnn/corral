@@ -325,10 +325,24 @@ pub fn merge_pr_result_from_output(success: bool, stderr: &str) -> MergePrResult
 /// with no PR at all. Callers treat this as empty data instead of an error,
 /// so a freshly-pushed PR doesn't flash a "couldn't refresh" banner while
 /// GitHub catches up.
+///
+/// Must stay *narrow* (DEV-92). An answer here is stored as a confirmed "no
+/// PR", which suppresses every explanation a surface could give — including
+/// the GitHub-availability hint — so only `gh`'s own sentences count, anchored
+/// at the start of a line. Matching the phrase anywhere would let an HTTP
+/// error page or a GraphQL message that merely quotes it pass for an answer.
+/// The auth/permission cases never reach this: `github::classify` runs first
+/// and owns every "can't see it" failure (see `looks_unauthenticated`).
 pub(crate) fn is_no_pr_yet(stderr: &str) -> bool {
-    stderr.contains("no pull requests found")
-        || stderr.contains("no checks reported")
-        || stderr.contains("no commit found on the pull request")
+    const PHRASES: [&str; 3] = [
+        "no pull requests found",
+        "no checks reported",
+        "no commit found on the pull request",
+    ];
+    stderr.lines().any(|line| {
+        let line = line.trim_start();
+        PHRASES.iter().any(|phrase| line.starts_with(phrase))
+    })
 }
 
 /// The open PR's check runs for the current branch in `dir` —
@@ -630,6 +644,39 @@ mod tests {
         assert!(is_no_pr_yet("no pull requests found for branch \"feat/x\""));
         assert!(is_no_pr_yet("no checks reported on the 'feat/x' branch"));
         assert!(is_no_pr_yet("no commit found on the pull request"));
+        // `gh` prints its messages after a blank line in some failures.
+        assert!(is_no_pr_yet(
+            "failed to run git: exit status 128\nno pull requests found"
+        ));
         assert!(!is_no_pr_yet("some other error"));
+    }
+
+    #[test]
+    fn is_no_pr_yet_ignores_the_phrase_inside_a_larger_failure() {
+        // DEV-92: a failure that merely *contains* the sentence is not an
+        // answer. Storing one as "no PR" hides why nothing loaded.
+        assert!(!is_no_pr_yet(
+            "HTTP 403: Resource not accessible (https://api.github.com/graphql)"
+        ));
+        assert!(!is_no_pr_yet(
+            "GraphQL: Could not resolve to a Repository; no pull requests found"
+        ));
+        // The auth/permission failures DEV-92 was filed about: never "no PR".
+        // `github::classify` (which `pr::read_pr_impl` consults first) owns
+        // these, so the frontend gets a reason instead of a confirmed answer.
+        for text in [
+            "HTTP 401: Bad credentials (https://api.github.com/graphql)\nTry authenticating with:  gh auth login -h github.com",
+            "You are not logged into any GitHub hosts. Run gh auth login to authenticate.",
+        ] {
+            assert!(!is_no_pr_yet(text), "{text:?}");
+            assert_eq!(
+                crate::github::classify(&Error::Gh {
+                    command: "gh pr view".into(),
+                    stderr: text.into(),
+                }),
+                Some(crate::github::GhState::Unauthenticated),
+                "{text:?} must be classified instead"
+            );
+        }
     }
 }
