@@ -239,8 +239,9 @@ impl GitStatusIndex {
         };
         let key = path.trim_end_matches('/').to_string();
         // git reports directories with a trailing slash, so check both forms.
+        let with_slash = format!("{key}/");
         let direct = |set: &std::collections::HashSet<String>| {
-            set.contains(&key) || set.contains(&format!("{key}/"))
+            set.contains(&key) || set.contains(&with_slash)
         };
         if direct(tracked) {
             return GitState::Tracked;
