@@ -4,7 +4,7 @@
   "version": "0.8.0",
   "identifier": "dev.corral.desktop",
   "build": {
-    "beforeDevCommand": "pnpm dev",
+    "beforeDevCommand": "bash scripts/dev-frontend.sh",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "pnpm build && bash scripts/stage-cli-sidecar.sh",
     "beforeBundleCommand": "bash scripts/check-bundle-cli.sh",

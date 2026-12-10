@@ -1161,6 +1161,26 @@ pub async fn start_session(
         if let Some(cli) = &corral_cli_arg {
             cmd.env(corral_core::onboarding::CLI_PATH_ENV, cli.as_str());
         }
+        // Export the resolved config/data roots too, so a `corral` subcommand
+        // run from the agent's shell writes to the *same* profile as this app.
+        // Without this, a `pnpm tauri dev` instance (no CORRAL_DATA_DIR in
+        // its own environment) hands agents a `$CORRAL_CLI` that falls back
+        // to the default data dir — the live app's — so `corral review`
+        // published findings into a different instance's store, silently.
+        for (key, root) in [
+            (
+                corral_core::paths::CONFIG_DIR_ENV,
+                corral_core::paths::config_root(),
+            ),
+            (
+                corral_core::paths::DATA_DIR_ENV,
+                corral_core::paths::data_root(),
+            ),
+        ] {
+            if let Ok(path) = root {
+                cmd.env(key, path);
+            }
+        }
         if let Some(dir) = corral_cli_path.as_deref().and_then(|cli| cli.parent()) {
             let project_path = project_env
                 .iter()
