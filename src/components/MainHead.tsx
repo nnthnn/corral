@@ -33,6 +33,7 @@ import {
 } from "../lib/github";
 import { prRecordKnown, resolvePr } from "../lib/pr";
 import { toggleSetting } from "../lib/settings";
+import { useTicketSource } from "../lib/tickets";
 import { openDeleteDialog, openRenameDialog } from "../lib/worktrees";
 import { currentWt, useStore } from "../store";
 import type { Worktree } from "../types";
@@ -185,6 +186,15 @@ function MainHeadActions({
   // the common case of the pointer actually moving away.
   const wasRunningRef = useRef(running);
   const [suppressStart, setSuppressStart] = useState(false);
+  // The ticket button opens the picker, whose source is derived — so name it
+  // for what it will actually search.
+  const source = useTicketSource();
+  const ticketLabel =
+    source.kind === "github"
+      ? "Attach GitHub issue"
+      : source.kind === "linear"
+        ? "Attach Linear ticket"
+        : "Attach ticket";
   useEffect(() => {
     if (wasRunningRef.current && !running) {
       setSuppressStart(true);
@@ -271,11 +281,11 @@ function MainHeadActions({
           </>
         )}
         <GithubWarning wt={wt} />
-        <Tooltip label="Attach Linear ticket">
+        <Tooltip label={ticketLabel}>
           <Button
             variant="ghost"
             icon
-            aria-label="Attach Linear ticket"
+            aria-label={ticketLabel}
             onClick={() => useStore.setState({ linearDialogOpen: true })}
           >
             <Ticket size={16} />

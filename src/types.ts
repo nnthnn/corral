@@ -307,12 +307,37 @@ export interface Settings {
   linear_api_key_set: boolean;
 }
 
+/** One row in the ticket picker from GitHub (`corral_core::issue::GhIssueSummary`). */
+export interface GithubIssueSummary {
+  number: number;
+  title: string;
+  /** `gh`'s upper-case vocabulary: `OPEN` / `CLOSED`. */
+  state: string;
+  url: string;
+  labels: string[];
+}
+
+/** A full GitHub issue (`corral_core::issue::GhIssue`), body included. */
+export interface GithubIssue {
+  number: number;
+  title: string;
+  body: string | null;
+  url: string;
+  state: string;
+  labels: string[];
+  author: string | null;
+}
+
 /** A named thing Linear gives a color (`WorkflowState`, `Project`). Nesting the
  * name with its color means a row can't pair one field's name with another's
  * color. `color` is a hex string, or null when Linear omitted it. */
 export interface LinearNamedColor {
   name: string;
   color: string | null;
+  /** The workflow category (`completed`, `started`, …) when Linear sent one.
+   * Only a workflow state has it; projects omit it. The picker filters
+   * finished tickets out in the backend, so nothing here re-checks it. */
+  kind?: string | null;
 }
 
 /** One row in the Linear ticket picker. */

@@ -8,21 +8,85 @@ import {
   useState,
 } from "react";
 import { useDialogRef } from "../hooks/useDialogRef";
-import { attachIssueToAgent, LINEAR_KEY_SAVED_EVENT } from "../lib/linear";
+import { githubFor, refreshGithubCapability } from "../lib/github";
+import {
+  attachGithubIssueToAgent,
+  attachIssueToAgent,
+  githubIssueRef,
+  LINEAR_KEY_SAVED_EVENT,
+} from "../lib/linear";
 import { invoke } from "../lib/tauri";
+import { ticketSourceFor } from "../lib/tickets";
 import { showError } from "../lib/toasts";
-import { useStore } from "../store";
-import type { LinearIssueSummary } from "../types";
+import { currentWt, useStore } from "../store";
+import type { GithubIssueSummary, LinearIssueSummary } from "../types";
 import { Button } from "./Button";
 
-/** Wait this long after the last keystroke before hitting Linear — one
- * request per word typed would be rude to the API and the rate limit. */
+/** Whether `term` is a search worth sending. Two characters is the threshold
+ * for text (a one-letter query matches half the backlog), but a bare number —
+ * the issue-number shortcut — is a search even at one digit. */
+function isSearchTerm(term: string): boolean {
+  if (/^#?\d+$/.test(term)) return true;
+  return term.length >= 2;
+}
+
+/** Wait this long after the last keystroke before hitting the ticket system —
+ * one request per word typed would be rude to the API and the rate limit. */
 const SEARCH_DEBOUNCE_MS = 350;
 /** How many recently-updated tickets the empty-state list shows. */
 const RECENT_LIMIT = 10;
 
 function close(): void {
   useStore.setState({ linearDialogOpen: false });
+}
+
+/** One issuer of tickets, as the dialog needs it: the recent list, a search,
+ * and reading one ticket to attach. Linear and GitHub differ only in their
+ * commands and row shape, so the dialog drives this and stays source-agnostic.
+ * Whatever a source returns is normalised to `TicketRow`. */
+type TicketRow = {
+  /** Stable key for React and request bookkeeping. */
+  id: string;
+  /** The short reference (`ENG-123`, `#42`) in the left column. */
+  ref: string;
+  title: string;
+  url: string;
+  state: { name: string; color: string | null } | null;
+  /** The chip after the state (Linear project, GitHub label); optional. */
+  tag: { label: string; color: string | null } | null;
+};
+
+/** Linear: recent + search + `linear_issue`, all against the stored key. */
+function linearRows(rows: LinearIssueSummary[]): TicketRow[] {
+  return rows.map((issue) => ({
+    id: issue.id,
+    ref: issue.identifier,
+    title: issue.title,
+    url: issue.url,
+    state: issue.state,
+    tag: issue.project
+      ? { label: issue.project.name, color: issue.project.color }
+      : null,
+  }));
+}
+
+function githubRows(rows: GithubIssueSummary[]): TicketRow[] {
+  return rows.map((issue) => ({
+    id: String(issue.number),
+    ref: githubIssueRef(issue),
+    title: issue.title,
+    url: issue.url,
+    // `gh` reports an upper-case vocabulary and no per-state color; the badge
+    // renders neutrally, which keeps GitHub rows from borrowing Linear's
+    // palette.
+    state: issue.state ? { name: titleCase(issue.state), color: null } : null,
+    tag: null,
+  }));
+}
+
+/** `OPEN` → `Open`, `CLOSED` → `Closed`. */
+function titleCase(word: string): string {
+  return word.charAt(0) + word.slice(1).toLowerCase();
 }
 
 /** Linear reports colors as `#rrggbb`. Anything else is dropped so a surprise
@@ -122,12 +186,14 @@ function badgeStyle(color: string) {
   };
 }
 
-/** One badge in the picker's row: a project chip or a status chip. The color is
- * whichever Linear reported for that field (validated here, since a payload we
- * didn't expect must not reach an inline style); `null` degrades to the neutral
- * bordered chip. `data-linear-badge` marks the element carrying the fill, so a
- * test can target the box rather than the text inside it. */
-function LinearBadge({
+/** One badge in the picker's row: a project chip, a label, or a status chip.
+ * The color is whichever source reported for that field (validated here, since
+ * a payload we didn't expect must not reach an inline style); `null` degrades
+ * to the neutral bordered chip — which is what every GitHub row gets.
+ * `data-linear-badge` marks the element carrying the fill, so a test can
+ * target the box rather than the text inside it (the attribute keeps its name
+ * from when only Linear rows had colors). */
+function TicketBadge({
   label,
   color,
   className,
@@ -159,24 +225,54 @@ function openSettings(): void {
   useStore.setState({ linearDialogOpen: false, settingsOpen: true });
 }
 
-/** Type-ahead picker for the "Attach Linear ticket" action: search Linear,
- * choose an issue, and insert a reference to its full body into the active
- * agent session. Opens on a list of recently-updated tickets so the common
- * case (grab the ticket I'm working on) needs no typing. Native `<dialog>`
- * for the same focus/backdrop behavior every other corral dialog gets (see
- * `useDialogRef`). */
+/** Type-ahead ticket picker for the "Attach ticket" action: search the
+ * selected worktree's ticketing system, choose an issue, and insert a
+ * reference to its full body into the active agent session. The source is
+ * derived (`ticketSourceFor`), never chosen per open: a stored Linear key
+ * means Linear, and GitHub issues (via `gh`) are the default when there is
+ * none. Opens on a list of recent tickets so the common case (grab the one
+ * I'm working on) needs no typing. Native `<dialog>` for the same
+ * focus/backdrop behavior every other corral dialog gets (see `useDialogRef`). */
 export function LinearIssueDialog() {
   const open = useStore((s) => s.linearDialogOpen);
   // Gate on "is a key stored", not on the key itself — the webview never
   // receives it (see `Settings.linear_api_key`).
   const hasKey = useStore((s) => s.settings.linear_api_key_set);
+  // The selected worktree's project — captured with the source below, and sent
+  // with every request. Reading it live at request time would let a project
+  // switch between render and call mix the two (the list for A, the attach for
+  // B), because the `github` slot is retagged as probes land for other
+  // projects. `null` means no worktree is selected, which is its own "none".
+  const project = useStore((s) => currentWt(s)?.project ?? null);
+  // Which ticket system this picker talks to, derived rather than chosen: a
+  // stored Linear key means Linear, and GitHub (via `gh`, the same integration
+  // the PR tab uses) is the default for everyone else. `githubFor` only accepts
+  // an answer for the selected worktree's project, so another project's probe
+  // can't pick GitHub here; a worktree that hasn't been probed yet leaves it
+  // null, which resolves to Linear when a key exists and to "can't ask yet"
+  // otherwise.
+  const githubCap = useStore((s) => {
+    const wt = currentWt(s);
+    return wt ? githubFor(s.github, wt.project) : null;
+  });
+  const derived = ticketSourceFor({ linear_api_key_set: hasKey }, githubCap);
+  // Both halves change the answer, so a source that changes at all is a new
+  // source — refetch rather than leave another source's rows on screen.
+  const source: typeof derived = project
+    ? derived
+    : {
+        kind: "none",
+        reason: "unknown",
+        detail: "Select a worktree to attach its tickets.",
+      };
+  const kind = source.kind;
   const ref = useDialogRef(open);
 
   const [query, setQuery] = useState("");
-  const [recent, setRecent] = useState<LinearIssueSummary[]>([]);
+  const [recent, setRecent] = useState<TicketRow[]>([]);
   const [recentLoading, setRecentLoading] = useState(false);
   const [recentError, setRecentError] = useState<string | null>(null);
-  const [searchResults, setSearchResults] = useState<LinearIssueSummary[]>([]);
+  const [searchResults, setSearchResults] = useState<TicketRow[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -205,7 +301,7 @@ export function LinearIssueDialog() {
   // straight after Settings. Comparing against the previous `open` value also
   // re-runs the reset when a key is added while the dialog sits open in its
   // "API key needed" state (the fields below only mount once a key exists).
-  const resetKey = `${open}:${hasKey}`;
+  const resetKey = `${open}:${kind}:${project ?? ""}`;
   const resetKeyRef = useRef(resetKey);
   if (resetKeyRef.current !== resetKey) {
     resetKeyRef.current = resetKey;
@@ -236,11 +332,24 @@ export function LinearIssueDialog() {
     }
   }
 
-  // Focus the search field when it appears — on open, and again when a key
-  // added while the dialog is open mounts the fields for the first time.
+  // Focus the search field when it appears — on open, and again when the
+  // source resolves from "none" to a usable one while the dialog is open.
   useEffect(() => {
-    if (open && hasKey) requestAnimationFrame(() => inputRef.current?.focus());
-  }, [open, hasKey]);
+    if (open && kind !== "none")
+      requestAnimationFrame(() => inputRef.current?.focus());
+  }, [open, kind]);
+
+  // An unanswered probe must not be a dead end: if the picker opens before
+  // the selected worktree's capability has settled (or while the slot holds
+  // another project's answer), ask for it. The answer lands in the store and
+  // the derived source above re-renders — no local state involved.
+  useEffect(() => {
+    if (!open || !project) return;
+    if (githubCap) return;
+    // The probe is cached per project for a minute in the store, so opening
+    // the picker repeatedly is one question, not one per open.
+    refreshGithubCapability(project);
+  }, [open, project, githubCap]);
 
   // Keep the highlighted row visible while arrowing through a list taller
   // than the dialog — same approach as `CommandPalette`.
@@ -263,9 +372,18 @@ export function LinearIssueDialog() {
     return () => window.removeEventListener(LINEAR_KEY_SAVED_EVENT, onKeySaved);
   }, []);
 
-  // The empty-search default list: recently updated tickets.
+  // The empty-search default list: recently updated tickets (Linear) or the
+  // repo's recent open issues (GitHub). With no usable source there is nothing
+  // to show — clearing here rather than in the early return keeps rows from the
+  // previous source off screen when the key is removed or the project changes.
   useEffect(() => {
-    if (!open || !hasKey) return;
+    if (!open || !project || kind === "none") {
+      if (kind === "none") {
+        setRecent([]);
+        setSearchResults([]);
+      }
+      return;
+    }
     if (recentLoadedGenerationRef.current === recentGenerationRef.current) {
       return;
     }
@@ -273,7 +391,15 @@ export function LinearIssueDialog() {
     const token = ++recentRequestRef.current;
     setRecentLoading(true);
     setRecentError(null);
-    invoke("linear_recent", { limit: RECENT_LIMIT })
+    const request =
+      kind === "linear"
+        ? invoke("linear_recent", { limit: RECENT_LIMIT }).then(linearRows)
+        : invoke("github_issue_list", {
+            project,
+            query: "",
+            limit: RECENT_LIMIT,
+          }).then(githubRows);
+    request
       .then((rows) => {
         if (token !== recentRequestRef.current) return;
         setRecent(rows);
@@ -287,14 +413,14 @@ export function LinearIssueDialog() {
       .finally(() => {
         if (token === recentRequestRef.current) setRecentLoading(false);
       });
-  }, [open, hasKey]);
+  }, [open, project, kind]);
 
   // Debounced search once the query is long enough to be useful. Shorter
   // queries fall back to the recent list loaded above.
   useEffect(() => {
-    if (!open || !hasKey) return;
+    if (!open || !project || kind === "none") return;
     const term = query.trim();
-    if (term.length < 2) {
+    if (!isSearchTerm(term)) {
       searchRequestRef.current += 1;
       setSearchResults([]);
       setSearching(false);
@@ -304,7 +430,15 @@ export function LinearIssueDialog() {
     const token = ++searchRequestRef.current;
     setSearching(true);
     const timer = window.setTimeout(() => {
-      invoke("linear_search", { query: term })
+      const request =
+        kind === "linear"
+          ? invoke("linear_search", { query: term }).then(linearRows)
+          : invoke("github_issue_list", {
+              project,
+              query: term,
+              limit: RECENT_LIMIT,
+            }).then(githubRows);
+      request
         .then((rows) => {
           if (token !== searchRequestRef.current) return;
           setSearchResults(rows);
@@ -321,12 +455,10 @@ export function LinearIssueDialog() {
         });
     }, SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [open, hasKey, query]);
+  }, [open, project, kind, query]);
 
   const term = query.trim();
-  // Two characters is the search threshold (Linear's search term is useless
-  // below that); until then the dialog shows recent tickets.
-  const isSearchMode = term.length >= 2;
+  const isSearchMode = isSearchTerm(term);
   const results = isSearchMode ? searchResults : recent;
   const loading = isSearchMode ? searching : recentLoading;
   const error = isSearchMode ? searchError : recentError;
@@ -336,25 +468,31 @@ export function LinearIssueDialog() {
   // `ch` units — keeps the title column straight without truncating the wide
   // ones. The floor keeps a single short result from collapsing the column.
   const identifierChars = useMemo(
-    () =>
-      results.reduce(
-        (width, issue) => Math.max(width, issue.identifier.length),
-        6,
-      ),
+    () => results.reduce((width, row) => Math.max(width, row.ref.length), 6),
     [results],
   );
 
-  async function select(summary: LinearIssueSummary): Promise<void> {
-    if (attaching) return;
-    setAttaching(summary.id);
+  async function select(row: TicketRow): Promise<void> {
+    if (attaching || !project) return;
+    // `kind` and `project` are the ones this list was rendered with. Neither
+    // is re-read after an `await`: a project switch mid-attach would otherwise
+    // fetch the same-numbered issue from the other repo.
+    setAttaching(row.id);
     if (isSearchMode) setSearchError(null);
     else setRecentError(null);
     // The dialog can be dismissed (Escape/backdrop) mid-request, and errors
     // render inside it — so a failure after that would vanish silently.
     const stillOpen = () => useStore.getState().linearDialogOpen;
     try {
-      const issue = await invoke("linear_issue", { id: summary.id });
-      const attached = await attachIssueToAgent(issue);
+      const attached =
+        kind === "linear"
+          ? await invoke("linear_issue", { id: row.id }).then((issue) =>
+              attachIssueToAgent(issue),
+            )
+          : await invoke("github_issue_get", {
+              project,
+              number: Number(row.id),
+            }).then((issue) => attachGithubIssueToAgent(issue));
       if (attached && stillOpen()) close();
     } catch (err) {
       const message = String(err);
@@ -400,15 +538,17 @@ export function LinearIssueDialog() {
         if (e.target === e.currentTarget) close();
       }}
     >
-      {!hasKey ? (
+      {kind === "none" ? (
         <div className="flex flex-col gap-3 p-5">
           <h2 className="flex items-center gap-2">
-            <Ticket size={16} /> Linear API key needed
+            <Ticket size={16} />
+            {source.reason !== "unknown"
+              ? "No ticket source yet"
+              : !project
+                ? "No ticket source yet"
+                : "Checking GitHub…"}
           </h2>
-          <p className="hint">
-            Add a personal Linear API key under Settings to look up tickets and
-            attach them to the agent.
-          </p>
+          <p className="hint">{source.detail}</p>
           <menu>
             <Button variant="ghost" onClick={close}>
               Cancel
@@ -425,7 +565,11 @@ export function LinearIssueDialog() {
             <input
               ref={inputRef}
               type="text"
-              placeholder="Issue ID (ENG-123) or words from the title…"
+              placeholder={
+                kind === "linear"
+                  ? "Issue ID (ENG-123) or words from the title…"
+                  : "Issue number (#123) or words from the title…"
+              }
               autoComplete="off"
               spellCheck={false}
               className="w-full bg-transparent py-1 text-body text-text placeholder:text-muted focus:outline-none"
@@ -460,11 +604,11 @@ export function LinearIssueDialog() {
                 Recent tickets
               </li>
             )}
-            {results.map((issue, i) => {
+            {results.map((row, i) => {
               const isActive = i === activeIndex;
-              const isAttaching = attaching === issue.id;
+              const isAttaching = attaching === row.id;
               return (
-                <li key={issue.id}>
+                <li key={row.id}>
                   <button
                     type="button"
                     disabled={attaching !== null}
@@ -474,27 +618,28 @@ export function LinearIssueDialog() {
                       isActive ? "bg-surface-2" : "bg-transparent",
                     )}
                     onMouseEnter={() => setActiveIndex(i)}
-                    onClick={() => void select(issue)}
+                    onClick={() => void select(row)}
                   >
                     <span
                       className="shrink-0 font-mono text-label text-muted"
                       style={{ width: `${identifierChars}ch` }}
                     >
-                      {issue.identifier}
+                      {row.ref}
                     </span>
                     <span className="min-w-0 flex-1 truncate text-body">
-                      {issue.title}
+                      {row.title}
                     </span>
-                    {issue.project && (
-                      // Solid badge: the project's own color as the fill, with
-                      // a near-black or near-white ink chosen per color so a
+                    {row.tag && (
+                      // Solid badge: the tag's own color as the fill, with a
+                      // near-black or near-white ink chosen per color so a
                       // light project (amber) and a dark one (indigo) both
-                      // stay legible.
-                      <LinearBadge
-                        label={issue.project.name}
-                        color={issue.project.color}
+                      // stay legible. GitHub rows have no tag, so the state
+                      // badge keeps its place at the row's end.
+                      <TicketBadge
+                        label={row.tag.label}
+                        color={row.tag.color}
                         className="max-w-[9rem]"
-                        title={issue.project.name}
+                        title={row.tag.label}
                       />
                     )}
                     {isAttaching ? (
@@ -503,13 +648,13 @@ export function LinearIssueDialog() {
                         className="shrink-0 animate-spin text-muted"
                       />
                     ) : (
-                      issue.state && (
+                      row.state && (
                         // Same badge as the project, in the workflow state's
                         // color — Linear's own status colors, not a
                         // category-derived palette.
-                        <LinearBadge
-                          label={issue.state.name}
-                          color={issue.state.color}
+                        <TicketBadge
+                          label={row.state.name}
+                          color={row.state.color}
                         />
                       )
                     )}

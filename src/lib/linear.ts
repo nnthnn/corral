@@ -1,5 +1,5 @@
 import { useStore } from "../store";
-import type { LinearIssue } from "../types";
+import type { GithubIssue, LinearIssue } from "../types";
 import { invoke } from "./tauri";
 import { showError, showSuccess } from "./toasts";
 
@@ -51,11 +51,42 @@ export function issueAttachmentPrompt(
   return `Linear ticket ${issue.identifier}: "${issue.title}"${state}. Full details are attached at "${path}" — please read it. `;
 }
 
-/** Save the ticket body to a temp file and insert a reference into the active
- * agent session, without submitting it. Returns false (after telling the user
- * why) when no session is attached. */
-export async function attachIssueToAgent(issue: LinearIssue): Promise<boolean> {
-  const text = formatIssueAttachment(issue);
+/** Render a GitHub issue as a self-contained markdown document, in the same
+ * shape as `formatIssueAttachment` so the agent sees one format regardless of
+ * where the ticket came from. */
+export function formatGithubIssueAttachment(issue: GithubIssue): string {
+  const meta: string[] = [];
+  if (issue.url) meta.push(`- **URL:** ${issue.url}`);
+  if (issue.state) meta.push(`- **State:** ${issue.state.toLowerCase()}`);
+  if (issue.author) meta.push(`- **Author:** @${issue.author}`);
+  if (issue.labels.length)
+    meta.push(`- **Labels:** ${issue.labels.join(", ")}`);
+
+  return [
+    `# ${githubIssueRef(issue)}: ${issue.title}`,
+    "",
+    ...meta,
+    "",
+    "## Description",
+    "",
+    issue.body?.trim() || "(no description)",
+    "",
+  ].join("\n");
+}
+
+/** `#123` — how GitHub names an issue in a row and in a prompt. */
+export function githubIssueRef(issue: { number: number }): string {
+  return `#${issue.number}`;
+}
+
+/** Write `text` to a temp file and insert a reference into the active agent
+ * session, without submitting it. Returns false (after telling the user why)
+ * when no session is attached. Shared by both ticket sources. */
+async function attachToAgent(
+  text: string,
+  buildPrompt: (path: string) => string,
+  label: string,
+): Promise<boolean> {
   let path: string;
   try {
     path = await invoke("save_text_attachment", { text });
@@ -68,13 +99,34 @@ export async function attachIssueToAgent(issue: LinearIssue): Promise<boolean> {
   // prompt lands in its input.
   useStore.setState({ activeTab: "agent" });
   const inserted =
-    useStore
-      .getState()
-      .sessionMgr?.insertToActive(issueAttachmentPrompt(issue, path)) ?? false;
+    useStore.getState().sessionMgr?.insertToActive(buildPrompt(path)) ?? false;
   if (!inserted) {
     showError("Start the agent first, then attach a ticket.");
     return false;
   }
-  showSuccess(`Attached ${issue.identifier} to the agent.`);
+  showSuccess(`Attached ${label} to the agent.`);
   return true;
+}
+
+/** Attach a GitHub issue through the same temp-file/quote-path flow as a
+ * Linear ticket. */
+export function attachGithubIssueToAgent(issue: GithubIssue): Promise<boolean> {
+  const state = issue.state ? ` (${issue.state.toLowerCase()})` : "";
+  return attachToAgent(
+    formatGithubIssueAttachment(issue),
+    (path) =>
+      `GitHub issue ${githubIssueRef(issue)}: "${issue.title}"${state}. Full details are attached at "${path}" — please read it. `,
+    githubIssueRef(issue),
+  );
+}
+
+/** Save the ticket body to a temp file and insert a reference into the active
+ * agent session, without submitting it. Returns false (after telling the user
+ * why) when no session is attached. */
+export async function attachIssueToAgent(issue: LinearIssue): Promise<boolean> {
+  return attachToAgent(
+    formatIssueAttachment(issue),
+    (path) => issueAttachmentPrompt(issue, path),
+    issue.identifier,
+  );
 }

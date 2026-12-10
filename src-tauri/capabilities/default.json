@@ -54,6 +54,8 @@
     "allow-linear-search",
     "allow-linear-recent",
     "allow-linear-issue",
+    "allow-github-issue-list",
+    "allow-github-issue-get",
     "allow-linear-set-api-key",
     "allow-linear-clear-api-key",
     "allow-linear-key-storage",

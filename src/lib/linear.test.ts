@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
-import type { LinearIssue } from "../types";
+import type { GithubIssue, LinearIssue } from "../types";
 import {
+  attachGithubIssueToAgent,
   attachIssueToAgent,
+  formatGithubIssueAttachment,
   formatIssueAttachment,
+  githubIssueRef,
   issueAttachmentPrompt,
 } from "./linear";
 import { invoke } from "./tauri";
@@ -109,5 +112,82 @@ describe("attachIssueToAgent", () => {
     expect(await attachIssueToAgent(issue)).toBe(false);
     expect(insertToActive).not.toHaveBeenCalled();
     expect(toasts.showError).toHaveBeenCalled();
+  });
+});
+
+const ghIssue: GithubIssue = {
+  number: 42,
+  title: "Retry flaky push",
+  body: "Push retries twice after a 5xx.",
+  url: "https://github.com/nnthnn/corral/issues/42",
+  state: "OPEN",
+  labels: ["ci", "bug"],
+  author: "octocat",
+};
+
+describe("formatGithubIssueAttachment", () => {
+  it("renders the same markdown shape as a Linear ticket", () => {
+    const text = formatGithubIssueAttachment(ghIssue);
+    expect(text).toContain("# #42: Retry flaky push");
+    expect(text).toContain("- **State:** open");
+    expect(text).toContain("- **Author:** @octocat");
+    expect(text).toContain("- **Labels:** ci, bug");
+    expect(text).toContain("## Description");
+    expect(text).toContain("Push retries twice after a 5xx.");
+  });
+
+  it("falls back to a placeholder body and omits missing metadata", () => {
+    const text = formatGithubIssueAttachment({
+      ...ghIssue,
+      body: null,
+      author: null,
+      labels: [],
+    });
+    expect(text).toContain("(no description)");
+    expect(text).not.toContain("**Author:**");
+    expect(text).not.toContain("**Labels:**");
+  });
+});
+
+describe("attachGithubIssueToAgent", () => {
+  it("writes the body and inserts a GitHub-reference prompt", async () => {
+    vi.mocked(invoke).mockResolvedValue("/tmp/corral-attach-2.txt");
+    const insertToActive = vi.fn((_text: string) => true);
+    useStore.setState({ sessionMgr: { insertToActive } as never });
+
+    expect(await attachGithubIssueToAgent(ghIssue)).toBe(true);
+
+    expect(invoke).toHaveBeenCalledWith("save_text_attachment", {
+      text: formatGithubIssueAttachment(ghIssue),
+    });
+    const prompt = insertToActive.mock.calls[0]?.[0];
+    expect(prompt).toContain('GitHub issue #42: "Retry flaky push"');
+    expect(prompt).toContain("/tmp/corral-attach-2.txt");
+    expect(prompt.endsWith(" ")).toBe(true);
+    expect(toasts.showSuccess).toHaveBeenCalledWith(
+      "Attached #42 to the agent.",
+    );
+  });
+
+  it("uses the same session requirement and failure paths as Linear", async () => {
+    vi.mocked(invoke).mockResolvedValue("/tmp/corral-attach-2.txt");
+    useStore.setState({ sessionMgr: { insertToActive: () => false } as never });
+    expect(await attachGithubIssueToAgent(ghIssue)).toBe(false);
+    expect(toasts.showError).toHaveBeenCalledWith(
+      "Start the agent first, then attach a ticket.",
+    );
+
+    vi.mocked(invoke).mockRejectedValue("disk full");
+    const insertToActive = vi.fn((_text: string) => true);
+    useStore.setState({ sessionMgr: { insertToActive } as never });
+    expect(await attachGithubIssueToAgent(ghIssue)).toBe(false);
+    expect(insertToActive).not.toHaveBeenCalled();
+    expect(toasts.showError).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("githubIssueRef", () => {
+  it("is GitHub's #number spelling", () => {
+    expect(githubIssueRef({ number: 7 })).toBe("#7");
   });
 });

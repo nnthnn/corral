@@ -6,6 +6,8 @@ import type {
   FileContent,
   FileEntry,
   GithubCapability,
+  GithubIssue,
+  GithubIssueSummary,
   GitStatus,
   LinearIssue,
   LinearIssueSummary,
@@ -209,6 +211,17 @@ interface CommandMap {
     result: LinearIssueSummary[];
   };
   linear_issue: { args: { id: string }; result: LinearIssue };
+  // GitHub issues, via `gh` in the project's repo. No credential of corral's:
+  // `gh` owns auth, and the Rust side asks `corral_core::github` first so a
+  // not-ready answer explains itself instead of returning an empty list.
+  github_issue_list: {
+    args: { project: string; query: string; limit?: number };
+    result: GithubIssueSummary[];
+  };
+  github_issue_get: {
+    args: { project: string; number: number };
+    result: GithubIssue;
+  };
   /** The one way a new key reaches the backend. It's a separate argument
    * rather than part of `save_settings`, since `Settings.linear_api_key` is
    * `#[serde(skip)]` and never travels with the settings blob. */

@@ -8,7 +8,13 @@ import {
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
-import type { LinearIssue, LinearIssueSummary } from "../types";
+import type {
+  GhState,
+  GithubIssue,
+  GithubIssueSummary,
+  LinearIssue,
+  LinearIssueSummary,
+} from "../types";
 import { LinearIssueDialog } from "./LinearIssueDialog";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -33,6 +39,20 @@ const recentSummary: LinearIssueSummary = {
   project: null,
 };
 
+const githubSummary: GithubIssueSummary = {
+  number: 42,
+  title: "Retry flaky push",
+  state: "OPEN",
+  url: "https://github.com/nnthnn/corral/issues/42",
+  labels: ["ci"],
+};
+
+const githubIssue: GithubIssue = {
+  ...githubSummary,
+  body: "Push retries twice after a 5xx.",
+  author: "octocat",
+};
+
 const issue: LinearIssue = {
   ...summary,
   description: "Sessions expire too early.",
@@ -50,27 +70,79 @@ function badge(label: string): HTMLElement {
 }
 
 function openWithKey(): void {
-  useStore.setState((s) => ({
-    linearDialogOpen: true,
-    settings: { ...s.settings, linear_api_key_set: true },
-  }));
+  // Anchored to a selected worktree: the picker derives its source from the
+  // worktree's project, so with none selected there is nothing to fetch.
+  withWorktree({ key: true });
+  useStore.setState({ linearDialogOpen: true });
 }
 
+/** Answers every command the dialog can issue. The capability entry matters
+ * only as a sane answer for a stray `github_capability` call; the dialog reads
+ * the source from the store slot (`withWorktree`), not from it. */
 function mockLinear(
   opts: {
     recent?: LinearIssueSummary[];
     search?: LinearIssueSummary[];
     issue?: LinearIssue;
+    github?: GithubIssueSummary[];
   } = {},
 ): void {
   vi.mocked(invoke).mockImplementation(((cmd: string) => {
     if (cmd === "linear_recent") return Promise.resolve(opts.recent ?? []);
     if (cmd === "linear_search") return Promise.resolve(opts.search ?? []);
     if (cmd === "linear_issue") return Promise.resolve(opts.issue ?? issue);
+    if (cmd === "github_issue_list")
+      return Promise.resolve(opts.github ?? [githubSummary]);
+    if (cmd === "github_issue_get") return Promise.resolve(githubIssue);
+    if (cmd === "github_capability")
+      return Promise.resolve({
+        state: "ready",
+        path: "/usr/bin/gh",
+        version: "2.0.0",
+        detail: "",
+        account: "octocat",
+      });
     if (cmd === "save_text_attachment")
       return Promise.resolve("/tmp/ticket.txt");
     return Promise.resolve(undefined);
   }) as typeof invoke);
+}
+
+/** Select a worktree on project `corral` and seed the capability slot the
+ * dialog reads (`githubFor` requires the slot to be tagged with that
+ * project). `key` controls whether the settings say a Linear key is stored. */
+function withWorktree({
+  key = true,
+  github = "ready",
+}: {
+  key?: boolean;
+  github?: GhState;
+} = {}): void {
+  const wt = {
+    project: "corral",
+    feature: "f",
+    slug: "f",
+    branch: "feat/f",
+    path: "/tmp/f",
+    has_resumable_session: false,
+    note: "",
+    status: null,
+  };
+  useStore.setState((s) => ({
+    worktrees: [wt],
+    selectedId: "corral/f",
+    settings: { ...s.settings, linear_api_key_set: key },
+    github: {
+      project: "corral",
+      cap: {
+        state: github,
+        path: github === "ready" ? "/usr/bin/gh" : null,
+        version: null,
+        detail: "",
+        account: null,
+      },
+    },
+  }));
 }
 
 beforeEach(() => {
@@ -79,14 +151,56 @@ beforeEach(() => {
 });
 
 describe("LinearIssueDialog", () => {
-  it("points at Settings when no API key is configured", () => {
+  it("points at Settings when neither GitHub nor Linear can answer", async () => {
+    // No Linear key, and the selected worktree's GitHub capability says `gh`
+    // is missing — exactly what a machine without `gh` reports.
+    mockLinear({});
+    withWorktree({ key: false, github: "missing" });
     useStore.setState({ linearDialogOpen: true });
     render(<LinearIssueDialog />);
 
-    expect(screen.getByText("Linear API key needed")).toBeInTheDocument();
+    expect(await screen.findByText("No ticket source yet")).toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith(
+      "github_issue_list",
+      expect.anything(),
+    );
     fireEvent.click(screen.getByText("Open Settings"));
     expect(useStore.getState().linearDialogOpen).toBe(false);
     expect(useStore.getState().settingsOpen).toBe(true);
+  });
+
+  it("lists GitHub issues when there is no Linear key and gh is usable", async () => {
+    mockLinear({});
+    withWorktree({ key: false });
+    useStore.setState({ linearDialogOpen: true });
+    render(<LinearIssueDialog />);
+
+    expect(await screen.findByText("Retry flaky push")).toBeInTheDocument();
+    // The placeholder names GitHub's `#123`, not Linear's `ENG-123`.
+    expect(screen.getByPlaceholderText(/#123/)).toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledWith("github_issue_list", {
+      project: "corral",
+      query: "",
+      limit: 10,
+    });
+    // No key, so Linear must not be asked at all.
+    expect(invoke).not.toHaveBeenCalledWith("linear_recent", expect.anything());
+  });
+
+  it("prefers Linear when a key is stored, even if gh is usable", async () => {
+    mockLinear({ recent: [recentSummary] });
+    withWorktree({ key: true });
+    useStore.setState({ linearDialogOpen: true });
+    render(<LinearIssueDialog />);
+
+    expect(
+      await screen.findByText("Recently touched ticket"),
+    ).toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledWith("linear_recent", { limit: 10 });
+    expect(invoke).not.toHaveBeenCalledWith(
+      "github_issue_list",
+      expect.anything(),
+    );
   });
 
   it("shows recently updated tickets when it opens", async () => {
@@ -234,6 +348,201 @@ describe("LinearIssueDialog", () => {
     await vi.waitFor(() => expect(insertToActive).toHaveBeenCalled());
   });
 
+  it("uses the selected project for the GitHub search, and the issue's number to attach", async () => {
+    mockLinear({});
+    withWorktree({ key: false });
+    useStore.setState({ linearDialogOpen: true });
+
+    render(<LinearIssueDialog />);
+    const input = await screen.findByPlaceholderText(/#123/);
+    fireEvent.change(input, { target: { value: "retry" } });
+    await screen.findByText("Retry flaky push");
+
+    expect(invoke).toHaveBeenCalledWith("github_issue_list", {
+      project: "corral",
+      query: "retry",
+      limit: 10,
+    });
+
+    const insertToActive = vi.fn((_text: string) => true);
+    useStore.setState({ sessionMgr: { insertToActive } as never });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("github_issue_get", {
+        project: "corral",
+        number: 42,
+      }),
+    );
+    await vi.waitFor(() => expect(insertToActive).toHaveBeenCalled());
+  });
+
+  it("attaches through the project that rendered the row, not whichever is selected now", async () => {
+    // Project A's list is on screen; the selection then moves to B, which also
+    // has usable GitHub. Clicking a remembered row from A must fetch A's
+    // issue — reading the live selection would grab B's #42 instead.
+    mockLinear({});
+    withWorktree({ key: false });
+    useStore.setState({ linearDialogOpen: true });
+    render(<LinearIssueDialog />);
+    await screen.findByText("Retry flaky push");
+
+    act(() => {
+      const s = useStore.getState();
+      useStore.setState({
+        worktrees: [s.worktrees[0], { ...s.worktrees[0], project: "other" }],
+        selectedId: "other/f",
+        github: {
+          project: "other",
+          cap: {
+            state: "ready",
+            path: "/usr/bin/gh",
+            version: "2.0.0",
+            detail: "",
+            account: "octocat",
+          },
+        },
+      });
+    });
+
+    // Let B's list land (both projects answer with the same mocked row, so
+    // the click below is order-independent as far as the UI goes — what is
+    // asserted is which project the *request* names).
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("github_issue_list", {
+        project: "other",
+        query: "",
+        limit: 10,
+      }),
+    );
+    const insertToActive = vi.fn((_text: string) => true);
+    useStore.setState({ sessionMgr: { insertToActive } as never });
+    fireEvent.click(await screen.findByText("Retry flaky push"));
+
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("github_issue_get", {
+        project: "other",
+        number: 42,
+      }),
+    );
+  });
+
+  it("hides the previous project's rows when the new project has no source", async () => {
+    // The other half: a switch to a project with nothing usable must not
+    // leave A's tickets on offer.
+    mockLinear({});
+    withWorktree({ key: false });
+    useStore.setState({ linearDialogOpen: true });
+    render(<LinearIssueDialog />);
+    await screen.findByText("Retry flaky push");
+
+    act(() => {
+      const s = useStore.getState();
+      useStore.setState({
+        worktrees: [{ ...s.worktrees[0], project: "other", feature: "g" }],
+        selectedId: "other/g",
+        github: {
+          project: "other",
+          cap: {
+            state: "no_remote",
+            path: null,
+            version: null,
+            detail: "",
+            account: null,
+          },
+        },
+      });
+    });
+
+    await waitFor(() =>
+      expect(screen.queryByText("Retry flaky push")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText("No ticket source yet")).toBeInTheDocument();
+  });
+
+  it("clears the rows when the source stops working, and refetches when it comes back", async () => {
+    // A GitHub probe that lands for this project can revoke the source while
+    // its rows are on screen (signed-out `gh`, a dropped remote). The rows
+    // must not stay on offer, and a source that comes back without the dialog
+    // reopening must refetch rather than resurrect the old state.
+    let answer: GhState = "ready";
+    vi.mocked(invoke).mockImplementation(((cmd: string) => {
+      if (cmd === "github_capability")
+        return Promise.resolve({
+          state: answer,
+          path: null,
+          version: null,
+          detail: "",
+          account: null,
+        });
+      if (cmd === "github_issue_list") return Promise.resolve([githubSummary]);
+      if (cmd === "github_issue_get") return Promise.resolve(githubIssue);
+      if (cmd === "save_text_attachment") return Promise.resolve("/tmp/t.txt");
+      return Promise.resolve(undefined);
+    }) as typeof invoke);
+
+    withWorktree({ key: false });
+    useStore.setState({ linearDialogOpen: true });
+    render(<LinearIssueDialog />);
+    await screen.findByText("Retry flaky push");
+
+    // The probe now reports `gh` missing; the dialog asks again (it does that
+    // whenever nothing is usable) and gets the same verdict, so the source
+    // stays gone and the rows must be cleared, not merely hidden.
+    answer = "missing";
+    act(() =>
+      useStore.setState({
+        github: {
+          project: "corral",
+          cap: {
+            state: "missing",
+            path: null,
+            version: null,
+            detail: "",
+            account: null,
+          },
+        },
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Retry flaky push")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText("No ticket source yet")).toBeInTheDocument();
+
+    // Back on, without reopening: the list is fetched again.
+    const before = vi
+      .mocked(invoke)
+      .mock.calls.filter(([cmd]) => cmd === "github_issue_list").length;
+    answer = "ready";
+    act(() =>
+      useStore.setState({
+        github: {
+          project: "corral",
+          cap: {
+            state: "ready",
+            path: "/usr/bin/gh",
+            version: null,
+            detail: "",
+            account: null,
+          },
+        },
+      }),
+    );
+    expect(await screen.findByText("Retry flaky push")).toBeInTheDocument();
+    const after = vi
+      .mocked(invoke)
+      .mock.calls.filter(([cmd]) => cmd === "github_issue_list").length;
+    expect(after).toBeGreaterThan(before);
+  });
+
+  it("says a worktree must be selected when none is", async () => {
+    mockLinear({});
+    // No worktrees at all: the capability slot can't describe anything.
+    render(<LinearIssueDialog />);
+    useStore.setState({ linearDialogOpen: true });
+    expect(await screen.findByText("No ticket source yet")).toBeInTheDocument();
+    expect(screen.getByText(/Select a worktree/)).toBeInTheDocument();
+  });
+
   it("dismisses when the backdrop is clicked, but not when the dialog content is", async () => {
     mockLinear({ recent: [recentSummary] });
     openWithKey();
@@ -300,10 +609,12 @@ describe("LinearIssueDialog key lifecycle", () => {
 describe("LinearIssueDialog after adding a key", () => {
   it("shows the recent list, not the old query, when reopened after Settings", async () => {
     mockLinear({ recent: [recentSummary], search: [summary] });
-    // Open with no key, go to Settings, set a key, then reopen.
+    // Open with no Linear key and no usable gh (so there's no source at all),
+    // go to Settings, set a key, then reopen.
+    withWorktree({ key: false, github: "missing" });
     act(() => useStore.setState({ linearDialogOpen: true }));
     render(<LinearIssueDialog />);
-    expect(screen.getByText("Linear API key needed")).toBeInTheDocument();
+    expect(screen.getByText("No ticket source yet")).toBeInTheDocument();
     fireEvent.click(screen.getByText("Open Settings"));
 
     act(() =>
