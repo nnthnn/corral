@@ -429,15 +429,29 @@ describe("LinearIssueDialog", () => {
     act(() =>
       useStore.setState((s) => ({
         settings: { ...s.settings, linear_api_key_set: false },
-        github: null,
+        // No usable GitHub either: the point is "nothing left to offer", set
+        // explicitly so the probe's own answer can't race this assertion.
+        github: {
+          project: "corral",
+          cap: {
+            state: "no_remote",
+            path: null,
+            version: null,
+            detail: "",
+            account: null,
+          },
+        },
       })),
     );
 
+    // With no key and no usable GitHub, there is nothing to offer: the rows
+    // must be gone and the picker must say why.
     await waitFor(() =>
       expect(
         screen.queryByText("Recently touched ticket"),
       ).not.toBeInTheDocument(),
     );
+    expect(screen.queryByText("Retry flaky push")).not.toBeInTheDocument();
     expect(screen.getByText("No ticket source yet")).toBeInTheDocument();
   });
 

@@ -30,16 +30,24 @@ type LinearState = { linear_api_key_set: boolean };
  * `githubStatusLine`, which are shaped for Settings' rich rows; these are
  * the picker's one-liners. */
 function githubReason(cap: GithubCapability | null): string {
-  if (!cap) return "GitHub isn't set up for this project yet.";
+  // Every reason names both ways out, because the picker has two sources: fix
+  // `gh`, *or* add a Linear key in Settings (which takes priority). Naming
+  // only the GitHub half would send a Linear user to install a tool they
+  // don't need.
+  const linear =
+    "Alternatively, add a Linear API key under Settings to search Linear tickets instead.";
+  if (!cap) {
+    return `GitHub hasn't been checked for this project yet. ${linear}`;
+  }
   switch (cap.state) {
     case "no_remote":
-      return "This project has no GitHub remote, so it has no GitHub issues.";
+      return `This project has no GitHub remote, so it has no GitHub issues. ${linear}`;
     case "missing":
-      return "GitHub issues need the `gh` CLI. Install it, then reopen this picker.";
+      return `GitHub issues need the \`gh\` CLI. Install it, then reopen this picker. ${linear}`;
     case "unauthenticated":
-      return "`gh` is installed but not signed in. Run `gh auth login`, then reopen this picker.";
+      return `\`gh\` is installed but not signed in. Run \`gh auth login\`, then reopen this picker. ${linear}`;
     case "broken":
-      return cap.detail || "The `gh` CLI can't run on this machine.";
+      return `${cap.detail || "The `gh` CLI can't run on this machine."} ${linear}`;
     case "ready":
       return "";
   }

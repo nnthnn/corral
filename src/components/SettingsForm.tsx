@@ -1412,9 +1412,11 @@ export function SettingsForm() {
                   </div>
                 )}
                 <p className="hint">
-                  Enables the header's ticket button and the command palette's
-                  "Attach Linear ticket". Create a personal key under Linear →
-                  Settings → Security &amp; access → Personal API keys.{" "}
+                  Switches the header's ticket button (and the command palette's
+                  ticket action) to Linear. A stored key takes priority over
+                  GitHub issues; without one the button searches GitHub. Create
+                  a personal key under Linear → Settings → Security &amp; access
+                  → Personal API keys.{" "}
                   {linearKeyStorage
                     ? `This key is ${linearKeyStorage}.`
                     : "Stored in an owner-only file in corral's config directory."}

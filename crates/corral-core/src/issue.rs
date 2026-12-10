@@ -187,14 +187,62 @@ fn unusable(cap: &GithubCapability) -> Option<String> {
 /// Unlike [`github::capture`], stdout and stderr are kept apart: `gh`'s JSON
 /// goes to stdout, and its warnings can go to stderr on a *successful* run, so
 /// merging the two would corrupt the payload.
+///
+/// Bounded by [`github::REQUEST_TIMEOUT`]: a wedged `gh` must surface as an
+/// error the picker can show, not as a spinner that never ends.
 fn run_gh(dir: &Path, args: &[&str]) -> Result<String> {
-    let output = std::process::Command::new("gh")
+    run_gh_bounded(dir, args)
+}
+
+/// `run_gh`'s body: spawn with both pipes drained, wait under the request
+/// deadline, and keep stderr for the error.
+fn run_gh_bounded(dir: &Path, args: &[&str]) -> Result<String> {
+    use std::io::Read;
+    use std::sync::mpsc;
+
+    let mut child = std::process::Command::new("gh")
         .args(args)
         .current_dir(dir)
         .stdin(Stdio::null())
-        .output()?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.read_to_end(&mut out);
+        let _ = tx.send(out);
+    });
+    let (etx, erx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut err = Vec::new();
+        let _ = stderr.read_to_end(&mut err);
+        let _ = etx.send(err);
+    });
+    let status =
+        github::wait_bounded(&mut child, github::REQUEST_TIMEOUT).map_err(|e| Error::Gh {
+            command: format!("gh {}", args.join(" ")),
+            stderr: e,
+        })?;
+    let out = rx.recv_timeout(github::REQUEST_TIMEOUT).unwrap_or_default();
+    let err = erx
+        .recv_timeout(github::REQUEST_TIMEOUT)
+        .unwrap_or_default();
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&err).trim().to_string();
+        // A `gh` that lost its auth between the probe and this call gets the
+        // same "sign in" sentence the picker's empty state uses, not raw
+        // `HTTP 401` — the picker's next open is what would explain it.
+        if let Some(state) = github::classify_text(&stderr)
+            && let Some(remedy) = github::remedy(state)
+        {
+            return Err(Error::Gh {
+                command: format!("gh {}", args.join(" ")),
+                stderr: remedy.to_string(),
+            });
+        }
         return Err(Error::Gh {
             command: format!("gh {}", args.join(" ")),
             stderr: if stderr.is_empty() {
@@ -204,7 +252,7 @@ fn run_gh(dir: &Path, args: &[&str]) -> Result<String> {
             },
         });
     }
-    Ok(String::from_utf8(output.stdout)?)
+    Ok(String::from_utf8(out)?)
 }
 
 /// Open issues of `dir`'s repo, most recently updated first. `query` is free
@@ -222,7 +270,9 @@ pub fn list_open_issues(
 ) -> Result<Vec<GhIssueSummary>> {
     if let Some(reason) = unusable(cap) {
         return Err(Error::Gh {
-            command: "gh issue list".to_string(),
+            // Not run: the sentence is about the project's GitHub setup, not
+            // a failure of `gh` itself, so it must not read as one.
+            command: "gh issue list (not run)".to_string(),
             stderr: reason,
         });
     }
@@ -242,7 +292,7 @@ pub fn list_open_issues(
 pub fn read_issue(cap: &GithubCapability, dir: &Path, number: u64) -> Result<GhIssue> {
     if let Some(reason) = unusable(cap) {
         return Err(Error::Gh {
-            command: "gh issue view".to_string(),
+            command: "gh issue view (not run)".to_string(),
             stderr: reason,
         });
     }
@@ -378,6 +428,10 @@ mod tests {
         );
         assert_eq!(search_query("123"), "is:open #123");
         assert_eq!(search_query("#123"), "is:open #123");
+        // The number shortcut doesn't wait for two characters: a one-digit
+        // issue number is a number, not free text.
+        assert_eq!(search_query("7"), "is:open #7");
+        assert_eq!(search_query("#7"), "is:open #7");
         // A user can't escape into a different state or into pull requests:
         // the pin goes in front, and GitHub search ANDs terms.
         assert_eq!(search_query("is:closed"), "is:open sort:updated is:closed");
@@ -392,7 +446,7 @@ mod tests {
         let missing = capacity(github::GhState::Missing, "Install `gh`.");
         let err = list_open_issues(&missing, dir, "", 10).unwrap_err();
         assert!(
-            matches!(&err, Error::Gh { stderr, .. } if stderr == "Install `gh`."),
+            matches!(&err, Error::Gh { stderr, command } if stderr == "Install `gh`." && command.ends_with("(not run)")),
             "{err:?}"
         );
         let err = read_issue(&missing, dir, 1).unwrap_err();

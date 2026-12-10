@@ -36,6 +36,12 @@ use crate::Error;
 /// that an interactive Settings open isn't left waiting on a wedged binary.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long a *request* `gh` call (listing or reading issues) may take. A
+/// network call rather than the probe's two local commands, so it gets room
+/// for a slow API, but still a ceiling: without one, a wedged `gh` holds the
+/// picker on "Searching…" until the app is quit.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// How long a probed answer is reused. Auth state changes only when the user
 /// runs `gh auth login`/`logout`, so this exists to keep a settings dialog
 /// re-rendered and the PR pane's empty state from spawning two subprocesses
@@ -391,6 +397,12 @@ fn looks_unauthenticated(text: &str) -> bool {
 /// (stderr preferred), because both the classification above and `doctor`'s
 /// rendering need it.
 fn capture(bin: &Path, args: &[&str]) -> Result<String, String> {
+    capture_bounded(bin, args, PROBE_TIMEOUT)
+}
+
+/// [`capture`] with an explicit deadline, for callers whose command is a
+/// network request ([`crate::issue`], via [`REQUEST_TIMEOUT`]).
+pub fn capture_bounded(bin: &Path, args: &[&str], timeout: Duration) -> Result<String, String> {
     use std::io::Read;
     use std::sync::mpsc;
 
@@ -422,9 +434,9 @@ fn capture(bin: &Path, args: &[&str]) -> Result<String, String> {
         let _ = etx.send(err);
     });
 
-    let status = wait_bounded(&mut child, PROBE_TIMEOUT)?;
-    let out = rx.recv_timeout(PROBE_TIMEOUT).unwrap_or_default();
-    let err = erx.recv_timeout(PROBE_TIMEOUT).unwrap_or_default();
+    let status = wait_bounded(&mut child, timeout)?;
+    let out = rx.recv_timeout(timeout).unwrap_or_default();
+    let err = erx.recv_timeout(timeout).unwrap_or_default();
     let out = String::from_utf8_lossy(&out).trim().to_string();
     let err = String::from_utf8_lossy(&err).trim().to_string();
     if status.success() {
@@ -440,7 +452,7 @@ fn capture(bin: &Path, args: &[&str]) -> Result<String, String> {
 
 /// `child.wait()` bounded by `timeout`, killing and reaping on expiry so no
 /// zombie is left behind.
-fn wait_bounded(
+pub fn wait_bounded(
     child: &mut std::process::Child,
     timeout: Duration,
 ) -> Result<std::process::ExitStatus, String> {
@@ -476,6 +488,16 @@ fn clean_version(raw: &str) -> String {
         .to_string()
 }
 
+/// [`classify`] for `gh`'s error text alone, for call sites that shell out
+/// themselves ([`crate::issue`]) rather than producing an [`Error`] first.
+pub fn classify_text(text: &str) -> Option<GhState> {
+    if looks_unauthenticated(text) {
+        forget_cache();
+        return Some(GhState::Unauthenticated);
+    }
+    None
+}
+
 /// What a failed `gh` call says about `gh` itself, so a surface that already
 /// failed can explain *why* without a second probe. `None` means the error is
 /// not about `gh`'s installation or auth (a bad PR number, a timeout) and the
@@ -483,7 +505,31 @@ fn clean_version(raw: &str) -> String {
 ///
 /// Either way the cached probe is dropped: both verdicts below say the cache
 /// is out of date.
+/// The human-readable explanation for a classified failure: what to do about
+/// a `gh` that's missing or signed out, in the same words the picker's empty
+/// state uses. `None` when the error isn't about `gh` at all.
+pub fn remedy(state: GhState) -> Option<&'static str> {
+    match state {
+        GhState::Missing => {
+            Some("GitHub issues need the `gh` CLI. Install it, then reopen this picker.")
+        }
+        GhState::Unauthenticated => Some(
+            "`gh` is installed but not signed in. Run `gh auth login`, then reopen this picker.",
+        ),
+        GhState::Broken => Some("The `gh` CLI can't run on this machine."),
+        // Not a `gh` problem: a repo with no GitHub remote has nothing to fix.
+        GhState::Ready | GhState::NoRemote => None,
+    }
+}
+
 pub fn classify(err: &Error) -> Option<GhState> {
+    // A request failure from `crate::issue` is a `Gh` error whose stderr is
+    // `gh`'s own text (or our capability sentence), so the same rules apply.
+    if let Error::Gh { stderr, .. } = err
+        && let Some(state) = classify_text(stderr)
+    {
+        return Some(state);
+    }
     match err {
         Error::Io(io) if io.kind() == ErrorKind::NotFound => {
             forget_cache();

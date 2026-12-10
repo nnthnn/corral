@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 import { useDialogRef } from "../hooks/useDialogRef";
-import { githubFor } from "../lib/github";
+import { githubFor, refreshGithubCapability } from "../lib/github";
 import {
   attachGithubIssueToAgent,
   attachIssueToAgent,
@@ -21,6 +21,14 @@ import { showError } from "../lib/toasts";
 import { currentWt, useStore } from "../store";
 import type { GithubIssueSummary, LinearIssueSummary } from "../types";
 import { Button } from "./Button";
+
+/** Whether `term` is a search worth sending. Two characters is the threshold
+ * for text (a one-letter query matches half the backlog), but a bare number —
+ * the issue-number shortcut — is a search even at one digit. */
+function isSearchTerm(term: string): boolean {
+  if (/^#?\d+$/.test(term)) return true;
+  return term.length >= 2;
+}
 
 /** Wait this long after the last keystroke before hitting the ticket system —
  * one request per word typed would be rude to the API and the rate limit. */
@@ -330,6 +338,18 @@ export function LinearIssueDialog() {
       requestAnimationFrame(() => inputRef.current?.focus());
   }, [open, kind]);
 
+  // An unanswered probe must not be a dead end: if the picker opens before
+  // the selected worktree's capability has settled (or while the slot holds
+  // another project's answer), ask for it. The answer lands in the store and
+  // the derived source above re-renders — no local state involved.
+  useEffect(() => {
+    if (!open || !project) return;
+    if (githubCap) return;
+    // The probe is cached per project for a minute in the store, so opening
+    // the picker repeatedly is one question, not one per open.
+    refreshGithubCapability(project);
+  }, [open, project, githubCap]);
+
   // Keep the highlighted row visible while arrowing through a list taller
   // than the dialog — same approach as `CommandPalette`.
   useEffect(() => {
@@ -399,7 +419,7 @@ export function LinearIssueDialog() {
   useEffect(() => {
     if (!open || !project || kind === "none") return;
     const term = query.trim();
-    if (term.length < 2) {
+    if (!isSearchTerm(term)) {
       searchRequestRef.current += 1;
       setSearchResults([]);
       setSearching(false);
@@ -437,9 +457,7 @@ export function LinearIssueDialog() {
   }, [open, project, kind, query]);
 
   const term = query.trim();
-  // Two characters is the search threshold (Linear's search term is useless
-  // below that); until then the dialog shows recent tickets.
-  const isSearchMode = term.length >= 2;
+  const isSearchMode = isSearchTerm(term);
   const results = isSearchMode ? searchResults : recent;
   const loading = isSearchMode ? searching : recentLoading;
   const error = isSearchMode ? searchError : recentError;
@@ -522,7 +540,12 @@ export function LinearIssueDialog() {
       {kind === "none" ? (
         <div className="flex flex-col gap-3 p-5">
           <h2 className="flex items-center gap-2">
-            <Ticket size={16} /> No ticket source yet
+            <Ticket size={16} />
+            {source.reason !== "unknown"
+              ? "No ticket source yet"
+              : !project
+                ? "No ticket source yet"
+                : "Checking GitHub…"}
           </h2>
           <p className="hint">{source.detail}</p>
           <menu>
