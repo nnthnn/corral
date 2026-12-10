@@ -29,6 +29,24 @@ pub fn total_rss_bytes() -> Option<u64> {
 }
 
 /// A fresh process snapshot with resident memory filled in.
+///
+/// "Fresh" is load-bearing, twice:
+///
+/// 1. A long-lived `System` is merged into, not replaced, on refresh — so it
+///    carries readings from earlier refreshes. Nothing in this module reads
+///    an RSS from before the current call, so starting from `System::new()`
+///    is what guarantees every number comes from this refresh.
+/// 2. macOS's `proc_listallpids` lists pids that have already exited. When
+///    sysinfo can't read a listed pid (`get_bsd_info` / `task_info` fail, as
+///    it does for a just-exited child), `create_new_process` falls back to
+///    `ProcessInner::new_empty`, which sets `memory: 0` **and `updated:
+///    true`** — so `remove_dead_processes` cannot tell it apart from a live
+///    process and keeps it. A zero-RSS zombie can therefore sit alongside a
+///    live one and drag the tree total down.
+///
+/// `total_rss_bytes_from` floors a member at its `total_rss_bytes` reading for
+/// that reason (see its comment); this comment is why the floor is not
+/// over-engineering.
 fn snapshot() -> Option<System> {
     let mut sys = System::new().ok()?;
     sys.refresh_processes_specifics(
@@ -57,19 +75,29 @@ fn this_pid_in(sys: &System) -> Option<Pid> {
 /// in the snapshot (see [`this_pid_in`]).
 fn total_rss_bytes_from(sys: &System) -> Option<u64> {
     let this_pid = this_pid_in(sys)?;
+    // This process is always a member of its own tree, and is the one reading
+    // that can't be mistaken for a zombie: it called us.
+    let own = sys.process(this_pid).map(Process::memory).unwrap_or(0);
 
     // A process's `memory()` already includes its threads' pages, so only
     // non-thread entries are summed; threads are still *walked through*,
     // because on Linux a thread's own children hang off the thread.
-    Some(
-        tree_pids(sys, this_pid)
-            .into_iter()
-            .filter_map(|pid| sys.process(pid))
-            .filter(|process| !is_thread(process))
-            .fold(0u64, |total, process| {
-                total.saturating_add(process.memory())
-            }),
-    )
+    //
+    // Floored at `own`: sysinfo can leave a just-exited pid in the snapshot
+    // as `new_empty` — `memory: 0` but `updated: true`, so the dead-process
+    // prune keeps it (see [`snapshot`]). A zero member can't make the tree
+    // weigh less than this process alone, and a total that did was the
+    // 2026-12-10 CI failure (19,062,784 < 19,066,880): the zombie's 0 was
+    // summed as if the live entry next to it had been duplicated under the
+    // same pid, and the leader's RSS vanished from the total.
+    let summed = tree_pids(sys, this_pid)
+        .into_iter()
+        .filter_map(|pid| sys.process(pid))
+        .filter(|process| !is_thread(process))
+        .fold(0u64, |total, process| {
+            total.saturating_add(process.memory())
+        });
+    Some(summed.max(own))
 }
 
 /// Whether `process` is really a thread of another process rather than a
@@ -123,11 +151,24 @@ mod tests {
 
     #[test]
     fn total_rss_bytes_covers_at_least_this_process() {
-        // RSS is inherently racy and machine-dependent, so the exact total
-        // can't be asserted. Read the baseline *before* the call — a later
-        // reading races the walk's own allocation.
-        let own = own_rss_bytes();
-        let bytes = super::total_rss_bytes().expect("the walk must produce a total");
+        // Regression test for the CI flake on 2026-12-10: tree total
+        // 19062784 < this process's own 19066880.
+        //
+        // `own` and the total must come from ONE snapshot. This test used to
+        // call `own_rss_bytes()` and then `total_rss_bytes()` — two separate
+        // snapshots — which is precisely what it was supposed to rule out:
+        // the floor inside `total_rss_bytes_from` guarantees the total covers
+        // *its own* snapshot's reading, not a reading taken a moment earlier.
+        // Real RSS moves by a page or two between refreshes on a loaded
+        // runner, so the two-read version re-creates the shortfall it is
+        // meant to catch. Reading both through the same `sys` (as the
+        // threads test below does) compares like with like.
+        let sys = snapshot().expect("a process snapshot");
+        let own = this_pid_in(&sys)
+            .and_then(|pid| sys.process(pid))
+            .map(Process::memory)
+            .expect("this process must be in its own snapshot");
+        let bytes = total_rss_bytes_from(&sys).expect("the walk must produce a total");
         assert!(
             bytes >= own,
             "tree total ({bytes}) must cover this process's own RSS ({own})"
@@ -201,6 +242,46 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_rss_member_cannot_shrink_the_tree_total() {
+        // The deterministic form of the flake, using the same mechanism that
+        // produced it: a `System` holding processes that the dead-process
+        // prune keeps (`updated: true`) but that report no memory.
+        //
+        // A real just-exited child is normally pruned, so the reliable
+        // stand-in is a live one that simply hasn't been read yet: refresh
+        // once with `ProcessRefreshKind::nothing()` (memory not marked) and
+        // every entry carries `memory: 0`. That is the same state
+        // `new_empty` falls back to — "listed, but this snapshot has no
+        // readable RSS for it" — and it's deterministic.
+        let me = sysinfo::get_current_pid().expect("a current pid");
+        let mut sys = System::new().expect("a process table");
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            false,
+            ProcessRefreshKind::nothing(),
+        );
+        assert_eq!(
+            sys.process(me).map(Process::memory),
+            Some(0),
+            "the test needs this process present with no memory reading"
+        );
+
+        // Now read memory for us only: everyone else still reads 0.
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[me]),
+            false,
+            ProcessRefreshKind::nothing().with_memory(),
+        );
+        let own = sys.process(me).map(Process::memory).unwrap_or(0);
+        let summed = total_rss_bytes_from(&sys).expect("the walk must produce a total");
+        assert!(
+            summed >= own,
+            "zero-RSS tree members made the total ({summed}) smaller than this process \
+             alone ({own}); the floor in total_rss_bytes_from is missing"
+        );
+    }
+
+    #[test]
     fn the_walk_includes_a_spawned_child() {
         // A child corral spawns (an agent, here a stand-in) must be counted;
         // this is what the old `/proc`-children walk existed to guarantee.
@@ -235,13 +316,5 @@ mod tests {
             found,
             "the descendant walk must reach a directly spawned child"
         );
-    }
-
-    fn own_rss_bytes() -> u64 {
-        let sys = snapshot().expect("a process snapshot");
-        this_pid_in(&sys)
-            .and_then(|pid| sys.process(pid))
-            .map(Process::memory)
-            .unwrap_or(0)
     }
 }

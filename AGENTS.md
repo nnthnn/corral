@@ -935,6 +935,20 @@ not in a repo file. As of the latest work, implemented:
   provisioning rules (files to copy, one-shot setup command run via the
   Provision panel/tab), and a git/file-system watcher so external changes
   (e.g. a `corral rename` run from inside an agent's own PTY) show up live.
+  **Bulk deletes queue in the backend, not the UI.** `remove_worktree` fires
+  per confirm and the delete dialog stays open on the next row, so a bulk
+  delete is confirm-after-confirm while N removals run at once. They serialize
+  on one advisory, inter-process lock (`commands/worktree_lock.rs`, held on
+  `<data_root>/worktree-lifecycle.lock` — the same `flock` the JSON stores
+  use, so the CLI and a second window are included) covering create/rename
+  too. Only the git/fs half holds it: `worktree::Removal::mutate` (alias drop,
+  `git worktree remove`, local `branch -d`), while `Removal::finish` (the
+  remote-branch push, opencode's session sweep, the state stores) runs
+  unlocked, so the queue drains at disk/ref speed rather than network speed.
+  A failed `mutate` calls `Removal::abort`, restoring the slug alias, so the
+  row comes back reachable. Don't "fix" the lock by holding it across
+  `finish` or `git fetch`: that would make every removal wait on a slow
+  remote, which is the thing this exists to avoid.
 - **Project creation** (GUI + CLI): "New project" creates a folder, `git init`s
   it with one empty commit, registers it, and opens its first worktree — so the
   agent does all the scaffolding in a normal branch/worktree and every git

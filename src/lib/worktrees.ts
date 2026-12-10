@@ -53,11 +53,15 @@ export async function openDeleteDialog(wt: Worktree): Promise<void> {
     showError("Stop the agent before removing this worktree.");
     return;
   }
-  // wt.status can be stale if an agent committed/merged via its own PTY
-  // shell since the last loadAll() — refresh before showing the warning.
-  await loadAll();
-  const fresh = useStore.getState().worktrees.find((w) => wtId(w) === id) ?? wt;
-  useStore.setState({ deleteTarget: fresh });
+  // Open from the row's own status — no `loadAll()` first. That re-read was a
+  // full `git status` scan of every worktree on every X click, just to catch
+  // "an agent committed via its own PTY shell since the last fetch" — a gap
+  // this function already closes the common case of by refusing to open while
+  // the agent is running. It also made the click *feel* dead: the dialog only
+  // appeared once the scan finished, and the scan now queues behind any
+  // in-flight worktree removal (`worktree_lock`). A slightly stale warning is
+  // acceptable — it's advisory, and the removal is `--force` regardless.
+  useStore.setState({ deleteTarget: wt });
 }
 
 export function openRenameDialog(wt: Worktree): void {

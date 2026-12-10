@@ -80,6 +80,22 @@ pub(crate) fn resolve_onto_ref(dir: &Path, base: &str) -> String {
     }
 }
 
+/// `dir`'s checked-out branch name, e.g. `feat/weeding`. One ref read, unlike
+/// [`status`] — for callers that need only the branch and would otherwise pay
+/// for a working-tree scan, a base-branch detection, and a conflict
+/// simulation to get it. Errors on a detached `HEAD` (git prints `HEAD`) as
+/// well as on a git failure.
+pub fn current_branch(dir: &Path) -> Result<String> {
+    let branch = git(dir, &["branch", "--show-current"])?;
+    if branch.is_empty() || branch == "HEAD" {
+        return Err(Error::Git {
+            command: "git branch --show-current".to_string(),
+            stderr: "detached HEAD".to_string(),
+        });
+    }
+    Ok(branch)
+}
+
 /// Best-effort `git fetch origin` in `dir`, then resolve `dir`'s currently
 /// checked-out branch to `origin/<branch>` if that ref exists, else the
 /// local branch itself (i.e. [`resolve_onto_ref`] applied to `HEAD`'s own

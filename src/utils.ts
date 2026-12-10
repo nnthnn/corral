@@ -257,6 +257,27 @@ export function orderedWorktreeIds(
   return ids;
 }
 
+/** Put `wt` back into `worktrees` in the position the backend's list would
+ * give it: after the other rows of the same project, or (for a project with
+ * no rows left) after the last row of the project that precedes it in the
+ * sidebar's project order. `projects` isn't passed in because the caller
+ * usually doesn't have the order to hand; appending within the project's
+ * existing run is what keeps a resurrected row from jumping to the bottom of
+ * the sidebar. */
+export function insertWorktree(
+  worktrees: Worktree[],
+  wt: Worktree,
+): Worktree[] {
+  let last = -1;
+  worktrees.forEach((w, i) => {
+    if (w.project === wt.project) last = i;
+  });
+  if (last >= 0) {
+    return [...worktrees.slice(0, last + 1), wt, ...worktrees.slice(last + 1)];
+  }
+  return [...worktrees, wt];
+}
+
 /** Picks what should become selected after `removedId` is removed — the
  * next worktree in the same sidebar order `WorktreeTree` renders (projects
  * via `orderProjects`, worktrees within a project in their existing array

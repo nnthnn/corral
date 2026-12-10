@@ -11,6 +11,7 @@ pub mod run_targets;
 pub mod session;
 pub mod settings;
 pub mod system;
+pub mod worktree_lock;
 pub mod worktrees;
 
 /// Every Tauri command surfaces errors as `String` (the IPC boundary has no

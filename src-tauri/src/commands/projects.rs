@@ -148,6 +148,12 @@ pub async fn remove_project(
             crate::commands::provision::stop_and_remove(&provision_registry, key);
             crate::commands::run::stop_and_remove(&run_registry, key);
         }
+        // Under the lifecycle lock (`worktree_lock`), like the git half of a
+        // `remove_worktree`: this is a bulk "forget these worktrees' persisted
+        // state" write, and it must not race a concurrent create/rename of
+        // the same project. The keys are already known (from the list above),
+        // so there's no git work here — just a short lock hold.
+        let _lock = crate::commands::worktree_lock::hold();
         corral_core::worktree::clear_worktree_state(&keys);
     })
     .await
