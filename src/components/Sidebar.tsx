@@ -41,7 +41,8 @@ export function Sidebar() {
   }, []);
 
   // Total RSS of corral + every agent/PTY child, polled so "is this eating my
-  // RAM" stays answerable without a manual check. `null` (non-Linux) hides it.
+  // RAM" stays answerable without a manual check. `null` (the command failed)
+  // leaves the last value in place.
   useEffect(() => {
     let cancelled = false;
     async function poll() {

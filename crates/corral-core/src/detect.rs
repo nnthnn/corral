@@ -52,8 +52,19 @@ pub fn pyproject_script(cwd: &Path) -> Option<String> {
         })?;
     ["dev", "start"]
         .into_iter()
-        .find(|name| scripts.get(*name).is_some_and(|script| script.is_str()))
+        .find(|name| scripts.get(*name).is_some_and(is_console_script))
         .map(str::to_string)
+}
+
+/// Whether a scripts-table entry is a script this can suggest. PEP 621 writes
+/// a bare string target; poetry also accepts the table form
+/// (`{ reference = "...", type = "console" }`, or the older `callable`), so
+/// keying only on strings would drop every poetry project that uses it.
+fn is_console_script(value: &toml::Value) -> bool {
+    value.is_str()
+        || value
+            .as_table()
+            .is_some_and(|table| table.contains_key("reference") || table.contains_key("callable"))
 }
 
 fn read_toml(path: &Path) -> Option<toml::Value> {
@@ -143,6 +154,33 @@ mod tests {
     #[test]
     fn pyproject_ignores_non_dev_start_scripts() {
         let dir = dir_with("pyproject.toml", "[project.scripts]\nmigrate = \"x:m\"\n");
+        assert_eq!(pyproject_script(dir.path()), None);
+    }
+
+    #[test]
+    fn pyproject_reads_poetrys_table_form_script() {
+        // Poetry documents (and writes) the console-script table form; the
+        // old line scan matched it by key name, so a strings-only check would
+        // be a regression that silently drops such a project's prefill.
+        let dir = dir_with(
+            "pyproject.toml",
+            "[tool.poetry.scripts]\ndev = { reference = \"pkg.cli:main\", type = \"console\" }\n",
+        );
+        assert_eq!(pyproject_script(dir.path()), Some("dev".to_string()));
+    }
+
+    #[test]
+    fn pyproject_reads_the_legacy_poetry_callable_key() {
+        let dir = dir_with(
+            "pyproject.toml",
+            "[tool.poetry.scripts]\ndev = { callable = \"pkg.cli:main\" }\n",
+        );
+        assert_eq!(pyproject_script(dir.path()), Some("dev".to_string()));
+    }
+
+    #[test]
+    fn pyproject_ignores_a_table_that_is_not_a_script_target() {
+        let dir = dir_with("pyproject.toml", "[tool.poetry.scripts]\ndev = { x = 1 }\n");
         assert_eq!(pyproject_script(dir.path()), None);
     }
 }

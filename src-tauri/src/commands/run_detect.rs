@@ -77,7 +77,7 @@ fn detect_from_package_json(cwd: &Path) -> Option<String> {
 /// [`detect::is_virtual_cargo_workspace`]), so it's skipped rather than
 /// offering a `cargo run` that can only fail.
 fn detect_from_cargo_toml(cwd: &Path) -> Option<String> {
-    if !cwd.join("Cargo.toml").is_file() || detect::is_virtual_cargo_workspace(cwd) {
+    if detect::is_virtual_cargo_workspace(cwd) || !cwd.join("Cargo.toml").is_file() {
         return None;
     }
     Some("cargo run".to_string())
@@ -189,6 +189,37 @@ mod tests {
             detect_run_command(dir.path()),
             Some("cargo run".to_string())
         );
+    }
+
+    #[test]
+    fn a_package_json_without_scripts_falls_through_to_cargo() {
+        // The same fall-through, from the other reason `package_scripts`
+        // returns `None`: no `scripts` object at all.
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("package.json"), r#"{"name": "x"}"#).unwrap();
+        fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"x\"").unwrap();
+        assert_eq!(
+            detect_run_command(dir.path()),
+            Some("cargo run".to_string())
+        );
+    }
+
+    #[test]
+    fn a_package_json_above_a_virtual_workspace_root_gets_no_prefill() {
+        // `cargo run` would fail at the virtual root, and the package.json
+        // has nothing runnable either, so there is no prefill to offer.
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("package.json"),
+            r#"{"scripts": {"build": "tsc"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"a\"]\n",
+        )
+        .unwrap();
+        assert_eq!(detect_run_command(dir.path()), None);
     }
 
     #[test]
