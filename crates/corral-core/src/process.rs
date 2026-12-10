@@ -114,28 +114,55 @@ mod tests {
     }
 
     #[test]
-    fn a_threads_rss_is_not_counted_twice() {
-        // The over-count this guards against is process RSS added once per
-        // thread. Sequential threads don't raise RSS, so the total must stay
-        // within one extra process's worth of the baseline. On Linux the bug
-        // inflates by (thread count × RSS); on macOS `thread_kind()` is always
-        // `None`, so this is a no-op guard there rather than a false failure.
-        let before = super::total_rss_bytes().expect("baseline total");
+    fn a_threads_rss_is_counted_once_per_process() {
+        // Guards the Linux over-count: sysinfo lists each thread as its own
+        // process reporting the *whole* process's RSS, so a walk that sums
+        // every reachable pid counts this process once per thread (+ 1 for
+        // itself). Compare this process's own entry against its thread count:
+        // the sum must stay well under `own * (threads + 1)`.
+        //
+        // **This only proves anything on Linux.** On macOS/Windows threads are
+        // not listed as processes at all, so nothing can be double-counted and
+        // this passes trivially — it is a no-op guard there, and a green run
+        // locally says nothing about the bug it is written for. CI's
+        // `ubuntu-latest` job is the only place it actually runs.
         let threads: Vec<_> = (0..8)
             .map(|_| {
-                std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_millis(300)))
+                std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_millis(500)))
             })
             .collect();
-        let during = super::total_rss_bytes().expect("total with threads alive");
+
+        let mut sys = System::new().unwrap();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_memory(),
+        );
+        let me = Pid::from_u32(std::process::id());
+        let own = sys.process(me).map(Process::memory).unwrap_or(0);
+        let summed: u64 = tree_pids(&sys, me)
+            .iter()
+            .filter_map(|pid| sys.process(*pid))
+            .filter(|process| !is_thread(process))
+            .fold(0u64, |acc, process| acc.saturating_add(process.memory()));
+
         for thread in threads {
             thread.join().unwrap();
         }
-        // Each spawned thread costs at most a stack's worth of pages; the
-        // generous bound still catches a per-thread full-process over-count.
-        let slack = 8 * 1024 * 1024;
+
         assert!(
-            during <= before.saturating_add(slack),
-            "8 threads inflated the total by {during} - {before} bytes, more than {slack}"
+            own > 0,
+            "this process must be findable in the snapshot, or the ratio below is meaningless"
+        );
+        // The double-count would be at least 9x here (leader + 8 threads). The
+        // bound sits between that and the near-1x a correct walk gives, with
+        // room for a handful of real descendants of the test binary (its own
+        // RSS is read from the *same* snapshot, so sibling tests running in
+        // parallel affect both sides equally rather than skewing the ratio).
+        assert!(
+            summed < own.saturating_mul(5),
+            "sum ({summed}) is {:.1}x this process's RSS ({own}) — threads look double-counted",
+            summed as f64 / own as f64
         );
     }
 
