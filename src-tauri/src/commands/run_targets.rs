@@ -18,6 +18,8 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
+use corral_core::detect;
+
 use super::run_detect::PackageManager;
 
 /// One clickable target, in the shape the Run tab needs to render a button.
@@ -136,7 +138,7 @@ fn parse_dump(json: &[u8]) -> Option<Vec<RunTarget>> {
 /// uses). Empty when there's no `package.json`, no `scripts` object, or every
 /// script is a lifecycle hook.
 fn package_scripts(cwd: &Path) -> RunTargets {
-    let Some(scripts) = read_package_scripts(cwd) else {
+    let Some(scripts) = detect::package_scripts(cwd) else {
         return RunTargets::default();
     };
     let manager = PackageManager::detect(cwd);
@@ -158,13 +160,6 @@ fn package_scripts(cwd: &Path) -> RunTargets {
         source: Some(manager.program().into()),
         targets,
     }
-}
-
-fn read_package_scripts(cwd: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let contents = std::fs::read_to_string(cwd.join("package.json")).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&contents).ok()?;
-    let scripts = value.get("scripts")?.as_object()?;
-    (!scripts.is_empty()).then(|| scripts.clone())
 }
 
 /// Scripts npm runs implicitly (on install/publish/version, or as the `pre`/
