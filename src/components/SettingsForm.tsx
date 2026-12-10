@@ -762,7 +762,12 @@ export function SettingsForm() {
       noValidate
     >
       <div className="settings-header">
-        <div className="settings-title-row flex items-center gap-3">
+        <div
+          className={clsx(
+            "settings-title-row flex items-center gap-3",
+            styles.titleRow,
+          )}
+        >
           <h2>Settings</h2>
           <div
             className={styles.pageTabs}

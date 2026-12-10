@@ -377,6 +377,27 @@ describe("SettingsPanel", () => {
     ).toBeTruthy();
   });
 
+  it("keeps the marker out of the header's flow", () => {
+    useStore.setState({ settingsOpen: true });
+    const { container } = render(<SettingsPanel />);
+
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Scrollback buffer (KB)"), {
+        target: { value: "512" },
+      });
+    });
+
+    // Positioned, not a flex sibling: as one it widened the right-hand group,
+    // and the search field's auto margins re-centred it — the field jumped
+    // sideways on the first keystroke.
+    const row = container.querySelector(".settings-title-row") as HTMLElement;
+    expect(row).toHaveClass(styles.titleRow);
+    const marker = screen.getByText("Unsaved changes");
+    expect(marker).toHaveClass(styles.unsaved);
+    expect(marker.closest(".settings-title-row")).toBe(row);
+    expect(marker.parentElement).toBe(row);
+  });
+
   it("keeps Save rightmost even while marking unsaved changes", () => {
     useStore.setState({ settingsOpen: true });
     const { container } = render(<SettingsPanel />);

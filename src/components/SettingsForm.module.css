@@ -213,12 +213,64 @@
 }
 
 /* The unsaved-changes marker: muted text, not a badge — it's a state, not an
-   alert, and a chip would compete with the Save button it refers to. It is a
-   plain flex sibling inside the header's right-hand group, so adding it widens
-   that group to the left and never shifts Cancel or Save. */
+   alert, and a chip would compete with the Save button it refers to.
+ *
+ * Positioned, not laid out: as a flex sibling it widened the right-hand group,
+ * and the search field's `margin-inline: auto` re-centred it in the smaller
+ * space — the field slid sideways the moment you typed. Out of flow, the
+ * header's flex sizing never changes and the marker lands in space that was
+ * already empty. `right` is the two buttons (Cancel, Save) plus the row's gaps. */
 .unsaved {
   @apply text-muted text-sub;
+  position: absolute;
+  right: var(--settings-actions-width);
+  pointer-events: none;
   white-space: nowrap;
+  /* Fades in as it appears: the marker is the loudest "something is different"
+     cue in the header, and popping it in at full strength while the user is
+     mid-keystroke reads as an alarm. `forwards` is irrelevant — it's removed
+     from the DOM when it isn't dirty. */
+  animation: unsaved-in 160ms ease-out both;
+}
+
+@keyframes unsaved-in {
+  from {
+    opacity: 0;
+    transform: translateX(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Narrow headers can't fit the marker between the search field and the
+   buttons; rather than overlap either, it goes away — Save and Cancel are the
+   feedback that matters, and the marker is supplementary. */
+@media (max-width: 1180px) {
+  .unsaved {
+    display: none;
+  }
+}
+
+/* Respect the OS reduced-motion setting: no slide, and the fade is only there
+   to stop it appearing abruptly, so a plain appearance is fine. */
+@media (prefers-reduced-motion: reduce) {
+  .unsaved {
+    animation: none;
+  }
+}
+
+/* The header row: the positioning context for the unsaved marker. */
+.titleRow {
+  position: relative;
+  /* Where the marker sits. `--settings-actions-width` is the two buttons plus
+     the two `gap-3`s between/before them; the marker is only *visually* near
+     them, so an estimate of the pair's width is enough — it never has to be
+     pixel-exact, because the marker is out of flow and can't collide with
+     anything that moves. When the window is narrow enough to run into the
+     search field, the marker fades out instead (see the query below). */
+  --settings-actions-width: calc(2 * 5.75rem + 1.5rem);
 }
 
 .checkIcon {
