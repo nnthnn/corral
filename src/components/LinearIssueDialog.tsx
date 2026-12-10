@@ -186,12 +186,14 @@ function badgeStyle(color: string) {
   };
 }
 
-/** One badge in the picker's row: a project chip or a status chip. The color is
- * whichever Linear reported for that field (validated here, since a payload we
- * didn't expect must not reach an inline style); `null` degrades to the neutral
- * bordered chip. `data-linear-badge` marks the element carrying the fill, so a
- * test can target the box rather than the text inside it. */
-function LinearBadge({
+/** One badge in the picker's row: a project chip, a label, or a status chip.
+ * The color is whichever source reported for that field (validated here, since
+ * a payload we didn't expect must not reach an inline style); `null` degrades
+ * to the neutral bordered chip — which is what every GitHub row gets.
+ * `data-linear-badge` marks the element carrying the fill, so a test can
+ * target the box rather than the text inside it (the attribute keeps its name
+ * from when only Linear rows had colors). */
+function TicketBadge({
   label,
   color,
   className,
@@ -634,7 +636,7 @@ export function LinearIssueDialog() {
                       // light project (amber) and a dark one (indigo) both
                       // stay legible. GitHub rows have no tag, so the state
                       // badge keeps its place at the row's end.
-                      <LinearBadge
+                      <TicketBadge
                         label={row.tag.label}
                         color={row.tag.color}
                         className="max-w-[9rem]"
@@ -651,7 +653,7 @@ export function LinearIssueDialog() {
                         // Same badge as the project, in the workflow state's
                         // color — Linear's own status colors, not a
                         // category-derived palette.
-                        <LinearBadge
+                        <TicketBadge
                           label={row.state.name}
                           color={row.state.color}
                         />
