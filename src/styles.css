@@ -680,10 +680,11 @@ body.suspend-hover * {
     @apply pb-4 mb-0 border-b border-border bg-bg sticky top-0 z-10;
     padding: 16px 28px 16px 20px;
   }
-  #settings-pane .settings-esc-hint {
-    @apply ml-auto font-mono text-muted text-label border border-border rounded-sm bg-surface-2;
-    padding: 4px 6px;
-  }
+  /* Header order is `Settings · tabs · search · [Unsaved changes] Cancel ·
+     Save` — the dialogs' Cancel/confirm pairing, with Save as the rightmost
+     thing on the row. The `ml-auto` that starts the right-hand group lives on
+     Cancel's own class (`styles.cancelBtn`), so adding another button to the
+     row can't steal it. */
   dialog label,
   #settings-pane label {
     @apply flex flex-col gap-1.5 text-muted text-sub;
@@ -691,7 +692,13 @@ body.suspend-hover * {
   dialog input,
   dialog textarea,
   dialog select,
-  #settings-pane input,
+  /* Form rows. `:not(.settings-search-input)` keeps the header's search
+     field out: it is a pill drawn by its own container, and a form-control
+     border/padding/background inside that pill reads as a second, nested
+     input (and doubles up with the container's focus ring). The exclusion
+     lives here rather than in a competing id rule in the module so the two
+     can't drift apart. */
+  #settings-pane input:not(.settings-search-input),
   #settings-pane textarea,
   #settings-pane select {
     @apply rounded-md border border-border bg-bg text-text;
@@ -720,13 +727,33 @@ body.suspend-hover * {
   dialog input:focus,
   dialog textarea:focus,
   dialog select:focus,
-  #settings-pane input:focus,
+  #settings-pane input:not(.settings-search-input):focus,
   #settings-pane textarea:focus,
   #settings-pane select:focus {
     @apply outline-none border-primary;
   }
   #settings-pane {
     @apply overflow-auto bg-bg;
+  }
+  /* Inline code inside running text. The block-level look (border, rounded
+   * background, box padding) reads as a floating chip that sits off the
+   * baseline and shreds the paragraph's line spacing — which is fine for a
+   * short command shown on its own line, but wrong for a word inside a
+   * sentence, which is how `.hint`/`.warn` copy uses it ("the same thing
+   * `corral doctor` prints"). Drop the border and the box, keep a faint tint
+   * and a little side padding, and let it ride the text baseline. */
+  .hint code,
+  .warn code,
+  .error code {
+    display: inline;
+    padding: 0 0.2em;
+    border: 0;
+    border-radius: 0.2em;
+    background: color-mix(in srgb, var(--color-surface-2) 60%, transparent);
+    font-size: 0.95em;
+    vertical-align: baseline;
+    overflow-x: visible;
+    white-space: nowrap;
   }
   .hint {
     @apply m-0 text-muted text-caption;

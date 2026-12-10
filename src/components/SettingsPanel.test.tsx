@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
+import type { Settings } from "../types";
 import styles from "./SettingsForm.module.css";
 import { SettingsPanel } from "./SettingsPanel";
 
@@ -109,7 +110,9 @@ describe("SettingsPanel", () => {
     ).toBeInTheDocument();
 
     // Dismissing hides it until the panel is opened again.
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss", hidden: true }),
+    );
     expect(
       screen.queryByText(/enter the key again to restore it/),
     ).not.toBeInTheDocument();
@@ -165,7 +168,9 @@ describe("SettingsPanel", () => {
     expect(
       screen.queryByText("Claude Code executable"),
     ).not.toBeInTheDocument();
-    expect(screen.getByText("OpenCode v1 executable")).toBeInTheDocument();
+    expect(
+      screen.getAllByText("OpenCode v1 executable")[0],
+    ).toBeInTheDocument();
   });
 
   it("shows the Claude Code executable field while the claude harness is selected", () => {
@@ -174,7 +179,9 @@ describe("SettingsPanel", () => {
       settings: { ...s.settings, harness: "claude" },
     }));
     render(<SettingsPanel />);
-    expect(screen.getByText("Claude Code executable")).toBeInTheDocument();
+    expect(
+      screen.getAllByText("Claude Code executable")[0],
+    ).toBeInTheDocument();
     expect(
       screen.queryByText("OpenCode v1 executable"),
     ).not.toBeInTheDocument();
@@ -189,7 +196,9 @@ describe("SettingsPanel", () => {
       settings: { ...s.settings, harness: "opencode2" },
     }));
     render(<SettingsPanel />);
-    expect(screen.getByText("OpenCode v2 executable")).toBeInTheDocument();
+    expect(
+      screen.getAllByText("OpenCode v2 executable")[0],
+    ).toBeInTheDocument();
     expect(
       screen.queryByText("Claude Code executable"),
     ).not.toBeInTheDocument();
@@ -235,7 +244,7 @@ describe("SettingsPanel", () => {
       settings: { ...s.settings, harness: "pi" },
     }));
     render(<SettingsPanel />);
-    expect(screen.getByText("Pi executable")).toBeInTheDocument();
+    expect(screen.getAllByText("Pi executable")[0]).toBeInTheDocument();
     expect(
       screen.queryByText("Claude Code executable"),
     ).not.toBeInTheDocument();
@@ -341,17 +350,148 @@ describe("SettingsPanel", () => {
     expect(screen.queryByText(/isn't among/)).not.toBeInTheDocument();
   });
 
-  it("closes via the back button", () => {
+  it("closes via the header's Cancel button, which replaces the back arrow", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);
-    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(
+      screen.queryByRole("button", { name: "Back" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(useStore.getState().settingsOpen).toBe(false);
   });
 
-  it("has no bottom Close button", () => {
+  it("no longer shows the Esc hint now that there's a close button", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);
-    expect(screen.queryByText("Close")).not.toBeInTheDocument();
+    expect(screen.queryByText("Esc")).not.toBeInTheDocument();
+  });
+
+  it("puts Save on the outside, after Cancel", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(
+      cancel.compareDocumentPosition(save) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("keeps the marker out of the header's flow", () => {
+    useStore.setState({ settingsOpen: true });
+    const { container } = render(<SettingsPanel />);
+
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Scrollback buffer (KB)"), {
+        target: { value: "512" },
+      });
+    });
+
+    // Positioned, not a flex sibling: as one it widened the right-hand group,
+    // and the search field's auto margins re-centred it — the field jumped
+    // sideways on the first keystroke.
+    const row = container.querySelector(".settings-title-row") as HTMLElement;
+    expect(row).toHaveClass(styles.titleRow);
+    const marker = screen.getByText("Unsaved changes");
+    expect(marker).toHaveClass(styles.unsaved);
+    expect(marker.closest(".settings-title-row")).toBe(row);
+    expect(marker.parentElement).toBe(row);
+  });
+
+  it("keeps Save rightmost even while marking unsaved changes", () => {
+    useStore.setState({ settingsOpen: true });
+    const { container } = render(<SettingsPanel />);
+
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Scrollback buffer (KB)"), {
+        target: { value: "512" },
+      });
+    });
+    expect(screen.getByText("Unsaved changes")).toBeVisible();
+
+    // The marker is positioned, not laid out between the buttons, so it can't
+    // push Save off the right edge.
+    const row = container.querySelector(".settings-title-row") as HTMLElement;
+    const children = [...row.children];
+    expect(children[children.length - 1]).toBe(
+      screen.getByRole("button", { name: "Save" }),
+    );
+    expect(screen.getByText("Unsaved changes")).toHaveClass(styles.unsaved);
+  });
+
+  it("shows a save error on whichever page is open", () => {
+    useStore.setState({ settingsOpen: true });
+    mockInvoke({
+      save_settings: async () => {
+        throw new Error("disk full");
+      },
+    });
+    render(<SettingsPanel />);
+
+    // Start on Advanced, then save: the error used to render inside General's
+    // panel, invisible from here.
+    act(() => {
+      fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    return screen.findByText("Error: disk full").then((error) => {
+      expect(error).toBeVisible();
+    });
+  });
+
+  it("discards unsaved edits when closed from Cancel or Escape", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    const size = screen.getByLabelText(
+      "Terminal font size",
+    ) as HTMLInputElement;
+    act(() => {
+      fireEvent.change(size, { target: { value: "20" } });
+    });
+    expect(size.value).toBe("20");
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    });
+    act(() => {
+      useStore.setState({ settingsOpen: true });
+    });
+
+    // The form remounts on every open, so the draft never outlives the panel.
+    expect(
+      (screen.getByLabelText("Terminal font size") as HTMLInputElement).value,
+    ).toBe("13");
+    expect(useStore.getState().settings.terminal_font_size).toBe(13);
+  });
+
+  it("starts from the whole form again when reopened", () => {
+    useStore.setState({ settingsOpen: true });
+    const { rerender } = render(<SettingsPanel />);
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Search settings"), {
+        target: { value: "harness" },
+      });
+    });
+
+    act(() => {
+      useStore.setState({ settingsOpen: false });
+    });
+    rerender(<SettingsPanel />);
+    act(() => {
+      useStore.setState({ settingsOpen: true });
+    });
+    rerender(<SettingsPanel />);
+
+    expect(
+      (screen.getByLabelText("Search settings") as HTMLInputElement).value,
+    ).toBe("");
+  });
+
+  it("has a single Cancel button, in the header", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+    expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
   });
 
   it("shows an error on save failure", async () => {
@@ -455,26 +595,305 @@ describe("SettingsPanel", () => {
     expect(saved.terminal_command).not.toBe("");
   });
 
-  it("shows a saving/saved sequence on the Save button, then reverts", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+  it("marks unsaved changes, and clears the mark once saved", async () => {
     useStore.setState({ settingsOpen: true });
+    const save = vi.fn(async () => undefined);
+    mockInvoke({ save_settings: save });
+    render(<SettingsPanel />);
+
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
+
+    const scrollback = screen.getByLabelText("Scrollback buffer (KB)");
+    act(() => {
+      fireEvent.change(scrollback, { target: { value: "512" } });
+    });
+    expect(screen.getByText("Unsaved changes")).toBeVisible();
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    await vi.waitFor(() =>
+      expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("doesn't report edits on open, whatever the stored values look like", () => {
+    // Every way a stored value can differ from what the field shows used to
+    // read as an edit: `/open` shown as "Terminal", padding, a blank command
+    // standing in for "use PATH", or a number out of the field's range.
+    const stored: Partial<Settings> = {
+      editor_command: "",
+      terminal_command: "open",
+      worktrees_root: " ~/worktrees ",
+      harness: "opencode2",
+      opencode2_executable_path: " /usr/local/bin/opencode ",
+      extra_instructions: "  be careful.\n",
+      scrollback_kb: 32,
+      diff_font_size: 40,
+      linear_api_key_set: true,
+    };
+    const base = useStore.getState().settings;
+    for (const [key, value] of Object.entries(stored)) {
+      useStore.setState({
+        settingsOpen: true,
+        settings: { ...base, ...stored },
+      });
+      const { unmount } = render(<SettingsPanel />);
+      expect(
+        screen.queryByText("Unsaved changes"),
+        `${key} = ${JSON.stringify(value)}`,
+      ).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("round-trips the shown terminal name back to the stored command", async () => {
+    useStore.setState({
+      settingsOpen: true,
+      settings: {
+        ...useStore.getState().settings,
+        terminal_command: "open",
+      },
+    });
+    const save = vi.fn(async () => undefined);
+    mockInvoke({ save_settings: save });
+    render(<SettingsPanel />);
+
+    // The field says "Terminal"; saving without touching it must leave the
+    // stored `open` alone rather than writing the label.
+    expect(screen.getByLabelText("Terminal command")).toHaveValue("Terminal");
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    await vi.waitFor(() =>
+      expect(useStore.getState().settings.terminal_command).toBe("open"),
+    );
+  });
+
+  it("doesn't mark anything unsaved when opened on a real saved blob", () => {
+    // A real `settings.json` omits fields an older build never wrote
+    // (`browser_enabled`, `linear_api_key`), and carries values the form shows
+    // differently (`open` → "Terminal"). Neither may read as an edit. This is
+    // the bug where Settings opened dirty on a real profile but not in the
+    // defaults-based fixtures.
+    useStore.setState(useStore.getInitialState());
+    useStore.setState({
+      settingsOpen: true,
+      settings: {
+        editor_command: "zed",
+        notifications_enabled: true,
+        terminal_font_size: 13,
+        diff_font_size: 16,
+        collapsed_groups: [],
+        project_order: [],
+        sidebar_collapsed: false,
+        changes_collapsed: false,
+        sidebar_width: 320,
+        changes_width: 384,
+        extra_instructions: "be careful",
+        skip_permissions: false,
+        co_author_trailer: true,
+        sound_enabled: true,
+        sound_choice: "chime",
+        terminal_font_family: "",
+        scrollback_kb: 256,
+        delete_branch_default: true,
+        caffeinate_enabled: true,
+        worktrees_root: "",
+        terminal_command: "ghostty",
+        idle_timeout_enabled: false,
+        idle_timeout_minutes: 30,
+        claude_executable_path: "",
+        harness: "opencode2",
+        opencode_executable_path: "",
+        opencode2_executable_path: "",
+        pi_executable_path: "",
+        linear_api_key_set: true,
+      } as unknown as Settings,
+    });
+    render(<SettingsPanel />);
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
+  });
+
+  it("neither opens dirty nor writes new keys for a blob that omits them", async () => {
+    // The `4414993` bug: a `settings.json` written before `browser_enabled`
+    // and `linear_api_key_set` existed. The draft must not invent those keys —
+    // inventing one reads as an edit on open, and writing it changes a blob
+    // the user never touched.
+    useStore.setState(useStore.getInitialState());
+    const stored = {
+      editor_command: "zed",
+      notifications_enabled: true,
+      terminal_font_size: 13,
+      diff_font_size: 16,
+      collapsed_groups: [],
+      project_order: [],
+      sidebar_collapsed: false,
+      changes_collapsed: false,
+      sidebar_width: 320,
+      changes_width: 384,
+      extra_instructions: "",
+      skip_permissions: false,
+      co_author_trailer: false,
+      sound_enabled: false,
+      sound_choice: "chime",
+      terminal_font_family: "",
+      scrollback_kb: 256,
+      delete_branch_default: true,
+      caffeinate_enabled: true,
+      worktrees_root: "",
+      terminal_command: "open",
+      idle_timeout_enabled: false,
+      idle_timeout_minutes: 30,
+      claude_executable_path: "",
+      harness: "claude",
+      opencode_executable_path: "",
+      opencode2_executable_path: "",
+      pi_executable_path: "",
+    } as unknown as Settings;
+    useStore.setState({ settingsOpen: true, settings: stored });
+    const save = vi.fn(async () => undefined);
+    mockInvoke({ save_settings: save });
+    render(<SettingsPanel />);
+
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+
+    const written = vi
+      .mocked(invoke)
+      .mock.calls.find(([cmd]) => cmd === "save_settings")?.[1] as {
+      settings: Settings;
+    };
+    expect(Object.keys(written.settings).sort()).toEqual(
+      Object.keys(stored).sort(),
+    );
+  });
+
+  it("keeps a hidden harness's executable path when the harness is switched", async () => {
+    // The inactive harnesses' fields are hidden, not dropped: a path typed for
+    // Claude must still be written after switching to Pi, or picking a harness
+    // would silently discard the others' configuration.
+    useStore.setState((s) => ({
+      settingsOpen: true,
+      settings: { ...s.settings, harness: "claude" },
+    }));
     mockInvoke({ save_settings: async () => undefined });
     render(<SettingsPanel />);
 
-    fireEvent.click(screen.getByRole("button", { name: /save/i }));
-    await screen.findByText("Saved");
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Claude Code executable"), {
+        target: { value: "/opt/claude/bin/claude" },
+      });
+      fireEvent.change(screen.getByLabelText("Harness"), {
+        target: { value: "pi" },
+      });
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
 
-    vi.advanceTimersByTime(1500);
     await vi.waitFor(() =>
-      expect(screen.getByRole("button", { name: /save/i })).toHaveTextContent(
-        "Save",
-      ),
+      expect(useStore.getState().settings.harness).toBe("pi"),
     );
-
-    vi.useRealTimers();
+    expect(useStore.getState().settings.claude_executable_path).toBe(
+      "/opt/claude/bin/claude",
+    );
   });
 
-  it("marks the Save button with an error state on save failure", async () => {
+  it("stops marking unsaved once an edit is undone", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    const scrollback = screen.getByLabelText("Scrollback buffer (KB)");
+    for (const value of ["512", "256"]) {
+      act(() => {
+        fireEvent.change(scrollback, { target: { value } });
+      });
+    }
+    // The check compares against what's stored, not "did anything change
+    // since mount", so backing out of an edit clears it.
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
+  });
+
+  it("keeps marking unsaved when the save fails", async () => {
+    useStore.setState({ settingsOpen: true });
+    mockInvoke({
+      save_settings: async () => {
+        throw new Error("disk full");
+      },
+    });
+    render(<SettingsPanel />);
+
+    const scrollback = screen.getByLabelText("Scrollback buffer (KB)");
+    act(() => {
+      fireEvent.change(scrollback, { target: { value: "512" } });
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+
+    await screen.findByText("Error: disk full");
+    expect(screen.getByText("Unsaved changes")).toBeVisible();
+  });
+
+  it("stays on Save instead of flashing a saved state", async () => {
+    useStore.setState({ settingsOpen: true });
+    let resolveSave: (() => void) | undefined;
+    mockInvoke({
+      save_settings: () =>
+        new Promise<unknown>((resolve) => {
+          resolveSave = () => resolve(undefined);
+        }),
+    });
+    render(<SettingsPanel />);
+
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+    // In flight: the label says so and the button is disabled, which is the
+    // only motion left now that the pop/tint/shake animations are gone.
+    expect(await screen.findByText("Saving…")).toBeVisible();
+    expect(screen.getByRole("button", { name: /saving/i })).toBeDisabled();
+
+    resolveSave?.();
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: "Save" })).toBeEnabled(),
+    );
+    // No lingering "Saved" — there is nothing between idle and the next edit.
+    expect(screen.queryByText("Saved")).not.toBeInTheDocument();
+  });
+
+  it("saves on Ctrl/Cmd+S, including from inside a field", async () => {
+    useStore.setState({ settingsOpen: true });
+    const save = vi.fn(async () => undefined);
+    mockInvoke({ save_settings: save });
+    render(<SettingsPanel />);
+
+    // Scrollback (unlike the font sizes, which go through SessionManager) is
+    // a plain field written straight into the settings blob.
+    const scrollback = screen.getByLabelText("Scrollback buffer (KB)");
+    act(() => {
+      fireEvent.change(scrollback, { target: { value: "512" } });
+    });
+    fireEvent.keyDown(scrollback, { key: "s", ctrlKey: true });
+
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(useStore.getState().settings.scrollback_kb).toBe(512);
+  });
+
+  it("saves on Cmd+S too", async () => {
+    useStore.setState({ settingsOpen: true });
+    const save = vi.fn(async () => undefined);
+    mockInvoke({ save_settings: save });
+    render(<SettingsPanel />);
+
+    fireEvent.keyDown(window, { key: "s", metaKey: true });
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  });
+
+  it("shows the error message when a save fails", async () => {
     useStore.setState({ settingsOpen: true });
     mockInvoke({
       save_settings: async () => {
@@ -484,10 +903,236 @@ describe("SettingsPanel", () => {
     render(<SettingsPanel />);
 
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
-    await screen.findByText("Error: disk full");
+    // The error message is the feedback; the Save button no longer animates.
+    expect(await screen.findByText("Error: disk full")).toBeVisible();
+  });
 
-    expect(screen.getByRole("button", { name: /save/i })).toHaveClass(
-      styles.saveBtnError,
+  // DEV-10: the diagnostics control used to be `ghost` (no border, no hover
+  // fill) with the icon flush against its label, so it read as body text.
+  it("renders Copy diagnostics as a bordered button with a spaced icon", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    act(() => {
+      fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+    });
+    const button = screen.getByRole("button", {
+      name: /copy diagnostics/i,
+      hidden: true,
+    });
+    expect(button).not.toHaveClass("ghost");
+    expect(button).toHaveClass(styles.diagnosticsButton);
+    expect(button.querySelector("svg")).toHaveClass(styles.diagnosticsIcon);
+  });
+
+  it("opens on General and keeps both pages in the DOM, switching by tab", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    // General's own fields show; Advanced's don't.
+    expect(screen.getByLabelText("Editor command")).toBeVisible();
+    expect(document.querySelector('input[type="password"]')).not.toBeVisible();
+
+    act(() => {
+      fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+    });
+
+    expect(document.querySelector('input[type="password"]')).toBeVisible();
+    expect(
+      document.querySelector('input[list="editor-command-list"]'),
+    ).not.toBeVisible();
+  });
+
+  it("filters fields across both pages while searching", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    const input = screen.getByLabelText("Search settings");
+    act(() => {
+      fireEvent.change(input, { target: { value: "linear" } });
+    });
+
+    // A hit on Advanced shows even though General is the selected page.
+    expect(screen.getByLabelText("Linear API key")).toBeVisible();
+    expect(
+      document.querySelector('input[list="editor-command-list"]'),
+    ).not.toBeVisible();
+    // The match is highlighted in the searchable label.
+    expect(screen.getByText("Linear", { selector: "mark" })).toBeVisible();
+  });
+
+  it("says so when no setting matches", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    const input = screen.getByLabelText("Search settings");
+    act(() => {
+      fireEvent.change(input, { target: { value: "no-such-setting" } });
+    });
+
+    expect(screen.getByText(/No settings match/)).toBeVisible();
+  });
+
+  it("measures only its own fields when deciding whether anything matched", () => {
+    useStore.setState({ settingsOpen: true });
+    // The visibility marker is a plain attribute, so the measurement is scoped
+    // to the form: a stray element carrying it elsewhere in the document must
+    // not keep a heading alive or hide the no-match note.
+    const stray = document.createElement("div");
+    stray.dataset.settingsField = "stray";
+    document.body.appendChild(stray);
+    render(<SettingsPanel />);
+
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Search settings"), {
+        target: { value: "no-such-setting" },
+      });
+    });
+
+    expect(screen.getByText(/No settings match/)).toBeVisible();
+    stray.remove();
+  });
+
+  it("names a checkbox by its own row, not the fieldset legend too", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    // The legend is the visual heading; the `<label className="checkbox-row">`
+    // already names the control, so no second name is layered on top of it.
+    expect(
+      screen.getByRole("checkbox", { name: "Show a desktop notification" }),
+    ).toBeInTheDocument();
+  });
+
+  it("points each page tab at its own panel", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    for (const [tab, panel] of [
+      ["General", "settings-page-general"],
+      ["Advanced", "settings-page-advanced"],
+    ] as const) {
+      expect(screen.getByRole("tab", { name: tab })).toHaveAttribute(
+        "aria-controls",
+        panel,
+      );
+      expect(document.getElementById(panel)).not.toBeNull();
+    }
+  });
+
+  it("focuses the search field on open, so it's usable without a mouse", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    expect(screen.getByLabelText("Search settings")).toHaveFocus();
+  });
+
+  it("centres the search field between the tabs and Save", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    const pill = screen.getByLabelText("Search settings").closest("search");
+    expect(pill).toHaveClass(styles.search);
+  });
+
+  it("hides headings whose settings all filtered out", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Search settings"), {
+        target: { value: "harness" },
+      });
+    });
+
+    // The one matching setting keeps its own heading; the other groups'
+    // headings go with their fields instead of standing over empty columns.
+    expect(screen.getByRole("heading", { name: "Agent" })).toBeVisible();
+    // Hidden headings leave the accessibility tree rather than just the view.
+    expect(
+      screen.queryByRole("heading", { name: "Workflow" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Power" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Diagnostics" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("doesn't match a setting on a word from another setting's hint", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Search settings"), {
+        target: { value: "harness" },
+      });
+    });
+
+    // "Harness" is the only label that contains the word; other settings stay
+    // filtered out rather than surfacing through words in neighbouring hints.
+    expect(screen.getByLabelText("Harness")).toBeVisible();
+    const worktreesRoot = [...document.querySelectorAll("fieldset")].filter(
+      (f) => f.querySelector("legend")?.textContent === "Worktrees root",
+    );
+    expect(worktreesRoot).toHaveLength(1);
+    expect(worktreesRoot[0]).toHaveAttribute("hidden");
+  });
+
+  it("uses a setting name for each workflow toggle's legend", () => {
+    useStore.setState({ settingsOpen: true });
+    const { container } = render(<SettingsPanel />);
+
+    // The heading names the setting; the checkbox keeps the full sentence,
+    // so the sentence no longer appears twice above itself.
+    // Legends in a flex-column fieldset don't surface as ARIA headings, so
+    // read them from the DOM.
+    const legends = [...container.querySelectorAll("legend")].map(
+      (l) => l.textContent,
+    );
+    expect(legends).toEqual(
+      expect.arrayContaining([
+        "Commit trailer",
+        "Permission prompts",
+        "Branch deletion",
+      ]),
+    );
+    expect(
+      screen.getAllByText(
+        'Add "Co-Authored-By: Corral" to commits the agent creates',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("puts the sound picker in its own field, next to its toggle", () => {
+    useStore.setState({ settingsOpen: true });
+    const { container } = render(<SettingsPanel />);
+
+    const legends = [...container.querySelectorAll("legend")].map(
+      (l) => l.textContent,
+    );
+    expect(legends).toContain("Play a sound when an agent starts waiting");
+    expect(legends).toContain("Sound");
+    // The picker used to live inside the toggle's field, where its caption
+    // sat at the same weight as the toggle's sentence.
+    const soundField = [...container.querySelectorAll("fieldset")].find(
+      (f) => f.querySelector("legend")?.textContent === "Sound",
+    );
+    expect(
+      soundField
+        ?.querySelector("legend")
+        ?.parentElement?.querySelector("label"),
+    ).toBeNull();
+  });
+
+  it("opens directly on Advanced for a deep-linked section", () => {
+    useStore.setState({ settingsOpen: true, settingsSection: "github" });
+    render(<SettingsPanel />);
+
+    expect(screen.getByRole("tab", { name: "Advanced" })).toHaveAttribute(
+      "aria-selected",
+      "true",
     );
   });
 });

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { GithubCapability, Worktree } from "../types";
 import { GithubSection } from "./GithubSection";
+import styles from "./SettingsForm.module.css";
 
 // The section asks `github_capability` directly (and once per project through
 // `lib/github.ts`); answer by command name so neither call order matters.
@@ -53,6 +54,9 @@ describe("GithubSection", () => {
       expect(screen.getByText(/Signed in as octocat/)).toBeInTheDocument(),
     );
     expect(screen.getByText("gh 2.105.0")).toBeInTheDocument();
+    // The version is its own right-aligned slot, not text trailing the
+    // sentence — it used to land wherever the sentence ended.
+    expect(screen.getByText("gh 2.105.0")).toHaveClass(styles.statusVersion);
     expect(screen.getByText(/is on GitHub/)).toBeInTheDocument();
   });
 

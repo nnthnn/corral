@@ -434,6 +434,76 @@ describe("SessionManager copy/paste key handling", () => {
   });
 });
 
+describe("SessionManager Shift+Enter newline", () => {
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    listeners.clear();
+    attachSession.mockReset();
+    attachSession.mockResolvedValue({ info: {}, buffer: [] });
+    writeSession.mockClear();
+    FakeTerminal.instances.length = 0;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+  });
+
+  const enter = (opts: Partial<KeyboardEvent> = {}) =>
+    ({
+      type: "keydown",
+      key: "Enter",
+      code: "Enter",
+      shiftKey: true,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      preventDefault: vi.fn(),
+      ...opts,
+    }) as unknown as KeyboardEvent;
+
+  it("sends the same byte as Ctrl+J instead of a carriage return", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    const term = FakeTerminal.instances[0];
+
+    const event = enter();
+    const handled = term.keyHandler?.(event);
+
+    expect(handled).toBe(false);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(writeSession).toHaveBeenCalledWith({
+      id: "corral/hulling",
+      data: "\n",
+    });
+  });
+
+  it("reports input through the same onInput hook as typed keystrokes", async () => {
+    const onInput = vi.fn();
+    const mgr = new SessionManager({ container, fontSize: 13, onInput });
+    await mgr.show("corral/hulling");
+    const term = FakeTerminal.instances[0];
+
+    term.keyHandler?.(enter());
+
+    expect(onInput).toHaveBeenCalledWith("corral/hulling");
+  });
+
+  it("leaves plain Enter, Ctrl+Shift+Enter and the keypad alone", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    const term = FakeTerminal.instances[0];
+
+    for (const event of [
+      enter({ shiftKey: false }),
+      enter({ ctrlKey: true }),
+      enter({ code: "NumpadEnter" }),
+    ]) {
+      expect(term.keyHandler?.(event)).toBe(true);
+      expect(event.preventDefault).not.toHaveBeenCalled();
+    }
+    expect(writeSession).not.toHaveBeenCalled();
+  });
+});
+
 describe("SessionManager prompt submission", () => {
   let container: HTMLDivElement;
 

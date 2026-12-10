@@ -7,11 +7,23 @@ import {
   githubIsProblem,
   githubStatusLine,
 } from "../lib/github";
+import {
+  matchSetting,
+  type SettingsPage,
+  settingsPageForSection,
+  useSearchQuery,
+} from "../lib/settings-search";
 import { invoke } from "../lib/tauri";
 import { currentWt, useStore } from "../store";
 import type { GithubCapability } from "../types";
 import { Button } from "./Button";
 import styles from "./SettingsForm.module.css";
+
+/** The group this section belongs to in Settings, and the words it answers
+ * to in search — kept next to the component so a renamed section can't drift
+ * away from what a search for it should find. */
+const GITHUB_GROUP = "diagnostics";
+const GITHUB_KEYWORDS = "github gh";
 
 /** Settings' GitHub section: what corral found, and what to do about it.
  *
@@ -26,7 +38,28 @@ import styles from "./SettingsForm.module.css";
  * answer `corral doctor` reports and the PR tab's notice reads) and offers a
  * re-check, because signing in happens in a terminal. It never stores a token
  * and never requires `gh`. */
-export function GithubSection() {
+export function GithubSection({
+  page,
+  searching,
+  group,
+}: {
+  /** Which Settings page is showing, so the "open GitHub settings" request
+   * only scrolls once this section is visible. */
+  page?: SettingsPage;
+  /** Search shows both pages, so the section is visible regardless. */
+  searching?: boolean;
+  /** The settings group this section belongs to, for the form's heading
+   * visibility (see `GroupHeading`). */
+  group?: string;
+}) {
+  // Search also decides whether the section itself survives: it belongs to
+  // the Diagnostics group, so a query that matches neither it nor the Copy
+  // button must hide it too (see `data-settings-field` below). This section
+  // mounts unconditionally (its probes feed the header warning), so unlike the
+  // fieldsets it has to filter itself.
+  const matched = matchSetting(GITHUB_KEYWORDS, useSearchQuery()).shown;
+  const visible =
+    (searching || page === settingsPageForSection("github")) && matched;
   const headingId = useId();
   const sectionRef = useRef<HTMLElement>(null);
   // The repo the *selected* worktree belongs to. A worktree's remotes are the
@@ -63,15 +96,22 @@ export function GithubSection() {
   }, []);
 
   // `openGithubSettings` (the header warning, the PR tab's notice) sets
-  // `settingsSection`, which `SettingsForm` consumes at mount. Scrolling from
-  // here, once, rather than in the form, keeps that knowledge next to the
-  // section it is about.
+  // `settingsSection`, and `SettingsForm` turns that into "open on the
+  // Advanced page" and clears it. This section lives on that page, and the
+  // page switch is a `hidden` attribute rather than a remount, so wait until
+  // the section is actually visible before scrolling — a hidden element
+  // measures zero. `visible` is the dependency because it flips when
+  // `SettingsForm` pages over, and the request itself lives in the store.
   useEffect(() => {
+    const section = sectionRef.current;
+    // A search leaves the section mounted and visible but unrelated to the
+    // request, so it must not swallow it.
+    if (!section || !visible || searching) return;
     if (useStore.getState().settingsSection !== "github") return;
     useStore.setState({ settingsSection: null });
-    sectionRef.current?.scrollIntoView({ block: "start" });
+    section.scrollIntoView({ block: "start" });
     void recheck();
-  }, [recheck]);
+  }, [recheck, visible, searching]);
 
   // Ask once per project, and every time Settings opens: the `gh` verdict can
   // go stale while the dialog is closed (a user signing in in a terminal, an
@@ -99,6 +139,8 @@ export function GithubSection() {
   return (
     <section
       ref={sectionRef}
+      data-settings-field={group ? GITHUB_GROUP : undefined}
+      hidden={group ? !matched : undefined}
       aria-labelledby={headingId}
       className={styles.githubSection}
     >
@@ -115,15 +157,19 @@ export function GithubSection() {
             ) : (
               <Check size={14} className="text-success" />
             )}
-            <span className="min-w-0">
-              <span className="font-medium">{headline}</span>
-              {" — "}
-              {githubStatusLine(cap)}
+            {/* One line, three slots: what this says, the detail, and the
+                version pinned to the right edge. The version used to trail the
+                sentence with a `·` separator, so it landed wherever the
+                sentence happened to end and its `code` box sat off the text
+                baseline — a badge floating in the middle of a paragraph. */}
+            <span className={styles.statusLine}>
+              <span className="min-w-0">
+                <span className="font-medium">{headline}</span>
+                {" — "}
+                {githubStatusLine(cap)}
+              </span>
               {cap.version && (
-                <>
-                  {" · "}
-                  <code>gh {cap.version}</code>
-                </>
+                <code className={styles.statusVersion}>gh {cap.version}</code>
               )}
             </span>
           </>

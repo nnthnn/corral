@@ -98,6 +98,17 @@ function handleShortcut(e: KeyboardEvent): void {
   } else if (e.key.toLowerCase() === "k") {
     e.preventDefault();
     useStore.setState({ paletteOpen: !useStore.getState().paletteOpen });
+  } else if (e.key.toLowerCase() === "f" && s.settingsOpen) {
+    // Find, inside Settings: focuses the header's search field when Settings
+    // is the surface on screen. Elsewhere Ctrl/Cmd+F stays the webview's
+    // own (no-op) find, so this doesn't steal it from the terminal.
+    const input = document.querySelector<HTMLInputElement>(
+      "#settings-pane input.settings-search-input",
+    );
+    if (!input) return;
+    e.preventDefault();
+    input.focus();
+    input.select();
   }
 }
 
