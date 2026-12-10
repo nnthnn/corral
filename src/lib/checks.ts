@@ -199,6 +199,16 @@ export async function addCheckToChat(
   }
 }
 
+export function formatPrCommentLocation(
+  location: NonNullable<PrComment["location"]>,
+): string {
+  const { path, line, base_side: baseSide, outdated } = location;
+  const file = line === null ? path : `${path}:${line}`;
+  const diff = baseSide ? "base diff" : "diff";
+  if (outdated) return `${file} (outdated ${diff})`;
+  return baseSide ? `${file} (${diff})` : file;
+}
+
 /** Switches to the Agent tab, then pastes and submits one or more PR
  * comments into the active session's terminal — the per-row "Add to chat" /
  * bulk "Add all comments to chat" actions in `PrPane`. Multiple comments are
@@ -212,7 +222,7 @@ export function addCommentsToChat(comments: PrComment[]): void {
   if (feedback.length === 0) return;
   const body = (comment: PrComment) =>
     comment.location
-      ? `${comment.location.path}${comment.location.line === null ? "" : `:${comment.location.line}`}\n\n${comment.body}`
+      ? `${formatPrCommentLocation(comment.location)}\nGitHub comment: ${comment.url}\n\n${comment.body}`
       : comment.body;
   const prompt =
     feedback.length === 1

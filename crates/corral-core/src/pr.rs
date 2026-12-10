@@ -19,6 +19,7 @@ use crate::checks::{
     PrDetails,
 };
 use crate::error::{Error, Result};
+use crate::log_err::LogErr;
 
 /// A PR's lifecycle state as GitHub reports it. Authoritative for "was this
 /// merged" — unlike local git-ancestry checks, it's correct regardless of
@@ -260,7 +261,7 @@ fn read_pr_impl(dir: &Path, with_details: bool) -> Result<Option<PrRead>> {
 
 #[derive(Deserialize)]
 struct GhInlineComment {
-    pull_request_review_id: u64,
+    pull_request_review_id: Option<u64>,
     user: Option<GhAuthor>,
     body: String,
     created_at: String,
@@ -268,6 +269,7 @@ struct GhInlineComment {
     path: String,
     line: Option<u64>,
     original_line: Option<u64>,
+    side: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -298,14 +300,16 @@ fn read_inline_comments(dir: &Path, info: &PrInfo, details: &mut PrDetails) -> R
     if inline.is_empty() {
         return Ok(());
     }
-    let reviews = gh_api_pages(dir, host, &format!("{endpoint}/reviews?per_page=100"))?;
+    let reviews = gh_api_pages(dir, host, &format!("{endpoint}/reviews?per_page=100"))
+        .log_warn("read_pr: could not group inline comments by review")
+        .unwrap_or_default();
     group_inline_comments(&mut details.comments, inline, reviews);
     Ok(())
 }
 
 fn gh_api_pages<T: DeserializeOwned>(dir: &Path, host: &str, endpoint: &str) -> Result<Vec<T>> {
     let output = Command::new("gh")
-        .args(["api", "--hostname", host, "--paginate", "--slurp", endpoint])
+        .args(["api", "--hostname", host, "--paginate", endpoint])
         .current_dir(dir)
         .output()?;
     if !output.status.success() {
@@ -314,7 +318,14 @@ fn gh_api_pages<T: DeserializeOwned>(dir: &Path, host: &str, endpoint: &str) -> 
             stderr: String::from_utf8_lossy(&output.stderr).trim().into(),
         });
     }
-    let pages: Vec<Vec<T>> = serde_json::from_slice(&output.stdout)?;
+    rest_array_pages(&output.stdout)
+}
+
+fn rest_array_pages<T: DeserializeOwned>(stdout: &[u8]) -> Result<Vec<T>> {
+    // Older gh versions can emit each page as a separate JSON array.
+    let pages = serde_json::Deserializer::from_slice(stdout)
+        .into_iter::<Vec<T>>()
+        .collect::<serde_json::Result<Vec<_>>>()?;
     Ok(pages.into_iter().flatten().collect())
 }
 
@@ -323,7 +334,7 @@ fn group_inline_comments(
     inline: Vec<GhInlineComment>,
     reviews: Vec<GhRestReview>,
 ) {
-    let mut by_review: HashMap<u64, Vec<PrComment>> = HashMap::new();
+    let mut by_review: HashMap<Option<u64>, Vec<PrComment>> = HashMap::new();
     for comment in inline {
         by_review
             .entry(comment.pull_request_review_id)
@@ -338,12 +349,14 @@ fn group_inline_comments(
                 location: Some(PrCommentLocation {
                     path: comment.path,
                     line: comment.line.or(comment.original_line),
+                    base_side: comment.side.as_deref() == Some("LEFT"),
+                    outdated: comment.line.is_none() && comment.original_line.is_some(),
                 }),
                 inline_comments: Vec::new(),
             });
     }
     for review in reviews {
-        let Some(mut inline_comments) = by_review.remove(&review.id) else {
+        let Some(mut inline_comments) = by_review.remove(&Some(review.id)) else {
             continue;
         };
         inline_comments.sort_by(|a, b| a.created_at.cmp(&b.created_at));
@@ -398,7 +411,7 @@ mod tests {
         .unwrap();
         let inline = serde_json::from_str(
             r#"[
-                {"pull_request_review_id":2,"user":{"login":"bot"},"body":"Second finding","created_at":"2026-11-18T00:01:00Z","html_url":"https://x/2","path":"src/b.rs","line":null,"original_line":12},
+                {"pull_request_review_id":2,"user":{"login":"bot"},"body":"Second finding","created_at":"2026-11-18T00:01:00Z","html_url":"https://x/2","path":"src/b.rs","line":null,"original_line":12,"side":"LEFT"},
                 {"pull_request_review_id":1,"user":{"login":"bot"},"body":"First finding","created_at":"2026-11-18T00:00:00Z","html_url":"https://x/1","path":"src/a.rs","line":8,"original_line":7}
             ]"#,
         )
@@ -424,10 +437,29 @@ mod tests {
         let second = &details.comments[1];
         assert!(second.body.is_empty());
         assert_eq!(second.inline_comments[0].body, "Second finding");
-        assert_eq!(
-            second.inline_comments[0].location.as_ref().unwrap().line,
-            Some(12)
-        );
+        let location = second.inline_comments[0].location.as_ref().unwrap();
+        assert_eq!(location.line, Some(12));
+        assert!(location.base_side);
+        assert!(location.outdated);
+    }
+
+    #[test]
+    fn inline_comments_survive_missing_review_metadata_and_separate_rest_pages() {
+        let inline = rest_array_pages(
+            br#"[
+                {"pull_request_review_id":null,"body":"Unassociated","created_at":"2026-11-18T00:00:00Z","html_url":"https://x/1","path":"src/a.rs","line":8}
+            ][
+                {"pull_request_review_id":2,"body":"Missing review","created_at":"2026-11-18T00:01:00Z","html_url":"https://x/2","path":"src/b.rs","line":12}
+            ]"#,
+        )
+        .unwrap();
+        let mut comments = Vec::new();
+
+        group_inline_comments(&mut comments, inline, Vec::new());
+
+        assert_eq!(comments.len(), 2);
+        assert_eq!(comments[0].body, "Unassociated");
+        assert_eq!(comments[1].body, "Missing review");
     }
 
     #[test]

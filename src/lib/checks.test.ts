@@ -439,7 +439,12 @@ describe("addCommentsToChat", () => {
             created_at: "2026-07-15T00:00:00Z",
             url: "https://x/inline",
             review_state: "",
-            location: { path: "src/auth.ts", line: 311 },
+            location: {
+              path: "src/auth.ts",
+              line: 311,
+              base_side: true,
+              outdated: true,
+            },
           },
         ],
       },
@@ -447,6 +452,8 @@ describe("addCommentsToChat", () => {
     expect(pasteToActive).toHaveBeenCalledTimes(1);
     const [text] = pasteToActive.mock.calls[0];
     expect(text).toContain("Found one issue");
-    expect(text).toContain("src/auth.ts:311\n\nCheck signup routing");
+    expect(text).toContain(
+      "src/auth.ts:311 (outdated base diff)\nGitHub comment: https://x/inline\n\nCheck signup routing",
+    );
   });
 });

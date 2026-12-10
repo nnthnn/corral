@@ -123,6 +123,10 @@ pub struct PrComment {
 pub struct PrCommentLocation {
     pub path: String,
     pub line: Option<u64>,
+    #[serde(default)]
+    pub base_side: bool,
+    #[serde(default)]
+    pub outdated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -21,6 +21,7 @@ import {
   addCommentsToChat,
   checksArePending,
   fetchPrChecks,
+  formatPrCommentLocation,
   markPrReady,
 } from "../lib/checks";
 import { githubFor, githubPrHint } from "../lib/github";
@@ -341,8 +342,7 @@ function CommentCard({ comment, wt }: { comment: PrComment; wt: Worktree }) {
           className="mb-1 break-all text-left font-mono text-sub text-muted hover:underline"
           onClick={() => openUrl(comment.url)}
         >
-          {location.path}
-          {location.line !== null && `:${location.line}`}
+          {formatPrCommentLocation(location)}
         </button>
       )}
       <TimelineCard
