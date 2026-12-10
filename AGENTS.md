@@ -967,6 +967,11 @@ not in a repo file. As of the latest work, implemented:
   with a personal API key from Settings, and attaches the chosen ticket's body
   to the active session — written to a temp file via `save_text_attachment` and
   referenced by path, the same pattern the PR/checks "Add to chat" actions use.
+  Both lists (search results and the recent default) exclude finished tickets
+  by filtering on the workflow state *type* (`completed`/`canceled`) rather than
+  the name, since the type is stable across teams that rename "Done" to
+  "Shipped" or "Won't do"; `corral-core::linear` also drops any that still slip
+  through, so the picker only ever offers work to do.
   Dropping OS files on the terminal (or pasting a clipboard image) inserts
   their quoted paths.
   The API key is a credential and is handled differently from every other

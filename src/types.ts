@@ -313,6 +313,10 @@ export interface Settings {
 export interface LinearNamedColor {
   name: string;
   color: string | null;
+  /** The workflow category (`completed`, `started`, …) when Linear sent one.
+   * Only a workflow state has it; projects omit it. The picker filters
+   * finished tickets out in the backend, so nothing here re-checks it. */
+  kind?: string | null;
 }
 
 /** One row in the Linear ticket picker. */

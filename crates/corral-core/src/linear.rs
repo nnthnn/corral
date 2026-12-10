@@ -24,6 +24,19 @@ const ENDPOINT: &str = "https://api.linear.app/graphql";
 pub struct NamedColor {
     pub name: String,
     pub color: Option<String>,
+    /// The workflow-state category (`completed`, `started`, …). Only a
+    /// workflow state has one; projects don't, so it's `None` for them.
+    /// `#[serde(default)]` so a payload without it still parses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+impl NamedColor {
+    /// Whether this is a finished state — Linear's `completed` ("Done") or
+    /// `canceled` ("Canceled" / "Won't do"). The picker hides these.
+    fn is_finished(&self) -> bool {
+        matches!(self.kind.as_deref(), Some("completed" | "canceled"))
+    }
 }
 
 /// Summary row returned by [`search`] — enough for a result list without
@@ -75,15 +88,27 @@ impl LinearIssue {
     }
 }
 
+/// The picker is for picking work to do, so it never offers finished tickets.
+/// Linear's state types are stable across teams even when every team names its
+/// states differently (`Done` / `Shipped` / `Won't do`), which is why this
+/// filters on the type and not the name. Applied to the search *and* the recent
+/// list: a ticket that was Done ten minutes ago is exactly what the default
+/// list would otherwise surface first. Not a `const &str` because GraphQL
+/// variables (and the `issues(filter:)` argument) need JSON, and the test below
+/// asserts on the same literal the queries send.
+fn hide_finished_filter() -> Value {
+    json!({ "state": { "type": { "nin": ["completed", "canceled"] } } })
+}
+
 const SEARCH_QUERY: &str = r#"
-query CorralSearchIssues($term: String!, $first: Int!) {
-  searchIssues(term: $term, first: $first) {
+query CorralSearchIssues($term: String!, $first: Int!, $filter: IssueFilter) {
+  searchIssues(term: $term, first: $first, filter: $filter) {
     nodes {
       id
       identifier
       title
       url
-      state { name color }
+      state { name color type }
       team { name }
       project { name color }
     }
@@ -96,14 +121,14 @@ query CorralSearchIssues($term: String!, $first: Int!) {
 /// workspace benefits from seeing recent activity even on tickets that aren't
 /// assigned to the viewer.
 const RECENT_QUERY: &str = r#"
-query CorralRecentIssues($first: Int!) {
-  issues(first: $first, orderBy: updatedAt) {
+query CorralRecentIssues($first: Int!, $filter: IssueFilter) {
+  issues(first: $first, orderBy: updatedAt, filter: $filter) {
     nodes {
       id
       identifier
       title
       url
-      state { name color }
+      state { name color type }
       team { name }
       project { name color }
     }
@@ -177,6 +202,7 @@ fn named_color_at(value: &Value, pointer: &str) -> Option<NamedColor> {
     Some(NamedColor {
         name,
         color: str_at(value, &format!("{pointer}/color")),
+        kind: str_at(value, &format!("{pointer}/type")),
     })
 }
 
@@ -199,6 +225,17 @@ fn summaries_at(body: &Value, pointer: &str) -> Vec<LinearIssueSummary> {
         .and_then(Value::as_array)
         .map(|nodes| nodes.iter().filter_map(parse_summary).collect())
         .unwrap_or_default()
+}
+
+/// [`summaries_at`], minus finished tickets. The query already asks Linear not
+/// to return them (see [`hide_finished_filter`]); this also drops any that slip
+/// through, so the picker's "no Done tickets" rule holds even if a filter
+/// expression is ignored or a state leaves its type out.
+fn visible_summaries_at(body: &Value, pointer: &str) -> Vec<LinearIssueSummary> {
+    summaries_at(body, pointer)
+        .into_iter()
+        .filter(|issue| !issue.state.as_ref().is_some_and(NamedColor::is_finished))
+        .collect()
 }
 
 fn parse_issue(node: &Value) -> Option<LinearIssue> {
@@ -314,17 +351,21 @@ pub fn search(api_key: &str, query: &str, limit: u32) -> Result<Vec<LinearIssueS
     let body = graphql(
         key,
         SEARCH_QUERY,
-        json!({ "term": query, "first": limit.clamp(1, 50) }),
+        json!({ "term": query, "first": limit.clamp(1, 50), "filter": hide_finished_filter() }),
     )?;
-    Ok(summaries_at(&body, "/data/searchIssues/nodes"))
+    Ok(visible_summaries_at(&body, "/data/searchIssues/nodes"))
 }
 
 /// Recently updated issues, newest first — the dialog's default list when the
-/// search field is empty.
+/// search field is empty. Finished tickets are excluded like in [`search`].
 pub fn recent(api_key: &str, limit: u32) -> Result<Vec<LinearIssueSummary>> {
     let key = require_key(api_key)?;
-    let body = graphql(key, RECENT_QUERY, json!({ "first": limit.clamp(1, 50) }))?;
-    Ok(summaries_at(&body, "/data/issues/nodes"))
+    let body = graphql(
+        key,
+        RECENT_QUERY,
+        json!({ "first": limit.clamp(1, 50), "filter": hide_finished_filter() }),
+    )?;
+    Ok(visible_summaries_at(&body, "/data/issues/nodes"))
 }
 
 #[cfg(test)]
@@ -356,7 +397,7 @@ mod tests {
                 "identifier": "ENG-123",
                 "title": "Fix login timeout",
                 "url": "https://linear.app/acme/issue/ENG-123",
-                "state": { "name": "In Progress", "color": "#f2c94c" },
+                "state": { "name": "In Progress", "color": "#f2c94c", "type": "started" },
                 "team": { "name": "Engineering" },
                 "project": { "name": "Q3 Auth", "color": "#5e6ad2" }
             }"##,
@@ -369,6 +410,7 @@ mod tests {
             Some(NamedColor {
                 name: "In Progress".into(),
                 color: Some("#f2c94c".into()),
+                kind: Some("started".into()),
             })
         );
         assert_eq!(summary.team.as_deref(), Some("Engineering"));
@@ -377,6 +419,7 @@ mod tests {
             Some(NamedColor {
                 name: "Q3 Auth".into(),
                 color: Some("#5e6ad2".into()),
+                kind: None,
             })
         );
     }
@@ -385,7 +428,7 @@ mod tests {
     fn parses_connection_nodes_and_skips_malformed_entries() {
         let body: Value = serde_json::from_str(
             r#"{"data":{"issues":{"nodes":[
-                {"id":"u1","identifier":"ENG-1","title":"One","state":{"name":"Todo"}},
+                {"id":"u1","identifier":"ENG-1","title":"One","state":{"name":"Todo","type":"unstarted"}},
                 {"id":"u2","title":"Missing identifier"},
                 {"id":"u3","identifier":"ENG-3","title":"Three"}
             ]}}}"#,
@@ -400,14 +443,59 @@ mod tests {
         assert_eq!(rows[0].project, None);
         // A state with no color is still a state: the name is what matters,
         // and a missing color degrades to the neutral badge rather than
-        // dropping the whole field.
+        // dropping the whole field. The workflow type rides along, parsed
+        // from `type` — that's what tells a finished ticket from an open one.
         assert_eq!(
             rows[0].state,
             Some(NamedColor {
                 name: "Todo".into(),
                 color: None,
+                kind: Some("unstarted".into()),
             })
         );
+    }
+
+    #[test]
+    fn hides_completed_and_canceled_tickets_even_if_the_payload_returns_them() {
+        // The queries ask Linear to exclude these (see `hide_finished_filter`),
+        // but the picker is for picking work to do, so a server that ignores
+        // the filter — or a state payload missing `type` — must not leak a Done
+        // ticket into the list. Named states vary per team ("Shipped", "Won't
+        // do"), which is why the type is what decides, not the name.
+        let body: Value = serde_json::from_str(
+            r#"{"data":{"searchIssues":{"nodes":[
+                {"id":"a","identifier":"ENG-1","title":"Open","state":{"name":"In Progress","type":"started"}},
+                {"id":"b","identifier":"ENG-2","title":"Finished","state":{"name":"Shipped","type":"completed"}},
+                {"id":"c","identifier":"ENG-3","title":"Canceled","state":{"name":"Won't do","type":"canceled"}},
+                {"id":"d","identifier":"ENG-4","title":"Backlog","state":{"name":"Backlog","type":"backlog"}},
+                {"id":"e","identifier":"ENG-5","title":"No state"},
+                {"id":"f","identifier":"ENG-6","title":"No type","state":{"name":"Done"}}
+            ]}}}"#,
+        )
+        .unwrap();
+        let rows = visible_summaries_at(&body, "/data/searchIssues/nodes");
+        let identifiers: Vec<&str> = rows.iter().map(|r| r.identifier.as_str()).collect();
+        // A state-less ticket is still shown: missing data is not "finished".
+        // Neither is a state that reports no type.
+        assert_eq!(identifiers, vec!["ENG-1", "ENG-4", "ENG-5", "ENG-6"]);
+    }
+
+    #[test]
+    fn both_lists_ask_linear_to_hide_finished_tickets() {
+        let filter = hide_finished_filter();
+        let hidden = filter
+            .pointer("/state/type/nin")
+            .and_then(Value::as_array)
+            .expect("filter must exclude by state type");
+        assert_eq!(hidden, &vec![json!("completed"), json!("canceled")]);
+        // The variable has to be declared and wired in for Linear to apply it;
+        // that is the only reason the queries pass it.
+        for query in [SEARCH_QUERY, RECENT_QUERY] {
+            assert!(query.contains("$filter: IssueFilter"), "{query}");
+            assert!(query.contains("filter: $filter"), "{query}");
+            // The type is only useful if the payload asks for it.
+            assert!(query.contains("state { name color type }"), "{query}");
+        }
     }
 
     #[test]
