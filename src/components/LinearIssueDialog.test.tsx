@@ -70,10 +70,10 @@ function badge(label: string): HTMLElement {
 }
 
 function openWithKey(): void {
-  useStore.setState((s) => ({
-    linearDialogOpen: true,
-    settings: { ...s.settings, linear_api_key_set: true },
-  }));
+  // Anchored to a selected worktree: the picker derives its source from the
+  // worktree's project, so with none selected there is nothing to fetch.
+  withWorktree({ key: true });
+  useStore.setState({ linearDialogOpen: true });
 }
 
 /** Answers every command the dialog can issue. The capability entry matters
@@ -346,6 +346,108 @@ describe("LinearIssueDialog", () => {
     fireEvent.keyDown(input, { key: "Enter" });
 
     await vi.waitFor(() => expect(insertToActive).toHaveBeenCalled());
+  });
+
+  it("uses the selected project for the GitHub search, and the issue's number to attach", async () => {
+    mockLinear({});
+    withWorktree({ key: false });
+    useStore.setState({ linearDialogOpen: true });
+
+    render(<LinearIssueDialog />);
+    const input = await screen.findByPlaceholderText(/#123/);
+    fireEvent.change(input, { target: { value: "retry" } });
+    await screen.findByText("Retry flaky push");
+
+    expect(invoke).toHaveBeenCalledWith("github_issue_list", {
+      project: "corral",
+      query: "retry",
+      limit: 10,
+    });
+
+    const insertToActive = vi.fn((_text: string) => true);
+    useStore.setState({ sessionMgr: { insertToActive } as never });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("github_issue_get", {
+        project: "corral",
+        number: 42,
+      }),
+    );
+    await vi.waitFor(() => expect(insertToActive).toHaveBeenCalled());
+  });
+
+  it("does not leak the old project's rows or attach through it after a switch", async () => {
+    // Project A's list is on screen when the selection moves to project B.
+    // The rows belong to A and the source is derived, so nothing from A may
+    // survive the switch, and an attach must never name A again.
+    mockLinear({});
+    withWorktree({ key: false });
+    useStore.setState({ linearDialogOpen: true });
+    const { unmount } = render(<LinearIssueDialog />);
+    await screen.findByText("Retry flaky push");
+
+    act(() => {
+      const s = useStore.getState();
+      useStore.setState({
+        worktrees: [{ ...s.worktrees[0], project: "other", feature: "g" }],
+        selectedId: "other/g",
+        github: {
+          project: "other",
+          cap: {
+            state: "missing",
+            path: null,
+            version: null,
+            detail: "",
+            account: null,
+          },
+        },
+      });
+    });
+
+    // B has no usable source, so the old rows must be gone and the picker
+    // must say why rather than offer tickets it can no longer fetch.
+    await waitFor(() =>
+      expect(screen.queryByText("Retry flaky push")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText("No ticket source yet")).toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith(
+      "github_issue_list",
+      expect.objectContaining({ project: "other" }),
+    );
+    unmount();
+  });
+
+  it("clears rows when the source goes away while they are on screen", async () => {
+    // A Linear key removed with the dialog open (Settings is reachable from
+    // here) leaves no source at all: the rows it fetched must not stay.
+    mockLinear({ recent: [recentSummary] });
+    withWorktree({ key: true });
+    useStore.setState({ linearDialogOpen: true });
+    render(<LinearIssueDialog />);
+    await screen.findByText("Recently touched ticket");
+
+    act(() =>
+      useStore.setState((s) => ({
+        settings: { ...s.settings, linear_api_key_set: false },
+        github: null,
+      })),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.queryByText("Recently touched ticket"),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText("No ticket source yet")).toBeInTheDocument();
+  });
+
+  it("says a worktree must be selected when none is", async () => {
+    mockLinear({});
+    // No worktrees at all: the capability slot can't describe anything.
+    render(<LinearIssueDialog />);
+    useStore.setState({ linearDialogOpen: true });
+    expect(await screen.findByText("No ticket source yet")).toBeInTheDocument();
+    expect(screen.getByText(/Select a worktree/)).toBeInTheDocument();
   });
 
   it("dismisses when the backdrop is clicked, but not when the dialog content is", async () => {

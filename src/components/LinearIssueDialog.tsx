@@ -228,6 +228,12 @@ export function LinearIssueDialog() {
   // Gate on "is a key stored", not on the key itself — the webview never
   // receives it (see `Settings.linear_api_key`).
   const hasKey = useStore((s) => s.settings.linear_api_key_set);
+  // The selected worktree's project — captured with the source below, and sent
+  // with every request. Reading it live at request time would let a project
+  // switch between render and call mix the two (the list for A, the attach for
+  // B), because the `github` slot is retagged as probes land for other
+  // projects. `null` means no worktree is selected, which is its own "none".
+  const project = useStore((s) => currentWt(s)?.project ?? null);
   // Which ticket system this picker talks to, derived rather than chosen: a
   // stored Linear key means Linear, and GitHub (via `gh`, the same integration
   // the PR tab uses) is the default for everyone else. `githubFor` only accepts
@@ -239,8 +245,18 @@ export function LinearIssueDialog() {
     const wt = currentWt(s);
     return wt ? githubFor(s.github, wt.project) : null;
   });
-  const source = ticketSourceFor({ linear_api_key_set: hasKey }, githubCap);
-  const sourceKind = source.kind;
+  const derived = ticketSourceFor({ linear_api_key_set: hasKey }, githubCap);
+  // Both halves change the answer, so a source that changes at all is a new
+  // source — refetch rather than leave another source's rows on screen.
+  const source: typeof derived = project
+    ? derived
+    : {
+        kind: "none",
+        reason: "unknown",
+        detail: "Select a worktree to attach its tickets.",
+      };
+  const kind = source.kind;
+  const sourceKey = `${kind}:${project ?? ""}`;
   const ref = useDialogRef(open);
 
   const [query, setQuery] = useState("");
@@ -276,7 +292,7 @@ export function LinearIssueDialog() {
   // straight after Settings. Comparing against the previous `open` value also
   // re-runs the reset when a key is added while the dialog sits open in its
   // "API key needed" state (the fields below only mount once a key exists).
-  const resetKey = `${open}:${sourceKind}`;
+  const resetKey = `${open}:${sourceKey}`;
   const resetKeyRef = useRef(resetKey);
   if (resetKeyRef.current !== resetKey) {
     resetKeyRef.current = resetKey;
@@ -310,9 +326,9 @@ export function LinearIssueDialog() {
   // Focus the search field when it appears — on open, and again when the
   // source resolves from "none" to a usable one while the dialog is open.
   useEffect(() => {
-    if (open && sourceKind !== "none")
+    if (open && kind !== "none")
       requestAnimationFrame(() => inputRef.current?.focus());
-  }, [open, sourceKind]);
+  }, [open, kind]);
 
   // Keep the highlighted row visible while arrowing through a list taller
   // than the dialog — same approach as `CommandPalette`.
@@ -336,9 +352,17 @@ export function LinearIssueDialog() {
   }, []);
 
   // The empty-search default list: recently updated tickets (Linear) or the
-  // repo's recent open issues (GitHub).
+  // repo's recent open issues (GitHub). With no usable source there is nothing
+  // to show — clearing here rather than in the early return keeps rows from the
+  // previous source off screen when the key is removed or the project changes.
   useEffect(() => {
-    if (!open || sourceKind === "none") return;
+    if (!open || !project || kind === "none") {
+      if (kind === "none") {
+        setRecent([]);
+        setSearchResults([]);
+      }
+      return;
+    }
     if (recentLoadedGenerationRef.current === recentGenerationRef.current) {
       return;
     }
@@ -347,10 +371,10 @@ export function LinearIssueDialog() {
     setRecentLoading(true);
     setRecentError(null);
     const request =
-      sourceKind === "linear"
+      kind === "linear"
         ? invoke("linear_recent", { limit: RECENT_LIMIT }).then(linearRows)
         : invoke("github_issue_list", {
-            project: currentWt(useStore.getState())?.project ?? "",
+            project,
             query: "",
             limit: RECENT_LIMIT,
           }).then(githubRows);
@@ -368,12 +392,12 @@ export function LinearIssueDialog() {
       .finally(() => {
         if (token === recentRequestRef.current) setRecentLoading(false);
       });
-  }, [open, sourceKind]);
+  }, [open, project, kind]);
 
   // Debounced search once the query is long enough to be useful. Shorter
   // queries fall back to the recent list loaded above.
   useEffect(() => {
-    if (!open || sourceKind === "none") return;
+    if (!open || !project || kind === "none") return;
     const term = query.trim();
     if (term.length < 2) {
       searchRequestRef.current += 1;
@@ -386,10 +410,10 @@ export function LinearIssueDialog() {
     setSearching(true);
     const timer = window.setTimeout(() => {
       const request =
-        sourceKind === "linear"
+        kind === "linear"
           ? invoke("linear_search", { query: term }).then(linearRows)
           : invoke("github_issue_list", {
-              project: currentWt(useStore.getState())?.project ?? "",
+              project,
               query: term,
               limit: RECENT_LIMIT,
             }).then(githubRows);
@@ -410,7 +434,7 @@ export function LinearIssueDialog() {
         });
     }, SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [open, sourceKind, query]);
+  }, [open, project, kind, query]);
 
   const term = query.trim();
   // Two characters is the search threshold (Linear's search term is useless
@@ -430,7 +454,10 @@ export function LinearIssueDialog() {
   );
 
   async function select(row: TicketRow): Promise<void> {
-    if (attaching) return;
+    if (attaching || !project) return;
+    // `kind` and `project` are the ones this list was rendered with. Neither
+    // is re-read after an `await`: a project switch mid-attach would otherwise
+    // fetch the same-numbered issue from the other repo.
     setAttaching(row.id);
     if (isSearchMode) setSearchError(null);
     else setRecentError(null);
@@ -438,9 +465,8 @@ export function LinearIssueDialog() {
     // render inside it — so a failure after that would vanish silently.
     const stillOpen = () => useStore.getState().linearDialogOpen;
     try {
-      const project = currentWt(useStore.getState())?.project ?? "";
       const attached =
-        sourceKind === "linear"
+        kind === "linear"
           ? await invoke("linear_issue", { id: row.id }).then((issue) =>
               attachIssueToAgent(issue),
             )
@@ -493,7 +519,7 @@ export function LinearIssueDialog() {
         if (e.target === e.currentTarget) close();
       }}
     >
-      {source.kind === "none" ? (
+      {kind === "none" ? (
         <div className="flex flex-col gap-3 p-5">
           <h2 className="flex items-center gap-2">
             <Ticket size={16} /> No ticket source yet
@@ -516,7 +542,7 @@ export function LinearIssueDialog() {
               ref={inputRef}
               type="text"
               placeholder={
-                source.kind === "linear"
+                kind === "linear"
                   ? "Issue ID (ENG-123) or words from the title…"
                   : "Issue number (#123) or words from the title…"
               }

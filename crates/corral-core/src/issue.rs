@@ -21,11 +21,6 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::github::{self, GithubCapability};
 
-/// How many issues a list call returns when the caller doesn't say. Counted
-/// against *open* issues only: the query filters closed ones out server-side,
-/// so a page can't be used up by issues nobody can pick.
-const DEFAULT_LIMIT: u32 = 10;
-
 /// A row in the picker: enough to choose an issue without fetching its body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GhIssueSummary {
@@ -101,7 +96,11 @@ struct GhAuthor {
 
 impl GhIssueListRow {
     fn into_summary(self) -> Option<GhIssueSummary> {
-        if !self.closed_by_prs.is_empty() {
+        // `closedByPullRequestsReferences` is set on any issue a PR has ever
+        // closed — including one reopened since. Only a CLOSED issue is
+        // finished work; an open one that a PR once closed still needs doing.
+        let closed_by_pr = !self.closed_by_prs.is_empty() && self.state != "OPEN";
+        if closed_by_pr {
             return None;
         }
         Some(GhIssueSummary {
@@ -156,11 +155,16 @@ fn issue_from_json(json: &str) -> Result<GhIssue> {
 /// `type:pr` can't turn the picker into a list of things to pick from.
 fn search_query(term: &str) -> String {
     let term = term.trim();
+    if term.is_empty() {
+        return "is:open sort:updated".to_string();
+    }
     let bare = term.strip_prefix('#').unwrap_or(term);
     if !bare.is_empty() && bare.chars().all(|c| c.is_ascii_digit()) {
         return format!("is:open #{bare}");
     }
-    format!("is:open {term}")
+    // `sort:updated` applied to a free-text search too, so the newest matches
+    // come first rather than the most relevant-but-stale ones.
+    format!("is:open sort:updated {term}")
 }
 
 /// Why a list/read can't be attempted for this repo, or `None` when it can.
@@ -203,9 +207,13 @@ fn run_gh(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
-/// Open issues of `dir`'s repo, newest activity first (GitHub's default
-/// order). `query` is free text (or an issue number) from the picker; empty
-/// lists recent open issues.
+/// Open issues of `dir`'s repo, most recently updated first. `query` is free
+/// text (or an issue number) from the picker; empty lists recent open issues.
+///
+/// `gh issue list` sorts by newest *created* by default, which on any
+/// established repo is a page of brand-new issues rather than the work people
+/// are actually touching, so the empty query pins GitHub's `sort:updated` in
+/// its search instead.
 pub fn list_open_issues(
     cap: &GithubCapability,
     dir: &Path,
@@ -218,25 +226,15 @@ pub fn list_open_issues(
             stderr: reason,
         });
     }
-    let limit = limit.clamp(1, DEFAULT_LIMIT.max(50)).to_string();
+    let limit = limit.clamp(1, 100).to_string();
     let fields = "number,title,state,url,labels,closedByPullRequestsReferences";
-    let term = query.trim();
-    let stdout = if term.is_empty() {
-        run_gh(
-            dir,
-            &[
-                "issue", "list", "--json", fields, "-L", &limit, "-s", "open",
-            ],
-        )?
-    } else {
-        let search = search_query(term);
-        run_gh(
-            dir,
-            &[
-                "issue", "list", "--json", fields, "-L", &limit, "--search", &search,
-            ],
-        )?
-    };
+    let search = search_query(query);
+    let stdout = run_gh(
+        dir,
+        &[
+            "issue", "list", "--json", fields, "-L", &limit, "--search", &search,
+        ],
+    )?;
     issues_from_json(&stdout)
 }
 
@@ -304,11 +302,21 @@ mod tests {
             {
                 "number": 41,
                 "title": "Already fixed",
-                "state": "OPEN",
+                "state": "CLOSED",
                 "url": "https://github.com/x/y/issues/41",
                 "labels": [],
                 "closedByPullRequestsReferences": [
                     {"number": 9, "url": "https://github.com/x/y/pull/9"}
+                ]
+            },
+            {
+                "number": 43,
+                "title": "Regressed after a PR closed it",
+                "state": "OPEN",
+                "url": "https://github.com/x/y/issues/43",
+                "labels": [],
+                "closedByPullRequestsReferences": [
+                    {"number": 11, "url": "https://github.com/x/y/pull/11"}
                 ]
             },
             {
@@ -319,13 +327,16 @@ mod tests {
             }
         ]);
         let parsed = issues_from_json(&rows.to_string()).unwrap();
-        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed.len(), 3);
         assert_eq!(parsed[0].number, 42);
         assert_eq!(parsed[0].labels, vec!["bug", "ci"]);
+        // An OPEN issue that a PR closed once and that has since been reopened
+        // is still work to do: the reference alone must not hide it.
+        assert_eq!(parsed[1].number, 43);
         // A missing `closedByPullRequestsReferences` (older `gh`) is "not
         // closed by a PR", not a parse failure.
-        assert_eq!(parsed[1].number, 40);
-        assert!(parsed[1].labels.is_empty());
+        assert_eq!(parsed[2].number, 40);
+        assert!(parsed[2].labels.is_empty());
     }
 
     #[test]
@@ -357,13 +368,19 @@ mod tests {
 
     #[test]
     fn search_keeps_the_query_inside_open_issues() {
-        assert_eq!(search_query(""), "is:open ");
-        assert_eq!(search_query("  retry push "), "is:open retry push");
+        // The empty query is the recent list: newest *updated*, not newest
+        // created (`gh issue list`'s own default), so people see the work
+        // they're actually touching rather than a page of day-old filings.
+        assert_eq!(search_query(""), "is:open sort:updated");
+        assert_eq!(
+            search_query("  retry push "),
+            "is:open sort:updated retry push"
+        );
         assert_eq!(search_query("123"), "is:open #123");
         assert_eq!(search_query("#123"), "is:open #123");
         // A user can't escape into a different state or into pull requests:
         // the pin goes in front, and GitHub search ANDs terms.
-        assert_eq!(search_query("is:closed"), "is:open is:closed");
+        assert_eq!(search_query("is:closed"), "is:open sort:updated is:closed");
     }
 
     #[test]
