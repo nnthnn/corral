@@ -5,6 +5,7 @@ use corral_core::worktree::{self, Worktree};
 use tauri::Manager;
 
 use super::StrErr;
+use super::worktree_lock;
 
 /// Resolve a worktree's path from its `(project, feature)` key, converting
 /// the error to `String` for the Tauri IPC boundary — the shared first line
@@ -26,6 +27,14 @@ pub async fn list_worktrees(
         .await
         .map_err(|e| e.to_string())?
         .str_err()?;
+    // Hide worktrees whose removal is still finishing (the remote-branch
+    // push). The frontend dropped those rows optimistically; without this a
+    // reload landing before the deletion completes would put them back, and
+    // they'd vanish a second time when the push finally returned.
+    worktrees.retain(|wt| {
+        let key = corral_core::agent_session::key(&wt.project, &wt.feature);
+        !worktree_lock::is_removing(&key)
+    });
     for wt in &mut worktrees {
         let id = corral_core::agent_session::key(&wt.project, &wt.feature);
         if let Some(cached) = pr_cache.get(&id) {
@@ -183,7 +192,12 @@ pub async fn create_worktree(
 
     let create_project = project.clone();
     let create_feature = feature.clone();
+    // Under the lifecycle lock: a removal in flight must not pull the repo's
+    // worktree registration out from under the `git worktree add` (see
+    // `worktree_lock`). A bulk delete therefore queues creates behind itself,
+    // much like git would queue its own ref updates.
     let wt = tauri::async_runtime::spawn_blocking(move || {
+        let _lock = worktree_lock::hold();
         worktree::create(&create_project, &create_feature)
     })
     .await
@@ -204,6 +218,16 @@ pub async fn create_worktree(
 /// thread) before any `.await`, since `State` handles can't be held across an
 /// await point — and the running agent must be killed before its worktree
 /// directory disappears out from under it.
+///
+/// **Bulk deletes queue here, and that is fine.** Every call takes the
+/// per-machine [`worktree_lock`] around the git/fs half of the removal
+/// (`worktree::Removal::mutate`), so N clicks fire N concurrent invokes that
+/// serialize on that lock instead of racing git's worktree registration — and
+/// only for the short part. Each one's slow cleanup (the remote-branch push,
+/// opencode's session sweep) runs after the lock is released
+/// (`Mutated::finish`), so removals don't queue behind each other's network
+/// round-trips. A removal that fails puts its slug alias back and reports its
+/// error without touching anything else.
 #[tauri::command]
 pub async fn remove_worktree(
     app: tauri::AppHandle,
@@ -223,8 +247,48 @@ pub async fn remove_worktree(
     crate::commands::provision::stop_and_remove(&provision_registry, &key);
     crate::commands::run::stop_and_remove(&run_registry, &key);
 
+    // Claim the row before anything slow happens, so a `list_worktrees` that
+    // races this call can't hand the row back to the sidebar. Released when
+    // the removal ends, whichever way — a failure must reappear.
+    let claim = worktree_lock::Claim::held(key.clone());
+
+    // Plan first, outside the lock: a worktree that's already gone (a double
+    // click, or a duplicate row) fails here instead of queueing behind every
+    // other removal just to report it.
+    let removal = tauri::async_runtime::spawn_blocking(move || {
+        worktree::prepare_removal(&project, &feature, delete_branch)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .str_err()?;
+
+    // The whole removal — lock, git, then the unlocked cleanup — runs in one
+    // blocking task, so a queued removal parks a blocking-pool thread, not a
+    // Tokio worker (the pool grows past its base size when queued work
+    // accumulates, which is exactly the bulk-delete case).
     let joined = tauri::async_runtime::spawn_blocking(move || {
-        worktree::remove(&project, &feature, delete_branch)
+        let mut removal = removal;
+        let lock = worktree_lock::hold();
+        let result = removal.mutate();
+        drop(lock);
+        // The claim's job is done once the directory is gone: from here on
+        // `list_worktrees` can't find the row to hand back, whether or not
+        // `finish` is still running. Releasing it before `finish` keeps the
+        // row hidden for the git/fs work only, not for the remote push's
+        // network timeout — which on an unreachable remote can be many
+        // seconds with nothing left to show the user anyway.
+        match result {
+            Ok(()) => {
+                drop(claim);
+                removal.finish();
+                Ok(())
+            }
+            Err(e) => {
+                drop(claim);
+                removal.abort();
+                Err(e)
+            }
+        }
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -241,10 +305,13 @@ pub async fn rename_worktree(
     feature: String,
     new_name: String,
 ) -> Result<Worktree, String> {
-    tauri::async_runtime::spawn_blocking(move || worktree::rename(&project, &feature, &new_name))
-        .await
-        .map_err(|e| e.to_string())?
-        .str_err()
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lock = worktree_lock::hold();
+        worktree::rename(&project, &feature, &new_name)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .str_err()
 }
 
 /// `async` + `spawn_blocking` rather than a plain synchronous command: Tauri

@@ -263,7 +263,20 @@ describe("removeWorktree", () => {
     }
   });
 
-  it("does not drop the row until a slow backend answers", async () => {
+  it("ignores a second call for a row that is already being removed", async () => {
+    // Both calls would otherwise plan the same worktree on the backend; the
+    // second's `prepare_removal` fails with "not found" and its row would be
+    // resurrected over the first one's success.
+    vi.mocked(invoke).mockImplementation(() => new Promise(() => {}));
+    useStore.setState({ deleteTarget: wt, worktrees: [wt] });
+    void removeWorktree(wt, true);
+    void removeWorktree(wt, true);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the row without waiting for a slow backend", async () => {
+    // The deletion is background cleanup: a row confirmed while another
+    // removal is queued must still leave the sidebar on its own timer.
     let resolveInvoke: () => void = () => {};
     vi.mocked(invoke).mockImplementationOnce(
       () =>
@@ -275,10 +288,10 @@ describe("removeWorktree", () => {
     vi.useFakeTimers();
     try {
       const promise = removeWorktree(wt, true);
-      await vi.advanceTimersByTimeAsync(5000);
-      // Animation long over, backend still working: the row must stay.
-      expect(useStore.getState().worktrees).toEqual([wt]);
-      expect(useStore.getState().removingIds.has("corral/hulling")).toBe(true);
+      await vi.advanceTimersByTimeAsync(200);
+      // Backend still working, but the row is gone.
+      expect(useStore.getState().worktrees).toEqual([]);
+      expect(useStore.getState().removingIds.has("corral/hulling")).toBe(false);
       resolveInvoke();
       await vi.advanceTimersByTimeAsync(0);
       await promise;
@@ -501,11 +514,15 @@ describe("removeWorktree", () => {
       expect(after.rowResurrection.has("corral/hulling")).toBe(true);
       // Focus came back too — the user never actually left it.
       expect(after.selectedId).toBe("corral/hulling");
-      // Nothing was swept: the worktree never went away.
-      expect(after.sessions.has("corral/hulling")).toBe(true);
-      expect(after.checksByWtId.has("corral/hulling")).toBe(true);
-      // The backend removed nothing, so the list is already right — no reload.
-      // (The three calls are the removal plus whatever `selectWorktree` asks
+      // Its swept state is *not* restored — the backend removed nothing, but
+      // the local copies were dropped when the row left the sidebar, so the
+      // owning list (`loadAll`) is what repopulates them.
+      expect(after.sessions.has("corral/hulling")).toBe(false);
+      expect(after.checksByWtId.has("corral/hulling")).toBe(false);
+      // No `list_worktrees` here: the row is re-inserted from the object the
+      // caller passed, so the sidebar isn't left short.
+      // (The other calls are whatever `selectWorktree` asks for: the
+      // details-only PR read, `watch_worktree`, `branch_changes`.)
       // for: the details-only PR read, `watch_worktree`, `branch_changes`.)
       expect(
         vi.mocked(invoke).mock.calls.filter(([c]) => c === "list_worktrees"),
@@ -633,9 +650,8 @@ describe("removeWorktree", () => {
       // fake timers advance.
       const rejection = expect(promise).rejects.toThrow("boom");
       await vi.advanceTimersByTimeAsync(5000);
-      // Still mounted and still exiting: the backend hasn't confirmed.
-      expect(useStore.getState().worktrees).toEqual([wt]);
-      expect(useStore.getState().removingIds.has("corral/hulling")).toBe(true);
+      // Gone already: the row left on its own timer, not on the backend.
+      expect(useStore.getState().worktrees).toEqual([]);
       rejectInvoke(new Error("boom"));
       await vi.advanceTimersByTimeAsync(0);
       await rejection;

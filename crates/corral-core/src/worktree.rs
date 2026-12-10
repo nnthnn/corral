@@ -334,11 +334,11 @@ fn slug_symlinks(project_root: &Path) -> Result<HashMap<PathBuf, String>> {
     Ok(map)
 }
 
-/// Remove whichever symlink under `project_root` currently aliases `target`,
-/// if any (there's at most one at a time — [`rename`] replaces it in place).
-fn remove_slug_symlink(project_root: &Path, target: &Path) -> Result<()> {
+/// Whichever symlink under `project_root` currently aliases `target`, if any
+/// (there's at most one at a time — [`rename`] replaces it in place).
+fn find_slug_symlink(project_root: &Path, target: &Path) -> Result<Option<PathBuf>> {
     if !project_root.exists() {
-        return Ok(());
+        return Ok(None);
     }
     // Canonicalize `target` once so it compares equal to each symlink's own
     // canonicalized target even when `target` itself is spelled through a
@@ -350,14 +350,23 @@ fn remove_slug_symlink(project_root: &Path, target: &Path) -> Result<()> {
         if path.symlink_metadata()?.file_type().is_symlink() {
             match std::fs::canonicalize(&path) {
                 Ok(resolved) if resolved_target.as_deref() == Some(resolved.as_path()) => {
-                    std::fs::remove_file(&path)?
+                    return Ok(Some(path));
                 }
                 Ok(_) => {}
                 Err(e) => tracing::debug!(
-                    "remove_slug_symlink: couldn't resolve symlink {path:?}, leaving it in place: {e}"
+                    "find_slug_symlink: couldn't resolve symlink {path:?}, leaving it in place: {e}"
                 ),
             }
         }
+    }
+    Ok(None)
+}
+
+/// Remove whichever symlink under `project_root` currently aliases `target`,
+/// if any (there's at most one at a time — [`rename`] replaces it in place).
+fn remove_slug_symlink(project_root: &Path, target: &Path) -> Result<()> {
+    if let Some(alias) = find_slug_symlink(project_root, target)? {
+        std::fs::remove_file(alias)?;
     }
     Ok(())
 }
@@ -737,29 +746,205 @@ fn rename_under(
 pub fn remove(project: &str, feature: &str, delete_branch: bool) -> Result<()> {
     let repo = config::repo_path(project)?;
     let worktrees_root = config::worktrees_root()?;
+    remove_under(&repo, &worktrees_root, project, feature, delete_branch)
+}
+
+/// The two halves of a removal, for the Tauri layer's process-wide lifecycle
+/// lock (`commands/worktree_lock.rs`). [`Removal::mutate`] is everything that
+/// touches the repo's worktree set and refs and must be serialized;
+/// [`Removal::finish`] is the cleanup that can be slow (a network push, the
+/// harness's session sweep) and doesn't need the lock — so a bulk delete
+/// never serializes on the network.
+pub struct Removal {
+    repo: PathBuf,
+    worktrees_root: PathBuf,
+    project: String,
+    feature: String,
+    /// `None` for a stale non-git directory, or when the branch ref couldn't
+    /// be read; [`Finishing::branch`] carries nothing to clean up then.
+    branch: Option<String>,
+    /// Whether the user asked for the branch (local *and* remote) to go.
+    delete_branch: bool,
+    /// The slug alias [`Removal::mutate`] removes before
+    /// `git worktree remove`; restored by [`Mutated::abort`] so a failed
+    /// removal leaves no trace of the attempt.
+    removed_alias: Option<PathBuf>,
+}
+
+impl Removal {
+    /// Everything that mutates the repo: drop the slug alias, delete the
+    /// harness's persisted sessions for the directory, run
+    /// `git worktree remove`, and delete the local branch. Serialized by the
+    /// caller's lock.
+    ///
+    /// Takes `&mut self` so the caller still owns the plan when this fails:
+    /// then it holds the alias this removed, which [`abort`](Self::abort)
+    /// puts back (a `git worktree remove` that failed before touching
+    /// anything left the directory in place, so nothing else needs undoing).
+    pub fn mutate(&mut self) -> Result<()> {
+        let path = self.path();
+
+        // Clear the harness's (opencode2's) own persisted sessions for this
+        // directory *before* removing it, so a future worktree reusing the
+        // same feature name (and thus the same path) doesn't resurface this
+        // worktree's old agent conversations. Deleting first is the
+        // belt-and-braces order: an earlier opencode2 build resolved the
+        // session's directory via `FileSystem.realPath` and refused to delete
+        // a session whose directory was already gone (ENOENT). The installed
+        // 2.0.3 succeeds either way (verified), but there's no upside to
+        // removing first — so keep deleting first. Best-effort; see
+        // `opencode::remove_sessions_for_directory`.
+        crate::opencode::remove_sessions_for_directory(&path);
+
+        let project_root = self.worktrees_root.join(&self.project);
+        self.removed_alias = find_slug_symlink(&project_root, &path)?;
+        remove_slug_symlink(&project_root, &path)?;
+
+        // Not a real git worktree — e.g. a stale leftover directory whose git
+        // registration is already gone (or was never created). `git worktree
+        // remove` only knows about registered worktrees, so just delete the
+        // directory directly instead of shelling out to it.
+        if !path.join(".git").exists() {
+            std::fs::remove_dir_all(&path)?;
+            self.branch = None;
+            return Ok(());
+        }
+
+        // `--force` is required whenever the worktree has modified or
+        // untracked files — `git worktree remove` refuses otherwise. The
+        // frontend already warns the user that uncommitted changes will be
+        // lost and requires explicit confirmation before calling this, so
+        // proceed unconditionally.
+        git::git(
+            &self.repo,
+            &["worktree", "remove", "--force", &path.to_string_lossy()],
+        )?;
+
+        // Best-effort: an unmerged branch refuses `-d`. The remote half is
+        // owed to `finish` only if the local delete succeeded *and* the user
+        // asked for it, so a future worktree reusing this feature name
+        // doesn't see a stale `origin/<branch>`.
+        let local_deleted = self.branch.as_ref().is_some_and(|branch| {
+            match git::git(&self.repo, &["branch", "-d", branch]) {
+                Ok(_) => true,
+                Err(e) => {
+                    tracing::debug!("remove: git branch -d {branch} failed (likely unmerged): {e}");
+                    false
+                }
+            }
+        });
+        if !local_deleted || !self.delete_branch {
+            self.branch = None;
+        }
+        Ok(())
+    }
+
+    /// Put back the slug alias [`mutate`](Self::mutate) removed, so a failed
+    /// removal leaves the repo exactly as it was — without it the row would be
+    /// unreachable by its displayed name.
+    pub fn abort(&mut self) {
+        if let Some(alias) = self.removed_alias.take() {
+            let path = self.path();
+            if let Err(e) = std::os::unix::fs::symlink(&path, &alias) {
+                tracing::warn!("remove: failed to restore slug alias {alias:?}: {e}");
+            }
+        }
+    }
+
+    /// The parts of a removal that don't touch the worktree set: the network
+    /// push of the deleted branch, then the worktree's session id, note, and
+    /// title. Runs after [`mutate`](Self::mutate) and outside the caller's
+    /// lock, so a bulk delete doesn't serialize on the network.
+    ///
+    /// Best-effort throughout — the worktree is already gone, so nothing here
+    /// can fail the removal.
+    pub fn finish(self) {
+        if let Some(branch) = self.branch {
+            // Local branch was merged and deleted — mirror that on the remote
+            // so a future worktree reusing this feature name doesn't see a
+            // stale `origin/<branch>`. Best-effort: no remote configured, an
+            // unpushed branch, or a dead network all just log here.
+            //
+            // `--no-verify` is load-bearing, not just tidiness: a repo with a
+            // `pre-push` hook (e.g. a local CI gate running lint/build/clippy)
+            // otherwise runs that entire gate before this throwaway cleanup
+            // push. Its output is swallowed by `git::git`'s captured
+            // `Command::output()`, so from the UI the "Remove worktree" confirm
+            // would just spin for however long the hook takes (minutes, or
+            // forever if it prompts). Deleting a remote branch is pure
+            // cleanup — it must never be gated behind the user's local pre-push
+            // checks, which can also fail for reasons unrelated to this
+            // deletion and leave a stale remote branch.
+            if let Err(e) = git::git(
+                &self.repo,
+                &["push", "--no-verify", "origin", "--delete", &branch],
+            ) {
+                tracing::debug!("remove: git push origin --delete {branch} failed: {e}");
+            }
+        }
+
+        // Otherwise a later worktree reusing this project/feature slug would
+        // inherit this session id and offer to `--resume` an unrelated
+        // worktree, or show its leftover note and name.
+        clear_worktree_state(&[agent_session::key(&self.project, &self.feature)]);
+        tracing::info!("removed worktree {}/{}", self.project, self.feature);
+    }
+
+    fn path(&self) -> PathBuf {
+        self.worktrees_root.join(&self.project).join(&self.feature)
+    }
+}
+
+/// Plan removing `project`/`feature`, failing up front if there is nothing
+/// to remove (so a bulk delete reports it without ever taking the lock).
+pub fn prepare_removal(project: &str, feature: &str, delete_branch: bool) -> Result<Removal> {
+    let repo = config::repo_path(project)?;
+    let worktrees_root = config::worktrees_root()?;
+    removal_under(&repo, &worktrees_root, project, feature, delete_branch)
+}
+
+/// [`prepare_removal`] with explicit repo/worktrees roots, so it's testable
+/// without touching `$HOME`.
+fn removal_under(
+    repo: &Path,
+    worktrees_root: &Path,
+    project: &str,
+    feature: &str,
+    delete_branch: bool,
+) -> Result<Removal> {
     let path = worktrees_root.join(project).join(feature);
-    // Bail before the opencode cleanup below if there's nothing to remove —
-    // otherwise a `WorktreeNotFound` would still shell out to `opencode
-    // session list` (which would list/delete zero sessions) for nothing.
     if !path.exists() {
         return Err(Error::WorktreeNotFound(format!("{project}/{feature}")));
     }
-    // Clear the harness's (opencode2's) own persisted sessions for this
-    // directory *before* removing it, so a future worktree reusing the same
-    // feature name (and thus the same path) doesn't resurface this worktree's
-    // old agent conversations. Deleting first is the belt-and-braces order: an
-    // earlier opencode2 build resolved the session's directory via
-    // `FileSystem.realPath` and refused to delete a session whose directory
-    // was already gone (ENOENT). The installed 2.0.3 succeeds either way
-    // (verified), but there's no upside to removing first — so keep deleting
-    // first. Best-effort; see `opencode::remove_sessions_for_directory`.
-    crate::opencode::remove_sessions_for_directory(&path);
-    remove_under(&repo, &worktrees_root, project, feature, delete_branch)?;
-    Ok(())
+    // Capture the *live* branch before removal — it may differ from the
+    // feature-derived name if this worktree was renamed. `git::current_branch`
+    // (one ref read), not `git::status` (a ~10-subprocess working-tree scan):
+    // removal runs under the repo-wide lifecycle lock, and a full status per
+    // worktree would hold that lock for seconds at a time during a bulk
+    // delete. A detached HEAD or unreadable ref falls back to the derived
+    // name, which is what the old `status`-failure path did.
+    let branch = git::current_branch(&path)
+        .inspect_err(|e| {
+            tracing::warn!(
+                "remove: couldn't read the branch for {path:?}, falling back to derived branch name: {e}"
+            );
+        })
+        .ok()
+        .or_else(|| Some(config::branch_name(feature)));
+    Ok(Removal {
+        repo: repo.to_path_buf(),
+        worktrees_root: worktrees_root.to_path_buf(),
+        project: project.to_string(),
+        feature: feature.to_string(),
+        branch,
+        delete_branch,
+        removed_alias: None,
+    })
 }
 
-/// [`remove`] with explicit repo/worktrees roots, so it's testable without
-/// touching `$HOME`.
+/// [`prepare_removal`] then the whole removal in one go — the CLI's path (it
+/// has no in-memory state to share) and the tests' handle on the complete
+/// operation.
 fn remove_under(
     repo: &Path,
     worktrees_root: &Path,
@@ -767,97 +952,9 @@ fn remove_under(
     feature: &str,
     delete_branch: bool,
 ) -> Result<()> {
-    let path = worktrees_root.join(project).join(feature);
-    if !path.exists() {
-        return Err(Error::WorktreeNotFound(format!("{project}/{feature}")));
-    }
-
-    let project_root = worktrees_root.join(project);
-    remove_slug_symlink(&project_root, &path)?;
-
-    // Not a real git worktree — e.g. a stale leftover directory whose git
-    // registration is already gone (or was never created). `git worktree
-    // remove` only knows about registered worktrees, so just delete the
-    // directory directly instead of shelling out to it.
-    if !path.join(".git").exists() {
-        std::fs::remove_dir_all(&path)?;
-        return Ok(());
-    }
-
-    // Capture the *live* branch before removal — it may differ from the
-    // feature-derived name if this worktree was renamed.
-    let branch = git::status(&path).map(|s| s.branch).unwrap_or_else(|e| {
-        tracing::warn!(
-            "remove: git status failed for {path:?}, falling back to derived branch name: {e}"
-        );
-        config::branch_name(feature)
-    });
-
-    // `--force` is required whenever the worktree has modified or untracked
-    // files — `git worktree remove` refuses otherwise. The frontend already
-    // warns the user that uncommitted changes will be lost and requires
-    // explicit confirmation before calling this, so proceed unconditionally.
-    git::git(
-        repo,
-        &["worktree", "remove", "--force", &path.to_string_lossy()],
-    )?;
-
-    if delete_branch {
-        match git::git(repo, &["branch", "-d", &branch]) {
-            Ok(_) => {
-                // Local branch was merged and deleted — mirror that on the
-                // remote so a future worktree reusing this feature name
-                // doesn't see a stale `origin/<branch>`. Best-effort: no
-                // remote configured, an unpushed branch, or a dead network
-                // all just log here.
-                //
-                // `--no-verify` is load-bearing, not just tidiness: a repo
-                // with a `pre-push` hook (e.g. a local CI gate running
-                // lint/build/clippy) otherwise runs that entire gate before
-                // this throwaway cleanup push. Its output is swallowed by
-                // `git::git`'s captured `Command::output()`, so from the UI
-                // the "Remove worktree" confirm dialog just spins for however
-                // long the hook takes (minutes, or forever if it prompts),
-                // with nothing to explain why. Deleting a remote branch is
-                // pure cleanup — it must never be gated behind the user's
-                // local pre-push checks, which can also fail for reasons
-                // unrelated to this deletion and leave a stale remote branch.
-                if let Err(e) = git::git(
-                    repo,
-                    &["push", "--no-verify", "origin", "--delete", &branch],
-                ) {
-                    tracing::debug!("remove: git push origin --delete {branch} failed: {e}");
-                }
-            }
-            // Best-effort: an unmerged branch refuses `-d`; surface nothing here.
-            Err(e) => {
-                tracing::debug!("remove: git branch -d {branch} failed (likely unmerged): {e}")
-            }
-        }
-    }
-
-    // Otherwise a later worktree reusing this project/feature slug would
-    // inherit this session id and offer to `--resume` an unrelated worktree.
-    if let Err(e) = agent_session::remove(&agent_session::key(project, feature)) {
-        tracing::warn!(
-            "remove: failed to clear session store entry for {project}/{feature}, a future worktree reusing this slug may wrongly offer --resume: {e}"
-        );
-    }
-    // Otherwise a later worktree reusing this project/feature slug would
-    // inherit this note and display an unrelated worktree's leftover text.
-    if let Err(e) = crate::worktree_notes::set(&agent_session::key(project, feature), "") {
-        tracing::warn!(
-            "remove: failed to clear worktree note for {project}/{feature}, a future worktree reusing this slug may wrongly inherit it: {e}"
-        );
-    }
-    // Otherwise a later worktree reusing this project/feature slug would
-    // inherit this title and display an unrelated worktree's leftover name.
-    if let Err(e) = crate::worktree_settings::set_title(&agent_session::key(project, feature), "") {
-        tracing::warn!(
-            "remove: failed to clear worktree title for {project}/{feature}, a future worktree reusing this slug may wrongly inherit it: {e}"
-        );
-    }
-    tracing::info!("removed worktree {project}/{feature}");
+    let mut removal = removal_under(repo, worktrees_root, project, feature, delete_branch)?;
+    removal.mutate()?;
+    removal.finish();
     Ok(())
 }
 
@@ -1736,6 +1833,82 @@ mod tests {
                 .join("weeding")
                 .exists()
         );
+    }
+
+    /// The two-phase split exists so the Tauri layer can hold its
+    /// process-wide lifecycle lock only across `mutate`. `mutate` alone must
+    /// therefore already leave the worktree gone (that's what every other
+    /// removal in a queue waits on), while `finish` is the only part doing
+    /// the slow cleanup — so a second removal can start the moment the first
+    /// one's directory is gone, not when its network push is.
+    #[test]
+    fn removal_mutate_deletes_the_worktree_before_finish_runs() {
+        let source_root = tempfile::tempdir().unwrap();
+        let worktrees_root = tempfile::tempdir().unwrap();
+        let repo = init_repo(source_root.path(), "corral");
+        let wt = create_under(
+            &repo,
+            worktrees_root.path(),
+            "corral",
+            "weeding",
+            &crate::project_settings::ProjectSettings::default(),
+        )
+        .unwrap();
+
+        let mut removal =
+            removal_under(&repo, worktrees_root.path(), "corral", "weeding", false).unwrap();
+        removal.mutate().unwrap();
+
+        assert!(
+            !wt.path.exists(),
+            "mutate must remove the directory itself, not defer it to finish"
+        );
+        // `finish` is best-effort cleanup and must not panic or undo anything.
+        removal.finish();
+        assert!(!wt.path.exists());
+    }
+
+    /// A failed `mutate` restores the slug alias it removed, so the row stays
+    /// reachable by its displayed name and the repo is left as it was. A
+    /// locked git worktree (`git worktree lock`) makes `git worktree remove`
+    /// refuse without touching the directory — the realistic mid-removal
+    /// failure.
+    #[test]
+    fn removal_abort_restores_the_slug_alias_after_a_failed_removal() {
+        let source_root = tempfile::tempdir().unwrap();
+        let worktrees_root = tempfile::tempdir().unwrap();
+        let repo = init_repo(source_root.path(), "corral");
+        let wt = create_under(
+            &repo,
+            worktrees_root.path(),
+            "corral",
+            "weeding",
+            &crate::project_settings::ProjectSettings::default(),
+        )
+        .unwrap();
+        let _title_guard = RealTitleStoreGuard {
+            key: crate::agent_session::key("corral", "weeding"),
+        };
+        rename_under(worktrees_root.path(), "corral", "weeding", "Weeding Out").unwrap();
+        let alias = worktrees_root.path().join("corral").join("weeding-out");
+        assert!(alias.symlink_metadata().is_ok());
+
+        run_git(&repo, &["worktree", "lock", wt.path.to_str().unwrap()]);
+        let mut removal =
+            removal_under(&repo, worktrees_root.path(), "corral", "weeding", false).unwrap();
+        assert!(
+            removal.mutate().is_err(),
+            "a locked worktree must refuse `git worktree remove`"
+        );
+        // The alias was already cleared by the time git failed.
+        assert!(alias.symlink_metadata().is_err());
+
+        removal.abort();
+        assert!(
+            alias.symlink_metadata().is_ok(),
+            "abort must put the slug alias back"
+        );
+        assert!(wt.path.exists(), "a refused removal leaves the worktree");
     }
 
     /// Regression: the remote-branch cleanup push must bypass `pre-push`

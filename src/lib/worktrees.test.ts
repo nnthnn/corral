@@ -328,10 +328,12 @@ describe("openDeleteDialog", () => {
     expect(useStore.getState().deleteTarget).toBeNull();
   });
 
-  it("refreshes and sets deleteTarget when no agent is running", async () => {
+  it("opens on the row's own status, without re-reading the worktree list", async () => {
+    // A `loadAll()` here was a full `git status` scan on every click, and it
+    // made the dialog feel dead when a removal was holding the lifecycle lock.
     useStore.setState({ worktrees: [wt] });
     await openDeleteDialog(wt);
-    expect(data.loadAll).toHaveBeenCalled();
+    expect(data.loadAll).not.toHaveBeenCalled();
     expect(useStore.getState().deleteTarget).toBe(wt);
   });
 });

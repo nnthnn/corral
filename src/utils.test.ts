@@ -6,6 +6,7 @@ import {
   deriveLifecycleState,
   formatBytes,
   highlightMatch,
+  insertWorktree,
   isFullyMerged,
   isMergeComplete,
   matchesWorktreeFilter,
@@ -533,6 +534,39 @@ describe("matchesWorktreeFilter", () => {
     expect(matchesWorktreeFilter(w, "churning")).toBe(true);
     expect(matchesWorktreeFilter(w, "feat/")).toBe(true);
     expect(matchesWorktreeFilter(w, "nothing")).toBe(false);
+  });
+});
+
+describe("insertWorktree", () => {
+  const row = (project: string, feature: string): Worktree => ({
+    project,
+    feature,
+    slug: feature,
+    branch: `feat/${feature}`,
+    path: `/path/${feature}`,
+    status: null,
+    has_resumable_session: false,
+    note: "",
+  });
+
+  it("puts a resurrected row back after its project's other rows", () => {
+    const a = row("corral", "a");
+    const b = row("corral", "b");
+    const back = insertWorktree([a, b], row("corral", "gone"));
+    expect(back.map((w) => w.feature)).toEqual(["a", "b", "gone"]);
+  });
+
+  it("appends when the project has no rows left", () => {
+    const other = row("other", "x");
+    const back = insertWorktree([other], row("corral", "gone"));
+    expect(back.map((w) => w.feature)).toEqual(["x", "gone"]);
+  });
+
+  it("keeps rows of other projects in place", () => {
+    const a = row("corral", "a");
+    const x = row("other", "x");
+    const back = insertWorktree([a, x], row("corral", "gone"));
+    expect(back.map((w) => w.feature)).toEqual(["a", "gone", "x"]);
   });
 });
 
