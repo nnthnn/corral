@@ -7,7 +7,6 @@ import { highlightCode } from "../lib/highlight";
 import {
   addReviewFindingToChat,
   dismissReviewFinding,
-  findingId,
   visibleFindings,
 } from "../lib/review";
 import { showError } from "../lib/toasts";
@@ -51,27 +50,31 @@ type Row = {
   newNo?: number;
 };
 
-/** Findings for the open file, bucketed by the new-side line they point at —
- * plus a `0` bucket for file-level findings and any line the diff doesn't
- * render (unchanged context outside the hunks), so a comment never vanishes
- * just because the diff didn't show its line. */
+/** A finding together with the id it was given (see `findingIds`), so the
+ * render sites and dismissal handler share one stable identity. */
+type Identified = { finding: ReviewFinding; id: string };
+
+/** Identified findings for the open file, bucketed by the new-side line they
+ * point at — plus a `0` bucket for file-level findings and any line the diff
+ * doesn't render (unchanged context outside the hunks), so a comment never
+ * vanishes just because the diff didn't show its line. */
 function findingsForFile(
-  findings: ReviewFinding[] | undefined,
+  identified: Identified[],
   path: string,
-): Map<number, ReviewFinding[]> {
-  const byLine = new Map<number, ReviewFinding[]>();
-  for (const f of findings ?? []) {
-    if (f.path !== path) continue;
-    const bucket = byLine.get(f.line) ?? [];
-    bucket.push(f);
-    byLine.set(f.line, bucket);
+): Map<number, Identified[]> {
+  const byLine = new Map<number, Identified[]>();
+  for (const item of identified) {
+    if (item.finding.path !== path) continue;
+    const bucket = byLine.get(item.finding.line) ?? [];
+    bucket.push(item);
+    byLine.set(item.finding.line, bucket);
   }
   return byLine;
 }
 
 /** Total findings across every line bucket — what the file-level badge counts
  * (a file with two comments on one line shows "2", not "1"). */
-function totalFindings(byLine: Map<number, ReviewFinding[]>): number {
+function totalFindings(byLine: Map<number, Identified[]>): number {
   let n = 0;
   for (const bucket of byLine.values()) n += bucket.length;
   return n;
@@ -98,11 +101,13 @@ function FileCommentBadge({ count }: { count: number }) {
 /** One inline annotation row shown under a flagged diff line, with the
  * per-comment actions ("Add to chat", dismiss). */
 function FindingRow({
+  id,
   finding,
   wt,
   flash,
   onDismiss,
 }: {
+  id: string;
   finding: ReviewFinding;
   wt: Worktree | null;
   flash: boolean;
@@ -112,7 +117,7 @@ function FindingRow({
   return (
     <span
       className={clsx("diff-finding", tone, flash && "flash")}
-      data-finding-id={findingId(finding)}
+      data-finding-id={id}
     >
       <span className="diff-finding-tail">
         <span className="diff-finding-tag">{label}</span>
@@ -201,6 +206,10 @@ export function FileViewer() {
     return findingsForFile(visible, path);
   }, [reviewFindings, dismissedFindings, wtIdSel, path]);
   const fileFindingCount = totalFindings(findingsByLine);
+  // The badge and the jump controls describe *inline* comments, which only a
+  // diff body draws. A preview (markdown, an SVG, an image, a plain file)
+  // has no comment rows, so showing "💬 N" there would promise jumps that go
+  // nowhere — computed below, where `preview` is known.
   // Jump-to-comment. The comment rows carry `data-finding-id` (below); prev/
   // next scroll the first match into view and flash it. Targets are ordered
   // by diff position so a jump moves down the file, not by array order.
@@ -228,13 +237,13 @@ export function FileViewer() {
         oldNo++;
         newNo++;
       }
-      for (const f of findingsByLine.get(lineNo) ?? []) {
-        order.push(findingId(f));
+      for (const item of findingsByLine.get(lineNo) ?? []) {
+        order.push(item.id);
       }
     }
     // Findings the diff doesn't render (file-level) lead the file; include
     // them so every visible comment is reachable.
-    for (const f of findingsByLine.get(0) ?? []) order.push(findingId(f));
+    for (const item of findingsByLine.get(0) ?? []) order.push(item.id);
     return order;
   }, [diffContent, findingsByLine]);
 
@@ -274,6 +283,8 @@ export function FileViewer() {
   // message); a diff body lands `diffContent`. The openers clear the other
   // side's fields first, so exactly one is non-null per open.
   const preview = fileContent !== null;
+  // Inline comments only exist on a diff body (see `fileFindingCount`).
+  const shownFindingCount = preview ? 0 : fileFindingCount;
 
   const language = useMemo(() => languageForPath(path), [path]);
 
@@ -321,16 +332,17 @@ export function FileViewer() {
     });
   }, [diffContent, hideUnchanged, language]);
 
-  // `j`/`k` (and the arrow keys) step through this file's comments — the
-  // buttons live behind the badge; the keys are the fast path. File-to-file
-  // navigation is clicking a row in the Changes list, so nothing is bound to
-  // it here.
+  // `j`/`k` step through this file's comments — the buttons live behind the
+  // badge; the keys are the fast path. The arrow keys are deliberately left
+  // to the diff body's own scrolling: binding ↓/↑ to jumps stole normal
+  // scrolling from every file that has a comment. File-to-file navigation is
+  // clicking a row in the Changes list, so nothing is bound to that.
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (useStore.getState().activeTab !== "file") return;
       if (isEditableTarget(e)) return;
-      if (e.key === "j" || e.key === "ArrowDown") jumpTo(1);
-      else if (e.key === "k" || e.key === "ArrowUp") jumpTo(-1);
+      if (e.key === "j") jumpTo(1);
+      else if (e.key === "k") jumpTo(-1);
       else return;
       e.preventDefault();
     }
@@ -358,8 +370,8 @@ export function FileViewer() {
         <p className="diff-path flex-1 m-0 py-3 pl-4 pr-2 font-mono text-sub whitespace-nowrap overflow-hidden text-ellipsis">
           {path}
         </p>
-        <FileCommentBadge count={fileFindingCount} />
-        {fileFindingCount > 0 && (
+        <FileCommentBadge count={shownFindingCount} />
+        {shownFindingCount > 0 && (
           <>
             <Tooltip label="Previous comment">
               <Button
@@ -434,26 +446,36 @@ export function FileViewer() {
                   const n = row.newNo ?? row.oldNo;
                   if (n !== undefined && findingsByLine.has(n)) shown.add(n);
                 }
-                const orphans: ReviewFinding[] = [];
+                const orphans: Identified[] = [];
                 for (const [line, bucket] of findingsByLine) {
                   if (line === 0 || !shown.has(line)) orphans.push(...bucket);
                 }
-                // Deterministic order: file-level first, then by line.
+                // Deterministic order: file-level first, then by line, and
+                // within a line by severity (blocking before should-fix before
+                // question) — never alphabetically, which could bury a
+                // blocking note under a `[note]` one.
+                const rank = (s: string) =>
+                  s === "blocking" ? 0 : s === "should-fix" ? 1 : 2;
                 orphans.sort(
                   (a, b) =>
-                    (a.line === b.line ? 0 : a.line > b.line ? 1 : -1) ||
-                    a.title.localeCompare(b.title),
+                    (a.finding.line === b.finding.line
+                      ? 0
+                      : a.finding.line > b.finding.line
+                        ? 1
+                        : -1) ||
+                    rank(a.finding.severity) - rank(b.finding.severity),
                 );
                 if (orphans.length === 0) return null;
                 return (
                   <span className="diff-findings-orphans">
-                    {orphans.map((f) => (
+                    {orphans.map(({ finding, id }) => (
                       <FindingRow
-                        key={findingId(f)}
-                        finding={f}
+                        key={id}
+                        id={id}
+                        finding={finding}
                         wt={wt}
-                        flash={flashId === findingId(f)}
-                        onDismiss={() => dismissReviewFinding(wt!, f)}
+                        flash={flashId === id}
+                        onDismiss={() => dismissReviewFinding(wt!, finding, id)}
                       />
                     ))}
                   </span>
@@ -482,13 +504,14 @@ export function FileViewer() {
                         </>
                       )}
                     </span>
-                    {inline?.map((f) => (
+                    {inline?.map(({ finding, id }) => (
                       <FindingRow
-                        key={findingId(f)}
-                        finding={f}
+                        key={id}
+                        id={id}
+                        finding={finding}
                         wt={wt}
-                        flash={flashId === findingId(f)}
-                        onDismiss={() => dismissReviewFinding(wt!, f)}
+                        flash={flashId === id}
+                        onDismiss={() => dismissReviewFinding(wt!, finding, id)}
                       />
                     ))}
                   </span>

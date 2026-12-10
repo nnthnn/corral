@@ -117,12 +117,41 @@ describe("FileViewer", () => {
       diffContent: "@@ -1,1 +1,1 @@\n+changed",
       reviewFindings: new Map([["corral/hulling", [finding]]]),
       dismissedFindings: new Map([
-        ["corral/hulling", new Set(["src/main.rs:1:Off by one"])],
+        ["corral/hulling", new Set(["src/main.rs:1:Off by one:0"])],
       ]),
     });
     const { container } = render(<FileViewer />);
     expect(container.querySelector(".diff-finding")).toBeNull();
     // Badge and jump buttons are gone: nothing left to jump to.
+    expect(
+      screen.queryByRole("button", { name: "Next comment" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows no comment badge over a preview body (comments are diff-only)", () => {
+    // A markdown/plain preview renders no comment rows, so a badge and jump
+    // buttons there would promise jumps that go nowhere.
+    useStore.setState({
+      fileTab: { path: "README.md" },
+      selectedId: "corral/hulling",
+      fileContent: { kind: "text", text: "# hi" },
+      reviewFindings: new Map([
+        [
+          "corral/hulling",
+          [
+            {
+              path: "README.md",
+              line: 1,
+              severity: "should-fix",
+              title: "t",
+              body: "",
+            },
+          ],
+        ],
+      ]),
+    });
+    render(<FileViewer />);
+    expect(screen.queryByLabelText(/review comment/)).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Next comment" }),
     ).not.toBeInTheDocument();
@@ -392,6 +421,17 @@ describe("FileViewer", () => {
       render(<FileViewer />);
       fireEvent.keyDown(window, { key: "j" });
       // No file_diff: j no longer navigates files.
+      expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
+    });
+
+    it("leaves the arrow keys to the diff body's own scrolling", () => {
+      // Binding ↓/↑ to comment jumps stole normal scrolling from any file
+      // with a comment. Only j/k step comments now.
+      selectWithComments();
+      render(<FileViewer />);
+      fireEvent.keyDown(window, { key: "ArrowDown" });
+      fireEvent.keyDown(window, { key: "ArrowUp" });
+      // No default prevented means the pre scrolls natively; nothing jumped.
       expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
     });
 

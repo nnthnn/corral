@@ -149,6 +149,28 @@ where
         })
     }
 
+    /// Drop every entry whose key starts with `prefix`, in one locked write.
+    /// Returns the number dropped. Used to tear down a whole *project* whose
+    /// worktrees may no longer be discoverable (a removed-but-not-yet-pruned
+    /// worktree dir, or a project re-added under the same name), which
+    /// [`remove_keys`](Self::remove_keys) can't reach since it needs the keys
+    /// up front.
+    ///
+    /// Keys are always `<project>/<feature>`, so `prefix` must end in `/` —
+    /// otherwise `"pro"` would also match `"project/x"`. That's enforced here
+    /// rather than trusted by callers: a prefix missing the separator drops
+    /// nothing (it cannot name a whole project or worktree).
+    pub fn remove_prefix(&self, prefix: &str) -> Result<usize> {
+        if !prefix.ends_with('/') {
+            return Ok(0);
+        }
+        self.with_locked(|store| {
+            let before = store.len();
+            store.retain(|key, _| !key.starts_with(prefix));
+            before - store.len()
+        })
+    }
+
     /// Drop every entry whose key isn't in `live`. Returns the number dropped.
     pub fn retain_keys(&self, live: &HashSet<String>) -> Result<usize> {
         self.with_locked(|store| {
@@ -302,6 +324,44 @@ mod tests {
         store.remove_keys(&[]).unwrap();
 
         assert!(store.has("proj/one").unwrap());
+    }
+
+    #[test]
+    fn remove_prefix_drops_only_the_matching_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        store
+            .set("proj/gone", Payload { title: "a".into() })
+            .unwrap();
+        store
+            .set("proj/also-gone", Payload { title: "b".into() })
+            .unwrap();
+        store
+            .set("other/kept", Payload { title: "c".into() })
+            .unwrap();
+
+        let dropped = store.remove_prefix("proj/").unwrap();
+
+        assert_eq!(dropped, 2);
+        assert!(!store.has("proj/gone").unwrap());
+        assert!(!store.has("proj/also-gone").unwrap());
+        // A different project whose name merely *starts* the same is untouched
+        // (the trailing slash is what makes the prefix safe).
+        assert!(store.has("other/kept").unwrap());
+    }
+
+    #[test]
+    fn remove_prefix_ignores_a_prefix_without_the_separator() {
+        // Guards the trailing-slash contract: `proj` (no `/`) must not match
+        // `proj/gone` — otherwise a project named `pro` would wipe `project/`.
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        store
+            .set("proj/gone", Payload { title: "a".into() })
+            .unwrap();
+
+        assert_eq!(store.remove_prefix("pro").unwrap(), 0);
+        assert!(store.has("proj/gone").unwrap());
     }
 
     #[test]

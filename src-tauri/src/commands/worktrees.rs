@@ -63,22 +63,6 @@ pub fn worktree_review_findings(
         .str_err()
 }
 
-/// Replace this worktree's review findings — what the reviewing agent calls
-/// to publish comments. An empty list clears them (a re-review that found
-/// nothing shouldn't leave yesterday's findings on screen).
-#[tauri::command]
-pub fn set_worktree_review_findings(
-    project: String,
-    feature: String,
-    findings: Vec<corral_core::review_findings::Finding>,
-) -> Result<(), String> {
-    corral_core::review_findings::set(
-        &corral_core::agent_session::key(&project, &feature),
-        findings,
-    )
-    .str_err()
-}
-
 /// Finding ids the user has dismissed for this worktree — filtered out of the
 /// Diff view but kept in the store, so dismissing is reversible and a
 /// re-publish doesn't resurrect anything.
@@ -93,16 +77,6 @@ pub fn worktree_review_dismissed(project: String, feature: String) -> Result<Vec
 pub fn dismiss_review_finding(project: String, feature: String, id: String) -> Result<(), String> {
     corral_core::review_findings::dismiss(&corral_core::agent_session::key(&project, &feature), &id)
         .str_err()
-}
-
-/// Show every finding again, undismissing them all — what starting a new
-/// review does, so a fresh review isn't filtered by old hides.
-#[tauri::command]
-pub fn undismiss_review_findings(project: String, feature: String) -> Result<(), String> {
-    corral_core::review_findings::undismiss_all(&corral_core::agent_session::key(
-        &project, &feature,
-    ))
-    .str_err()
 }
 
 #[tauri::command]

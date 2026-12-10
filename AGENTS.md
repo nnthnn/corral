@@ -1024,7 +1024,7 @@ not in a repo file. As of the latest work, implemented:
   file-level one, leads the file instead of vanishing. Each comment row has
   "Add to chat" (submits to that worktree's own agent) and a dismiss (X) that
   hides it via a separate `review_dismissed.json` store keyed by
-  `path:line:title` — hiding filters, it never deletes, and a re-publish
+  `path:line:title:<occurrence>` — hiding filters, it never deletes, and a re-publish
   (`corral review`) clears the dismissals so a fresh review shows everything.
   Prev/next comment buttons in the File tab header scroll-and-flash the next
   visible comment. The per-file badges (File tab header + Changes rows) count

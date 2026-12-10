@@ -306,14 +306,20 @@ run), and whether it needs a follow-up.
 
 Besides replying with the report, publish each finding to the Corral app so it
 renders inline in the Diff view at the line it's about — the local equivalent
-of PR review comments. Write a JSON array to a scratch file and hand it to the
-CLI (it resolves this worktree from the current directory). Use
-\`"$CORRAL_CLI"\` — this session's environment names corral's own CLI there, so
-it works even when \`corral\` isn't first on \`PATH\`:
+of PR review comments. Pipe a JSON array straight into the CLI (it resolves
+this worktree from the current directory, and stdin avoids a shared temp file
+that two concurrent reviews would clobber). Use \`"$CORRAL_CLI"\` — this
+session's environment names corral's own CLI there, so it works even when
+\`corral\` isn't first on \`PATH\`:
 
 \`\`\`
-"$CORRAL_CLI" review --file /tmp/review-findings.json
+"$CORRAL_CLI" review <<'JSON'
+[ … ]
+JSON
 \`\`\`
+
+(\`--file <path>\` works too, but give it a per-worktree name, e.g.
+\`/tmp/review-findings-<feature>.json\`, never a shared one.)
 
 The file is an array; one object per finding:
 
@@ -377,47 +383,68 @@ function reviewPromptMarkdown(
 }
 
 /** The stable id the backend uses to remember a dismissed finding. Must match
- * `corral_core::review_findings::finding_id` exactly (`path:line:title`) —
- * `dismissReviewFinding` keys the store by it, and the store re-emits it when
- * loading dismissals. */
-export function findingId(f: ReviewFinding): string {
-  return `${f.path}:${f.line}:${f.title}`;
+ * `corral_core::review_findings::finding_id` exactly
+ * (`path:line:title:occurrence`). `occurrence` disambiguates two findings that
+ * share a path, line and title, so dismissing one leaves the other — see
+ * `findingIds`. */
+export function findingId(f: ReviewFinding, occurrence = 0): string {
+  return `${f.path}:${f.line}:${f.title}:${occurrence}`;
 }
 
-/** The findings for `path` that aren't dismissed — what the Diff view and the
- * per-file badges render. */
+/** Each finding paired with its id, numbering repeated (path, line, title)
+ * triples so they get distinct ids. The one place that decides occurrence
+ * order, so the list, the badges and dismissal all agree. */
+export function findingIds(
+  findings: ReviewFinding[] | undefined,
+): { finding: ReviewFinding; id: string }[] {
+  const seen = new Map<string, number>();
+  return (findings ?? []).map((finding) => {
+    const base = `${finding.path}:${finding.line}:${finding.title}`;
+    const occurrence = seen.get(base) ?? 0;
+    seen.set(base, occurrence + 1);
+    return { finding, id: findingId(finding, occurrence) };
+  });
+}
+
+/** The findings for `path` that aren't dismissed, each with its id — what the
+ * Diff view and the per-file badges render. */
 export function visibleFindings(
   findings: ReviewFinding[] | undefined,
   dismissed: Set<string> | undefined,
   path?: string,
-): ReviewFinding[] {
-  return (findings ?? []).filter(
-    (f) =>
-      (path === undefined || f.path === path) &&
-      !(dismissed?.has(findingId(f)) ?? false),
+): { finding: ReviewFinding; id: string }[] {
+  return findingIds(findings).filter(
+    ({ finding, id }) =>
+      (path === undefined || finding.path === path) &&
+      !(dismissed?.has(id) ?? false),
   );
 }
 
 /** How many findings a path has, for the per-file comment badges (the File
  * tab header and the Changes list). Dismissed findings don't count — the
- * badge shows what's left to look at. Cheap, and safe with nothing loaded. */
+ * badge shows what's left to look at. */
 export function findingCount(
   findings: ReviewFinding[] | undefined,
   path: string,
   dismissed?: Set<string>,
 ): number {
-  let n = 0;
-  for (const f of findings ?? []) {
-    if (f.path === path && !(dismissed?.has(findingId(f)) ?? false)) n++;
-  }
-  return n;
+  return visibleFindings(findings, dismissed, path).length;
 }
 
 /** Load the code-review findings the agent published for `wt` into the store,
  * keyed like `wtId`. Fire-and-forget: findings are decoration on the diff, so
  * a failed read leaves the last known list rather than surfacing an error. */
+/** Bumped per worktree on every `refreshReviewFindings` call, so an earlier
+ * read that settles late can't overwrite a newer one's answer — two
+ * selections (or a selection plus a re-affirm from `loadAll`) race otherwise,
+ * and the stale list would restore findings the user just dismissed. Same
+ * generation idea as `PrPane`'s `refreshSeq`. */
+const refreshSeq = new Map<string, number>();
+
 export async function refreshReviewFindings(wt: Worktree): Promise<void> {
   const id = wtId(wt);
+  const seq = (refreshSeq.get(id) ?? 0) + 1;
+  refreshSeq.set(id, seq);
   try {
     const [findings, dismissed] = await Promise.all([
       invoke("worktree_review_findings", {
@@ -429,6 +456,9 @@ export async function refreshReviewFindings(wt: Worktree): Promise<void> {
         feature: wt.feature,
       }),
     ]);
+    // A newer refresh started while this one was in flight: its answer is the
+    // current one, so record nothing.
+    if (refreshSeq.get(id) !== seq) return;
     const reviewFindings = new Map(useStore.getState().reviewFindings);
     reviewFindings.set(id, findings);
     const dismissedFindings = new Map(useStore.getState().dismissedFindings);
@@ -445,20 +475,21 @@ export async function refreshReviewFindings(wt: Worktree): Promise<void> {
  * restored if it fails. */
 export async function dismissReviewFinding(
   wt: Worktree,
-  finding: ReviewFinding,
+  _finding: ReviewFinding,
+  id: string,
 ): Promise<void> {
-  const id = wtId(wt);
+  const key = wtId(wt);
   const before = new Map(useStore.getState().dismissedFindings);
-  const dismissed = new Set(before.get(id) ?? []);
-  dismissed.add(findingId(finding));
+  const dismissed = new Set(before.get(key) ?? []);
+  dismissed.add(id);
   const optimistic = new Map(before);
-  optimistic.set(id, dismissed);
+  optimistic.set(key, dismissed);
   useStore.setState({ dismissedFindings: optimistic });
   try {
     await invoke("dismiss_review_finding", {
       project: wt.project,
       feature: wt.feature,
-      id: findingId(finding),
+      id,
     });
   } catch (err) {
     useStore.setState({ dismissedFindings: before });

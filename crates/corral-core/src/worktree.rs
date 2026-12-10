@@ -992,6 +992,39 @@ pub fn clear_worktree_state(keys: &[String]) {
     }
 }
 
+/// Drop every per-worktree entry belonging to `project` from all the stores
+/// [`clear_worktree_state`] covers, in one locked write each. The sibling of
+/// [`clear_worktree_state`] for *project* removal: that function needs the
+/// worktree keys up front, but `worktree::list()` only sees *registered*
+/// projects — so a project whose worktree directories are already gone (or
+/// that is re-added under the same name) left its entries behind, and a new
+/// feature reusing an old slug inherited them. Keying by the `"<project>/"`
+/// prefix reaches every entry regardless of what's on disk.
+///
+/// Must run *before* the project is unregistered. Best-effort per store, like
+/// [`clear_worktree_state`].
+pub fn clear_project_state(project: &str) {
+    let prefix = format!("{project}/");
+    let cleared = [
+        ("session ids", agent_session::remove_prefix(&prefix)),
+        ("notes", crate::worktree_notes::remove_prefix(&prefix)),
+        ("titles", crate::worktree_settings::remove_prefix(&prefix)),
+        (
+            "review findings",
+            crate::review_findings::remove_prefix(&prefix),
+        ),
+        (
+            "dismissed review findings",
+            crate::review_findings::remove_dismissed_prefix(&prefix),
+        ),
+    ];
+    for (what, result) in cleared {
+        if let Err(e) = result {
+            tracing::warn!("clear_project_state: failed to clear {what} for {project}: {e}");
+        }
+    }
+}
+
 /// Drop any session-store, worktree-note, and worktree-title entries left
 /// behind by a worktree that no longer exists on disk — e.g. one removed
 /// out-of-band (`git worktree remove` run directly, or by an agent

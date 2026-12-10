@@ -14,6 +14,7 @@ import {
   dismissReviewFinding,
   findingCount,
   findingId,
+  findingIds,
   refreshReviewFindings,
   reviewInstructionsMarkdown,
   subagentInstructions,
@@ -78,7 +79,7 @@ describe("reviewInstructionsMarkdown", () => {
     // ...and the one write publishing needs is allowed, so the trailing
     // "read-only" line the parent prompt adds doesn't contradict it.
     expect(text).toContain("Publishing findings");
-    expect(text).toContain("review --file");
+    expect(text).toContain('"$CORRAL_CLI" review');
     // A stale CLI (or a dev build with none) must not pass silently as
     // "published" — the agent reports it instead.
     expect(text).toContain("Check that it worked");
@@ -302,7 +303,7 @@ describe("askAgentToReview", () => {
     // The agent is told to publish findings via the CLI, so the Diff view
     // gets inline comments — and to use the exported absolute path.
     expect(invoke).toHaveBeenCalledWith("save_text_attachment", {
-      text: expect.stringContaining('"$CORRAL_CLI" review --file'),
+      text: expect.stringContaining("\"$CORRAL_CLI\" review <<'JSON'"),
     });
     expect(submitTo).toHaveBeenCalledWith(
       "corral/hulling",
@@ -332,7 +333,7 @@ describe("askAgentToReview", () => {
           },
         ];
       }
-      if (cmd === "worktree_review_dismissed") return ["src/a.ts:3:t"];
+      if (cmd === "worktree_review_dismissed") return ["src/a.ts:3:t:0"];
       return undefined;
     });
 
@@ -347,8 +348,43 @@ describe("askAgentToReview", () => {
     ).toHaveLength(1);
     // The dismissal loads alongside, so the Diff view can filter it.
     expect(useStore.getState().dismissedFindings.get("corral/hulling")).toEqual(
-      new Set(["src/a.ts:3:t"]),
+      new Set(["src/a.ts:3:t:0"]),
     );
+  });
+
+  it("ignores a refresh that settles after a newer one", async () => {
+    // A read that started before `corral review` ran must not overwrite the
+    // newer answer (it would restore findings just dismissed, or drop new
+    // ones). The older call is held open, the newer one resolves first.
+    let releaseFirst: (v: ReviewFinding[]) => void = () => {};
+    let call = 0;
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "worktree_review_findings") {
+        call++;
+        if (call === 1) {
+          return new Promise<ReviewFinding[]>((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+        return [
+          { path: "a.ts", line: 1, severity: "note", title: "new", body: "" },
+        ];
+      }
+      if (cmd === "worktree_review_dismissed") return [];
+      return undefined;
+    });
+
+    const first = refreshReviewFindings(wt);
+    await refreshReviewFindings(wt);
+    // The newer read already landed; the slow first one now answers stale.
+    releaseFirst([
+      { path: "a.ts", line: 1, severity: "note", title: "old", body: "" },
+    ]);
+    await first;
+
+    expect(
+      useStore.getState().reviewFindings.get("corral/hulling")?.[0]?.title,
+    ).toBe("new");
   });
 
   it("hides a dismissed finding from the visible list", () => {
@@ -365,6 +401,25 @@ describe("askAgentToReview", () => {
     expect(findingCount([f], "src/a.ts", new Set([findingId(f)]))).toBe(0);
   });
 
+  it("gives two same-titled findings on one line distinct ids, so one can be dismissed alone", () => {
+    // The store allows repeated path:line; without an occurrence index, both
+    // shared an id and one dismiss hid both.
+    const a: ReviewFinding = {
+      path: "a.ts",
+      line: 1,
+      severity: "should-fix",
+      title: "same",
+      body: "",
+    };
+    const b: ReviewFinding = { ...a, body: "a different explanation" };
+    const ids = findingIds([a, b]).map((x) => x.id);
+    expect(new Set(ids).size).toBe(2);
+    // Dismissing the first leaves the second visible.
+    const visible = visibleFindings([a, b], new Set([ids[0]]));
+    expect(visible).toHaveLength(1);
+    expect(visible[0].finding.body).toBe("a different explanation");
+  });
+
   it("dismisses optimistically and reverts if the write fails", async () => {
     const f: ReviewFinding = {
       path: "src/a.ts",
@@ -375,7 +430,7 @@ describe("askAgentToReview", () => {
     };
     vi.mocked(invoke).mockRejectedValueOnce(new Error("nope"));
 
-    await dismissReviewFinding(wt, f);
+    await dismissReviewFinding(wt, f, findingId(f));
 
     // Reverted — the comment is still visible.
     expect(

@@ -71,6 +71,13 @@ pub fn remove_keys(keys: &[String]) -> Result<()> {
     store()?.remove_keys(keys)
 }
 
+/// Drop every stored finding list whose key starts with `prefix` — the
+/// project teardown counterpart of [`remove_keys`] (see
+/// `worktree::clear_project_state`). Returns how many were dropped.
+pub fn remove_prefix(prefix: &str) -> Result<usize> {
+    store()?.remove_prefix(prefix)
+}
+
 /// Drop every stored finding list whose key isn't in `live` (an orphaned
 /// worktree), returning the number of entries dropped.
 pub fn retain_keys(live: &std::collections::HashSet<String>) -> Result<usize> {
@@ -108,6 +115,13 @@ pub fn remove_dismissed_keys(keys: &[String]) -> Result<()> {
     dismissed_store()?.remove_keys(keys)
 }
 
+/// Drop every dismissed-id list whose key starts with `prefix` — the project
+/// teardown counterpart of [`remove_dismissed_keys`] (see
+/// `worktree::clear_project_state`).
+pub fn remove_dismissed_prefix(prefix: &str) -> Result<usize> {
+    dismissed_store()?.remove_prefix(prefix)
+}
+
 /// Drop dismissed-id lists for orphaned worktrees, returning how many.
 pub fn retain_dismissed_keys(live: &std::collections::HashSet<String>) -> Result<usize> {
     dismissed_store()?.retain_keys(live)
@@ -122,12 +136,14 @@ fn dismissed_store() -> Result<KeyedStore<Vec<String>>> {
     ))
 }
 
-/// A stable id for a finding, used to remember dismissals across re-publishes:
-/// the location plus the title, which is what distinguishes two findings on
-/// the same line. Deliberately excludes `body` — rewording a comment's
-/// explanation shouldn't resurrect it as "new".
-pub fn finding_id(f: &Finding) -> String {
-    format!("{}:{}:{}", f.path, f.line, f.title)
+/// The stable id the UI computes for a finding (`findingId` in
+/// `src/lib/review.ts`): location + title + the occurrence index among
+/// findings sharing both, so two same-named findings on one line dismiss
+/// independently rather than collapsing. Excludes `body`, so rewording a
+/// comment's explanation doesn't resurrect it as "new". Kept here so the
+/// format has one definition the tests can pin against the TypeScript side.
+pub fn finding_id(f: &Finding, occurrence: usize) -> String {
+    format!("{}:{}:{}:{}", f.path, f.line, f.title, occurrence)
 }
 
 #[cfg(test)]
@@ -163,6 +179,15 @@ mod tests {
         let fs = vec![finding("src/a.ts", 3), finding("src/a.ts", 3)];
         store.set("corral/x", fs.clone()).unwrap();
         assert_eq!(store.get("corral/x").unwrap(), Some(fs));
+    }
+
+    #[test]
+    fn finding_id_matches_the_ui_format() {
+        // Must equal `findingId` in src/lib/review.ts: path:line:title:occurrence.
+        // If these drift, dismissals silently never apply.
+        let f = finding("src/a.ts", 3);
+        assert_eq!(finding_id(&f, 0), "src/a.ts:3:Looks wrong:0");
+        assert_eq!(finding_id(&f, 1), "src/a.ts:3:Looks wrong:1");
     }
 
     #[test]

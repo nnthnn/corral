@@ -138,22 +138,31 @@ pub async fn remove_project(
     let session_registry = session_registry.handle();
     let provision_registry = provision_registry.handle();
     let run_registry = run_registry.handle();
+    let sweep = project.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let keys: Vec<String> = worktrees
             .iter()
             .map(|wt| corral_core::agent_session::key(&wt.project, &wt.feature))
             .collect();
+        // Sweep every entry for this project by prefix too: `worktree::list()`
+        // only returns *registered* projects' worktrees, so a feature whose
+        // directory is already gone — or one re-added later under the same
+        // slug — would keep (or inherit) its session/note/title/review state.
+        // Prefix-clearing covers those; the explicit keys above still drive
+        // the process teardown.
         for key in &keys {
             crate::commands::session::kill_session_best_effort(&app, &session_registry, key);
             crate::commands::provision::stop_and_remove(&provision_registry, key);
             crate::commands::run::stop_and_remove(&run_registry, key);
         }
         // Under the lifecycle lock (`worktree_lock`), like the git half of a
-        // `remove_worktree`: this is a bulk "forget these worktrees' persisted
-        // state" write, and it must not race a concurrent create/rename of
+        // `remove_worktree`: these are bulk "forget these worktrees' persisted
+        // state" writes, and they must not race a concurrent create/rename of
         // the same project. The keys are already known (from the list above),
-        // so there's no git work here — just a short lock hold.
+        // so there's no git work here — just a short lock hold. The prefix
+        // sweep runs under the same lock for the same reason.
         let _lock = crate::commands::worktree_lock::hold();
+        corral_core::worktree::clear_project_state(&sweep);
         corral_core::worktree::clear_worktree_state(&keys);
     })
     .await
