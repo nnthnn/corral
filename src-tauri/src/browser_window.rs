@@ -207,6 +207,12 @@ impl BrowserWindow {
         if self.ensure_current_window() {
             return Ok(());
         }
+        {
+            let mut state = self.state();
+            state.tabs.clear();
+            state.focused = None;
+            state.ui_ready = false;
+        }
         let url = self.chrome_url()?;
         let window =
             WebviewWindowBuilder::new(&self.app, &self.chrome_label, WebviewUrl::External(url))
