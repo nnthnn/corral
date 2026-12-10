@@ -689,7 +689,12 @@ export function SettingsForm() {
       noValidate
     >
       <div className="settings-header">
-        <div className="settings-title-row flex items-center gap-3">
+        <div
+          className={clsx(
+            "settings-title-row flex items-center gap-3",
+            styles.titleRow,
+          )}
+        >
           <h2>Settings</h2>
           <div
             className={styles.pageTabs}
@@ -727,6 +732,14 @@ export function SettingsForm() {
               aria-label="Search settings"
             />
           </search>
+          {/* "Unsaved changes" is absolutely positioned just left of the
+              buttons rather than laid out between them: it comes and goes as
+              the draft changes, and as a flex sibling it would shift Cancel and
+              Save sideways on the first keystroke. The right-hand group stays
+              put and Save stays the rightmost thing in the header. */}
+          {dirty && saveState !== "saving" && (
+            <span className={styles.unsaved}>Unsaved changes</span>
+          )}
           <Button variant="ghost" onClick={closeWithoutSaving}>
             Cancel
           </Button>
@@ -741,12 +754,6 @@ export function SettingsForm() {
             )}
             {saveState === "saving" ? "Saving…" : "Save"}
           </Button>
-          {/* Says "you have edits" and nothing else — the save itself is
-              confirmed by the marker clearing, so there's no saved state to
-              flash and nothing appears or disappears mid-save. */}
-          {dirty && saveState !== "saving" && (
-            <span className={styles.unsaved}>Unsaved changes</span>
-          )}
         </div>
       </div>
       <div className={styles.body}>
@@ -892,7 +899,7 @@ export function SettingsForm() {
                     onChange={(e) => setCoAuthorTrailer(e.target.checked)}
                   />
                   <span className="min-w-0">
-                    Add "Co-Authored-By: Corral" to commits Claude creates
+                    Add "Co-Authored-By: Corral" to commits the agent creates
                   </span>
                 </label>
                 <p className="hint">
@@ -1021,8 +1028,7 @@ export function SettingsForm() {
                   />
                   <p className="hint">
                     Path or command; blank uses <code>opencode</code> from{" "}
-                    <code>PATH</code>. Install via{" "}
-                    <code>pnpm add -g @opencode/cli</code>. New sessions only.
+                    <code>PATH</code>. New sessions only.
                   </p>
                   <label className="checkbox-row">
                     <input
@@ -1211,7 +1217,7 @@ export function SettingsForm() {
                 )}
               </SettingsField>
               <SettingsField
-                label="Extra instructions for Claude"
+                label="Extra instructions for the agent"
                 hidden={page !== "general"}
                 keywords="prompt briefing custom system instructions"
                 group="notifications"

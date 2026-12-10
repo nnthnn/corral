@@ -212,12 +212,25 @@
   padding: 8px 20px;
 }
 
-/* The unsaved-changes marker. Sits between the buttons and the right edge as
-   muted text rather than a badge: it's a state, not an alert, and a chip here
-   would compete with the Save button it refers to. */
+/* The unsaved-changes marker. Muted text rather than a badge — it's a state,
+   not an alert, and a chip here would compete with the Save button it refers
+   to.
+ *
+ * Absolutely positioned to the right of the title row's content and left of the
+ * Cancel/Save pair, so appearing and disappearing it can't move either button.
+ * `right` clears both buttons (each ~2.4rem + the row's `gap-3`); the row is
+ * `position: relative` below. The marker is genuinely optional, so it is also
+ * the only thing in the row allowed to overlap when the window is narrow. */
 .unsaved {
   @apply text-muted text-sub;
+  position: absolute;
+  right: calc(2 * (2.25rem + 0.75rem) + 0.75rem);
+  pointer-events: none;
   white-space: nowrap;
+}
+
+.titleRow {
+  position: relative;
 }
 
 .checkIcon {
@@ -278,6 +291,18 @@
 
 .statusRow {
   @apply m-0 flex items-start gap-2 text-body;
+}
+
+/* The description and the version badge, on one baseline-aligned row: the
+   sentence takes the room and the version sits at the far right, instead of
+   trailing the sentence and changing the row's shape as the text length does. */
+.statusLine {
+  @apply flex min-w-0 flex-1 items-center gap-2;
+}
+
+.statusVersion {
+  @apply ml-auto shrink-0;
+  align-self: center;
 }
 
 .statusRow svg {

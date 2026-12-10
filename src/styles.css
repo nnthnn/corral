@@ -680,11 +680,11 @@ body.suspend-hover * {
     @apply pb-4 mb-0 border-b border-border bg-bg sticky top-0 z-10;
     padding: 16px 28px 16px 20px;
   }
-  /* Header order is `Settings · tabs · search · Cancel · Save` — the same
-     Cancel/confirm pairing the dialogs use. Cancel is a ghost button, so it
-     is the one that carries `ml-auto` and pushes the pair to the edge; Save,
-     the primary action, sits on the outside. The search field's own
-     `margin-inline: auto` centres in the room left before this group. */
+  /* Header order is `Settings · tabs · search · [Unsaved changes] Cancel ·
+     Save` — the dialogs' Cancel/confirm pairing, with Save as the rightmost
+     thing on the row. The unsaved marker belongs to that right-hand group, so
+     `ml-auto` goes on the first item that is always present (Cancel) and the
+     marker sits inside the gap before it. */
   #settings-pane .settings-title-row > .btn.ghost {
     @apply ml-auto;
   }

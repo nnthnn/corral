@@ -376,6 +376,27 @@ describe("SettingsPanel", () => {
     ).toBeTruthy();
   });
 
+  it("keeps Save rightmost even while marking unsaved changes", () => {
+    useStore.setState({ settingsOpen: true });
+    const { container } = render(<SettingsPanel />);
+
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Scrollback buffer (KB)"), {
+        target: { value: "512" },
+      });
+    });
+    expect(screen.getByText("Unsaved changes")).toBeVisible();
+
+    // The marker is positioned, not laid out between the buttons, so it can't
+    // push Save off the right edge.
+    const row = container.querySelector(".settings-title-row") as HTMLElement;
+    const children = [...row.children];
+    expect(children[children.length - 1]).toBe(
+      screen.getByRole("button", { name: "Save" }),
+    );
+    expect(screen.getByText("Unsaved changes")).toHaveClass(styles.unsaved);
+  });
+
   it("shows a save error on whichever page is open", () => {
     useStore.setState({ settingsOpen: true });
     mockInvoke({
@@ -823,7 +844,7 @@ describe("SettingsPanel", () => {
     );
     expect(
       screen.getAllByText(
-        'Add "Co-Authored-By: Corral" to commits Claude creates',
+        'Add "Co-Authored-By: Corral" to commits the agent creates',
       ),
     ).toHaveLength(1);
   });

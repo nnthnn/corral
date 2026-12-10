@@ -157,15 +157,19 @@ export function GithubSection({
             ) : (
               <Check size={14} className="text-success" />
             )}
-            <span className="min-w-0">
-              <span className="font-medium">{headline}</span>
-              {" — "}
-              {githubStatusLine(cap)}
+            {/* One line, three slots: what this says, the detail, and the
+                version pinned to the right edge. The version used to trail the
+                sentence with a `·` separator, so it landed wherever the
+                sentence happened to end and its `code` box sat off the text
+                baseline — a badge floating in the middle of a paragraph. */}
+            <span className={styles.statusLine}>
+              <span className="min-w-0">
+                <span className="font-medium">{headline}</span>
+                {" — "}
+                {githubStatusLine(cap)}
+              </span>
               {cap.version && (
-                <>
-                  {" · "}
-                  <code>gh {cap.version}</code>
-                </>
+                <code className={styles.statusVersion}>gh {cap.version}</code>
               )}
             </span>
           </>
