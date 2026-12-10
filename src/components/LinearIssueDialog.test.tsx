@@ -8,7 +8,13 @@ import {
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
-import type { LinearIssue, LinearIssueSummary } from "../types";
+import type {
+  GhState,
+  GithubIssue,
+  GithubIssueSummary,
+  LinearIssue,
+  LinearIssueSummary,
+} from "../types";
 import { LinearIssueDialog } from "./LinearIssueDialog";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -31,6 +37,20 @@ const recentSummary: LinearIssueSummary = {
   state: { name: "Todo", color: "#e2e2e2" },
   team: "Engineering",
   project: null,
+};
+
+const githubSummary: GithubIssueSummary = {
+  number: 42,
+  title: "Retry flaky push",
+  state: "OPEN",
+  url: "https://github.com/nnthnn/corral/issues/42",
+  labels: ["ci"],
+};
+
+const githubIssue: GithubIssue = {
+  ...githubSummary,
+  body: "Push retries twice after a 5xx.",
+  author: "octocat",
 };
 
 const issue: LinearIssue = {
@@ -56,21 +76,73 @@ function openWithKey(): void {
   }));
 }
 
+/** Answers every command the dialog can issue. The capability entry matters
+ * only as a sane answer for a stray `github_capability` call; the dialog reads
+ * the source from the store slot (`withWorktree`), not from it. */
 function mockLinear(
   opts: {
     recent?: LinearIssueSummary[];
     search?: LinearIssueSummary[];
     issue?: LinearIssue;
+    github?: GithubIssueSummary[];
   } = {},
 ): void {
   vi.mocked(invoke).mockImplementation(((cmd: string) => {
     if (cmd === "linear_recent") return Promise.resolve(opts.recent ?? []);
     if (cmd === "linear_search") return Promise.resolve(opts.search ?? []);
     if (cmd === "linear_issue") return Promise.resolve(opts.issue ?? issue);
+    if (cmd === "github_issue_list")
+      return Promise.resolve(opts.github ?? [githubSummary]);
+    if (cmd === "github_issue_get") return Promise.resolve(githubIssue);
+    if (cmd === "github_capability")
+      return Promise.resolve({
+        state: "ready",
+        path: "/usr/bin/gh",
+        version: "2.0.0",
+        detail: "",
+        account: "octocat",
+      });
     if (cmd === "save_text_attachment")
       return Promise.resolve("/tmp/ticket.txt");
     return Promise.resolve(undefined);
   }) as typeof invoke);
+}
+
+/** Select a worktree on project `corral` and seed the capability slot the
+ * dialog reads (`githubFor` requires the slot to be tagged with that
+ * project). `key` controls whether the settings say a Linear key is stored. */
+function withWorktree({
+  key = true,
+  github = "ready",
+}: {
+  key?: boolean;
+  github?: GhState;
+} = {}): void {
+  const wt = {
+    project: "corral",
+    feature: "f",
+    slug: "f",
+    branch: "feat/f",
+    path: "/tmp/f",
+    has_resumable_session: false,
+    note: "",
+    status: null,
+  };
+  useStore.setState((s) => ({
+    worktrees: [wt],
+    selectedId: "corral/f",
+    settings: { ...s.settings, linear_api_key_set: key },
+    github: {
+      project: "corral",
+      cap: {
+        state: github,
+        path: github === "ready" ? "/usr/bin/gh" : null,
+        version: null,
+        detail: "",
+        account: null,
+      },
+    },
+  }));
 }
 
 beforeEach(() => {
@@ -79,14 +151,56 @@ beforeEach(() => {
 });
 
 describe("LinearIssueDialog", () => {
-  it("points at Settings when no API key is configured", () => {
+  it("points at Settings when neither GitHub nor Linear can answer", async () => {
+    // No Linear key, and the selected worktree's GitHub capability says `gh`
+    // is missing — exactly what a machine without `gh` reports.
+    mockLinear({});
+    withWorktree({ key: false, github: "missing" });
     useStore.setState({ linearDialogOpen: true });
     render(<LinearIssueDialog />);
 
-    expect(screen.getByText("Linear API key needed")).toBeInTheDocument();
+    expect(await screen.findByText("No ticket source yet")).toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith(
+      "github_issue_list",
+      expect.anything(),
+    );
     fireEvent.click(screen.getByText("Open Settings"));
     expect(useStore.getState().linearDialogOpen).toBe(false);
     expect(useStore.getState().settingsOpen).toBe(true);
+  });
+
+  it("lists GitHub issues when there is no Linear key and gh is usable", async () => {
+    mockLinear({});
+    withWorktree({ key: false });
+    useStore.setState({ linearDialogOpen: true });
+    render(<LinearIssueDialog />);
+
+    expect(await screen.findByText("Retry flaky push")).toBeInTheDocument();
+    // The placeholder names GitHub's `#123`, not Linear's `ENG-123`.
+    expect(screen.getByPlaceholderText(/#123/)).toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledWith("github_issue_list", {
+      project: "corral",
+      query: "",
+      limit: 10,
+    });
+    // No key, so Linear must not be asked at all.
+    expect(invoke).not.toHaveBeenCalledWith("linear_recent", expect.anything());
+  });
+
+  it("prefers Linear when a key is stored, even if gh is usable", async () => {
+    mockLinear({ recent: [recentSummary] });
+    withWorktree({ key: true });
+    useStore.setState({ linearDialogOpen: true });
+    render(<LinearIssueDialog />);
+
+    expect(
+      await screen.findByText("Recently touched ticket"),
+    ).toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledWith("linear_recent", { limit: 10 });
+    expect(invoke).not.toHaveBeenCalledWith(
+      "github_issue_list",
+      expect.anything(),
+    );
   });
 
   it("shows recently updated tickets when it opens", async () => {
@@ -300,10 +414,12 @@ describe("LinearIssueDialog key lifecycle", () => {
 describe("LinearIssueDialog after adding a key", () => {
   it("shows the recent list, not the old query, when reopened after Settings", async () => {
     mockLinear({ recent: [recentSummary], search: [summary] });
-    // Open with no key, go to Settings, set a key, then reopen.
+    // Open with no Linear key and no usable gh (so there's no source at all),
+    // go to Settings, set a key, then reopen.
+    withWorktree({ key: false, github: "missing" });
     act(() => useStore.setState({ linearDialogOpen: true }));
     render(<LinearIssueDialog />);
-    expect(screen.getByText("Linear API key needed")).toBeInTheDocument();
+    expect(screen.getByText("No ticket source yet")).toBeInTheDocument();
     fireEvent.click(screen.getByText("Open Settings"));
 
     act(() =>

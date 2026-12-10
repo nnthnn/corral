@@ -17,6 +17,7 @@ import {
 import { selectWorktree } from "../lib/actions";
 import { loadAll } from "../lib/data";
 import { addProject, openNewProjectDialog } from "../lib/projects";
+import { useTicketSource } from "../lib/tickets";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { orderProjects, worktreeTitle, wtId } from "../utils";
@@ -40,23 +41,34 @@ type Item = { kind: "worktree"; wt: Worktree } | Action;
 
 /** Global actions the palette offers after the worktree list — kept to ones
  * with no required arguments, so a single Enter is all any of them needs. */
-const ACTIONS: Action[] = [
-  { kind: "action", id: "settings", label: "Settings", Icon: Settings },
-  { kind: "action", id: "refresh", label: "Refresh", Icon: RefreshCw },
-  { kind: "action", id: "add-project", label: "Add project", Icon: FolderPlus },
+const ACTIONS: Omit<Action, "label">[] = [
+  { kind: "action", id: "settings", Icon: Settings },
+  { kind: "action", id: "refresh", Icon: RefreshCw },
+  { kind: "action", id: "add-project", Icon: FolderPlus },
   {
     kind: "action",
     id: "new-project",
-    label: "New project",
     Icon: FolderGit2,
   },
   {
     kind: "action",
     id: "linear",
-    label: "Attach Linear ticket",
     Icon: Ticket,
   },
 ];
+
+/** The actions as the palette lists them, with the ticket action named for the
+ * source it would actually open. */
+function actionsFor(ticketLabel: string): Action[] {
+  const labels: Record<ActionId, string> = {
+    settings: "Settings",
+    refresh: "Refresh",
+    "add-project": "Add project",
+    "new-project": "New project",
+    linear: ticketLabel,
+  };
+  return ACTIONS.map((action) => ({ ...action, label: labels[action.id] }));
+}
 
 function close(): void {
   useStore.setState({ paletteOpen: false });
@@ -98,6 +110,13 @@ export function CommandPalette() {
 
   const q = query.trim().toLowerCase();
 
+  const source = useTicketSource();
+  const ticketLabel =
+    source.kind === "github"
+      ? "Attach GitHub issue"
+      : source.kind === "linear"
+        ? "Attach Linear ticket"
+        : "Attach ticket";
   const items = useMemo<Item[]>(() => {
     // Flatten worktrees into the same order the sidebar renders (custom
     // project order, then the worktrees array order within each project).
@@ -116,11 +135,11 @@ export function CommandPalette() {
     const matchedWorktrees = flat
       .filter((wt) => matchesWorktree(wt, q))
       .map((wt) => ({ kind: "worktree", wt }) as const);
-    const matchedActions = ACTIONS.filter((action) =>
+    const matchedActions = actionsFor(ticketLabel).filter((action) =>
       action.label.toLowerCase().includes(q),
     );
     return [...matchedWorktrees, ...matchedActions];
-  }, [worktrees, projects, projectOrder, q]);
+  }, [worktrees, projects, projectOrder, q, ticketLabel]);
 
   // Reset the query/highlight and focus the input each time the palette opens.
   useEffect(() => {

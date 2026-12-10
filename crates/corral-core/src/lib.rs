@@ -15,6 +15,7 @@ pub mod git;
 pub mod github;
 pub mod harness;
 pub mod hooks;
+pub mod issue;
 pub mod json_store;
 pub mod keyed_store;
 pub mod linear;

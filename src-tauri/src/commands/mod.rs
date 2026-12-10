@@ -1,4 +1,5 @@
 pub mod fonts;
+pub mod issues;
 pub mod linear;
 pub mod project_settings;
 pub mod projects;

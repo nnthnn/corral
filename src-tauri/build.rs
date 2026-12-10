@@ -84,6 +84,8 @@ fn main() {
             "linear_search",
             "linear_recent",
             "linear_issue",
+            "github_issue_list",
+            "github_issue_get",
             "linear_set_api_key",
             "linear_clear_api_key",
             "linear_key_storage",
