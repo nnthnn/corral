@@ -126,11 +126,21 @@ mod tests {
         // this passes trivially — it is a no-op guard there, and a green run
         // locally says nothing about the bug it is written for. CI's
         // `ubuntu-latest` job is the only place it actually runs.
+        //
+        // The ratio (not an absolute total) is what makes this stable: `own`
+        // and `summed` come from the same snapshot, so sibling tests running
+        // concurrently in this binary move both sides together.
         let threads: Vec<_> = (0..8)
             .map(|_| {
                 std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_millis(500)))
             })
             .collect();
+
+        // Give the threads time to be visible in the kernel's task list before
+        // the snapshot: on a loaded machine a just-spawned thread can be
+        // missing from the first read, which would make this test pass by
+        // measuring nothing (the exact failure mode it is written to avoid).
+        std::thread::sleep(std::time::Duration::from_millis(100));
 
         let mut sys = System::new().unwrap();
         sys.refresh_processes_specifics(
@@ -140,6 +150,11 @@ mod tests {
         );
         let me = Pid::from_u32(std::process::id());
         let own = sys.process(me).map(Process::memory).unwrap_or(0);
+        let thread_entries = sys
+            .processes()
+            .values()
+            .filter(|p| p.parent() == Some(me) && is_thread(p))
+            .count();
         let summed: u64 = tree_pids(&sys, me)
             .iter()
             .filter_map(|pid| sys.process(*pid))
@@ -154,14 +169,22 @@ mod tests {
             own > 0,
             "this process must be findable in the snapshot, or the ratio below is meaningless"
         );
-        // The double-count would be at least 9x here (leader + 8 threads). The
-        // bound sits between that and the near-1x a correct walk gives, with
-        // room for a handful of real descendants of the test binary (its own
-        // RSS is read from the *same* snapshot, so sibling tests running in
-        // parallel affect both sides equally rather than skewing the ratio).
+
+        if thread_entries == 0 {
+            // Threads aren't listed as processes here (macOS/Windows), so the
+            // over-count is impossible and there is nothing to guard. Skipping
+            // loudly is honest: a silent pass would claim coverage it lacks.
+            eprintln!("skip: this platform does not list threads as processes");
+            return;
+        }
+
+        // The double-count is `own` once per thread entry. The bound sits
+        // between that and the near-1x a correct walk gives, with room for a
+        // handful of real descendants of the test binary.
         assert!(
             summed < own.saturating_mul(5),
-            "sum ({summed}) is {:.1}x this process's RSS ({own}) — threads look double-counted",
+            "sum ({summed}) is {:.1}x this process's RSS ({own}) with {thread_entries} thread \
+             entries — threads look double-counted",
             summed as f64 / own as f64
         );
     }
