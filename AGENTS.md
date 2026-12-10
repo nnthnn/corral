@@ -521,15 +521,17 @@ see: matching was a plain substring, so killing session `abc` also killed
 - **`sysinfo` lists Linux threads as processes, so don't sum `processes()`
   blindly.** Every `/proc/<tid>` becomes its own `Process` whose `parent()` is
   the *thread group leader* and whose `memory()` is the **whole process's**
-  RSS. Two consequences for anything that walks the process table:
-  summing every entry double-counts a process's threads, and a walk started
-  from `get_current_pid()` can land on a non-leader thread that has no
-  children it can see. `corral_core::process` avoids both by collecting each
-  process's `tasks()` (needs `ProcessRefreshKind::with_tasks()`) and the
-  `parent` scan into one visited set, so each process counts once and only
-  its leader's RSS. macOS/Windows report no tasks, so the same code is
-  correct there. Don't "simplify" it back to a bare `parent()` walk — it
-  still passes a naive `> 0` test while returning a fraction of the tree.
+  RSS (sysinfo's `get_proc_and_tasks` inserts one entry per thread). Two
+  consequences for anything that walks the process table: summing every
+  reachable pid counts a process once per thread it has, and `tasks()` holds
+  only a leader's *threads* (never its child processes), so it is not a
+  substitute for following `parent`. `corral_core::process` walks `parent`
+  links — which reaches both real children and the leader's threads — but
+  sums only entries whose `thread_kind()` is `None`, so each process counts
+  once for its leader's RSS. macOS/Windows have no per-thread entries, so the
+  same code is correct there. Don't "simplify" it to an unfiltered sum: on
+  Linux that still passes a naive `> 0` test while inflating the total by
+  (thread count × RSS).
 - **A GUI-launched corral doesn't inherit the user's shell environment.**
   macOS apps started from Finder/Dock/`open` get launchd's minimal env, not
   `~/.zprofile`/`~/.zshrc` — so `PATH` has no Homebrew/pnpm/nvm entries and
