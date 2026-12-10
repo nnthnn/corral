@@ -86,6 +86,25 @@ export interface BranchChanges {
   files: ChangedFile[];
 }
 
+/** One file in a self-review's scope (`review_scope`) — a narrower
+ * `ChangedFile`: the review prompt needs a path, a status and a size, not
+ * sync state. */
+export interface ReviewFile {
+  path: string;
+  status: string;
+  added: number;
+  removed: number;
+}
+
+/** What a self-review of a worktree covers. `base: null` means there's no
+ * branch diff to review; `merge_base` is the fork point SHA that actually
+ * names the diff (see `corral_core::review::ReviewScope::merge_base`). */
+export interface ReviewScope {
+  base: string | null;
+  merge_base: string | null;
+  files: ReviewFile[];
+}
+
 /** A file entry's relationship to git's index — drives the Files tree's
  * coloring. `not_a_repo` covers a folder outside any repository (or git
  * couldn't be asked). */

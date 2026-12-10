@@ -1,0 +1,314 @@
+import { invoke } from "@tauri-apps/api/core";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { SessionInfo } from "../session";
+import { useStore } from "../store";
+import type { ReviewFile, ReviewScope, Worktree } from "../types";
+import { startAgent } from "./agent-actions";
+import {
+  askAgentToReview,
+  reviewInstructionsMarkdown,
+  subagentInstructions,
+} from "./review";
+import * as toasts from "./toasts";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("./toasts", () => ({ showError: vi.fn(), showSuccess: vi.fn() }));
+// Starting a fresh session is exercised by `agent-actions.test.ts`; here it
+// only needs to resolve so the send path can run.
+vi.mock("./agent-actions", () => ({ startAgent: vi.fn(async () => {}) }));
+
+const wt: Worktree = {
+  project: "corral",
+  feature: "hulling",
+  slug: "hulling",
+  branch: "feat/hulling",
+  path: "/path",
+  status: null,
+  has_resumable_session: false,
+  note: "",
+};
+
+const session = (overrides: Partial<SessionInfo> = {}): SessionInfo => ({
+  id: "corral/hulling",
+  project: "corral",
+  feature: "hulling",
+  running: true,
+  exit_code: null,
+  killed: false,
+  waiting: true,
+  last_summary: null,
+  ...overrides,
+});
+
+function file(path: string, overrides: Partial<ReviewFile> = {}): ReviewFile {
+  return { path, status: "modified", added: 10, removed: 2, ...overrides };
+}
+
+function scope(files: ReviewFile[], base: string | null = "main"): ReviewScope {
+  return {
+    base,
+    merge_base: base ? "0123456789abcdef0123456789abcdef01234567" : null,
+    files,
+  };
+}
+
+describe("reviewInstructionsMarkdown", () => {
+  it("names the branch, base and scope, and frames the review as read-only", () => {
+    const text = reviewInstructionsMarkdown(wt, scope([file("src/a.ts")]));
+    expect(text).toContain("feat/hulling");
+    expect(text).toContain("Base: `main`");
+    expect(text).toContain("`src/a.ts`");
+    // The scope names the fork-point diff, never `origin/<base>` (which has
+    // moved on and is stale before a fetch).
+    expect(text).toContain("git diff 0123456789abcdef");
+    expect(text).not.toContain("git diff origin/main");
+    // The load-bearing constraint: a review that starts fixing things hides
+    // its own findings behind a moving diff.
+    expect(text).toContain("Do not change code, commit, push");
+    expect(text).toContain("**Verdict**");
+  });
+
+  it("tells a small change to do one careful pass", () => {
+    const text = reviewInstructionsMarkdown(
+      wt,
+      scope(Array.from({ length: 3 }, (_, i) => file(`src/f${i}.ts`))),
+    );
+    expect(text).toContain("one careful pass");
+    expect(text).not.toContain("triage, then deep review");
+  });
+
+  it("switches a large change to triage-then-deep-review, with an explicit skipped-not-passed rule", () => {
+    const big = Array.from({ length: 30 }, (_, i) =>
+      file(`src/f${i}.ts`, { added: 50 }),
+    );
+    const text = reviewInstructionsMarkdown(wt, scope(big));
+    expect(text).toContain("triage, then deep review");
+    expect(text).toContain("Skipping a file is not the same as passing it");
+  });
+
+  it("treats line count, not just file count, as the size signal", () => {
+    // Three files, but a 3,000-line rewrite is not a small change.
+    const text = reviewInstructionsMarkdown(
+      wt,
+      scope(
+        Array.from({ length: 3 }, (_, i) =>
+          file(`src/f${i}.ts`, { added: 1000 }),
+        ),
+      ),
+    );
+    expect(text).toContain("triage, then deep review");
+  });
+
+  it("asks the parent to run the review in a sub-agent, sized by the configured harness", () => {
+    // These live in the *parent* prompt, not the instructions file: the file
+    // must not tell anyone to spawn a sub-agent (a sub-agent reading "read
+    // the file you are reading" has no such path — the bug that sent
+    // `feat/branding` nowhere).
+    expect(subagentInstructions("claude", "/tmp/x.txt")).toContain(
+      'subagent_type: "general-purpose"',
+    );
+    expect(subagentInstructions("opencode2", "/tmp/x.txt")).toContain(
+      'subagent_type: "general"',
+    );
+    expect(subagentInstructions("pi", "/tmp/x.txt")).toContain("pi -p");
+    expect(subagentInstructions("pi", "/tmp/x.txt")).toContain("corral awake");
+    // Every variant names the real path, never a placeholder.
+    for (const harness of ["claude", "opencode2", "pi"]) {
+      expect(subagentInstructions(harness, "/tmp/x.txt")).toContain(
+        "/tmp/x.txt",
+      );
+    }
+    // An unset harness means Claude Code, the default.
+    expect(subagentInstructions("", "/tmp/x.txt")).toContain("general-purpose");
+    expect(subagentInstructions("future-agent", "/tmp/x.txt")).toBeNull();
+  });
+
+  it("keeps the instructions file free of sub-agent plumbing", () => {
+    // The file that lands in the session attachment is what the sub-agent
+    // follows; it talks to the reviewer, not to the parent.
+    const text = reviewInstructionsMarkdown(wt, scope([file("src/a.ts")]));
+    expect(text).not.toContain("subagent_type");
+    expect(text).not.toContain("the instruction file you are reading");
+    expect(text).toContain("You are the sub-agent");
+  });
+
+  it("keeps style and formatting out of the findings list", () => {
+    const text = reviewInstructionsMarkdown(wt, scope([file("src/a.ts")]));
+    expect(text).toContain("Not what we're looking for");
+    expect(text).toContain("lint-level nits");
+  });
+
+  it("suggests hotspots, putting schema/scaffolding and new files ahead of docs", () => {
+    const text = reviewInstructionsMarkdown(
+      wt,
+      scope([
+        file("docs/readme.md", { status: "added", added: 500 }),
+        file("package.json"),
+        file("src/new.ts", { status: "untracked", added: 40 }),
+      ]),
+    );
+    const hot = text.slice(text.indexOf("Suggested hotspots"));
+    expect(hot.indexOf("package.json")).toBeLessThan(hot.indexOf("src/new.ts"));
+    // Docs are still in the scope list, just not pitched as a hotspot.
+    expect(hot).not.toContain("docs/readme.md");
+  });
+
+  it("handles an empty scope and a missing base without pretending there is work", () => {
+    const text = reviewInstructionsMarkdown(wt, scope([], null));
+    expect(text).toContain("nothing to review");
+    expect(text).toContain("no base branch detected");
+  });
+});
+
+describe("askAgentToReview", () => {
+  const submitTo = vi.fn(async (_id: string, _prompt: string) => true);
+
+  function setRunningAgent(s = session()) {
+    useStore.setState({
+      selectedId: "corral/hulling",
+      sessions: new Map([["corral/hulling", s]]),
+      sessionMgr: { submitTo } as never,
+    });
+  }
+
+  beforeEach(() => {
+    submitTo.mockClear();
+    vi.mocked(invoke).mockReset();
+    vi.mocked(toasts.showError).mockClear();
+    vi.mocked(toasts.showSuccess).mockClear();
+    useStore.setState({
+      activeTab: "agent",
+      reviewingIds: new Set(),
+      sessions: new Map(),
+      selectedId: null,
+    });
+  });
+
+  it("starts the agent itself when nothing is running", async () => {
+    useStore.setState({
+      selectedId: "corral/hulling",
+      sessions: new Map(),
+      sessionMgr: { submitTo } as never,
+    });
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "review_scope") return scope([file("src/a.ts")]);
+      if (cmd === "save_text_attachment") return "/tmp/review.md";
+      return undefined;
+    });
+    // The start resolves without a live session, so the send can't happen;
+    // a good `startAgent` would have put one in the store.
+    vi.mocked(startAgent).mockImplementation(async () => {});
+    vi.useFakeTimers();
+
+    const done = askAgentToReview(wt);
+    await vi.runAllTimersAsync();
+    await done;
+
+    expect(startAgent).toHaveBeenCalledWith(wt);
+    expect(submitTo).not.toHaveBeenCalled();
+    expect(toasts.showError).toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it("refuses on a worktree that isn't selected", async () => {
+    useStore.setState({
+      selectedId: "corral/other",
+      sessions: new Map([["corral/hulling", session()]]),
+      sessionMgr: { submitTo } as never,
+    });
+
+    await askAgentToReview(wt);
+
+    expect(submitTo).not.toHaveBeenCalled();
+    expect(toasts.showError).toHaveBeenCalled();
+  });
+
+  it("refuses while the agent is busy", async () => {
+    setRunningAgent(session({ waiting: false }));
+
+    await askAgentToReview(wt);
+
+    expect(submitTo).not.toHaveBeenCalled();
+    expect(toasts.showError).toHaveBeenCalled();
+  });
+
+  it("fetches the scope, writes the instructions and submits them to the session", async () => {
+    setRunningAgent();
+    const files = [file("src/a.ts")];
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "review_scope") return scope(files);
+      if (cmd === "save_text_attachment") return "/tmp/review.md";
+      return undefined;
+    });
+
+    await askAgentToReview(wt);
+
+    expect(invoke).toHaveBeenCalledWith("review_scope", {
+      project: "corral",
+      feature: "hulling",
+    });
+    expect(invoke).toHaveBeenCalledWith("save_text_attachment", {
+      text: expect.stringContaining("`src/a.ts`"),
+    });
+    expect(submitTo).toHaveBeenCalledWith(
+      "corral/hulling",
+      expect.stringContaining('/tmp/review.md"'),
+    );
+    expect(useStore.getState().activeTab).toBe("agent");
+    // The in-flight guard is released once the send settles.
+    expect(useStore.getState().reviewingIds.has("corral/hulling")).toBe(false);
+    expect(toasts.showSuccess).toHaveBeenCalled();
+  });
+
+  it("falls back to an inline prompt when the attachment write fails", async () => {
+    setRunningAgent();
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "review_scope") return scope([file("src/a.ts")]);
+      throw new Error("disk full");
+    });
+
+    await askAgentToReview(wt);
+
+    expect(submitTo).toHaveBeenCalledWith(
+      "corral/hulling",
+      expect.stringContaining("in a sub-agent"),
+    );
+  });
+
+  it("reports a scope fetch failure instead of sending a review without one", async () => {
+    setRunningAgent();
+    // The attachment write is mocked to succeed so the failure can only be
+    // the scope fetch — otherwise this would pass via the inline fallback.
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "review_scope") throw new Error("git failed");
+      return "/tmp/review.md";
+    });
+
+    await askAgentToReview(wt);
+
+    expect(submitTo).not.toHaveBeenCalled();
+    expect(toasts.showError).toHaveBeenCalled();
+  });
+
+  it("guards against a double click re-entering while the scope fetch is in flight", async () => {
+    setRunningAgent();
+    let release: (v: ReviewScope) => void = () => {};
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "review_scope") {
+        return new Promise<ReviewScope>((resolve) => {
+          release = resolve;
+        });
+      }
+      if (cmd === "save_text_attachment") return "/tmp/review.md";
+      return undefined;
+    });
+
+    const first = askAgentToReview(wt);
+    // Second click before the first has anything to send.
+    await askAgentToReview(wt);
+    release(scope([file("src/a.ts")]));
+    await first;
+
+    expect(submitTo).toHaveBeenCalledTimes(1);
+  });
+});

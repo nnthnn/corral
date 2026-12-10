@@ -1,12 +1,19 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import clsx from "clsx";
-import { AlertTriangle, Copy, ExternalLink, Undo2 } from "lucide-react";
+import {
+  AlertTriangle,
+  Copy,
+  ExternalLink,
+  ScanSearch,
+  Undo2,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { revertFile } from "../lib/changes";
 import { openFileView } from "../lib/diff";
 import { loadDir } from "../lib/files";
 import { resolvePr } from "../lib/pr";
+import { askAgentToReview } from "../lib/review";
 import { showError } from "../lib/toasts";
 import { currentWt, useStore } from "../store";
 import type { ChangedFile, PrInfo, Worktree } from "../types";
@@ -49,6 +56,17 @@ function ChangesHeaderActions({
   prInfo: PrInfo | null;
 }) {
   const { note, action } = useMergeButtonContent(wt);
+  const reviewId = wtId(wt);
+  const reviewing = useStore((s) => s.reviewingIds.has(reviewId));
+  // A review is worth offering whenever the branch *has* work in it — the
+  // same signal that gives the merge/PR button something to do. It's not
+  // tied to a PR (reviewing before opening one is the most useful time) and
+  // not to a running agent: clicking starts one and hands it the review, in
+  // a sub-agent (see `askAgentToReview`).
+  const hasWork =
+    !!wt.status &&
+    (wt.status.commits_ahead_of_base > 0 ||
+      wt.status.staged + wt.status.modified + wt.status.untracked > 0);
 
   return (
     <>
@@ -82,6 +100,21 @@ function ChangesHeaderActions({
         )}
       </div>
       <div className="changes-action-buttons flex items-center gap-1.5 shrink-0">
+        {hasWork && (
+          <Tooltip
+            label={reviewing ? "Sending review request…" : "Code review"}
+          >
+            <Button
+              variant="ghost"
+              disabled={reviewing}
+              className="gap-1.5 px-2.5 py-1.5 text-sub"
+              onClick={() => askAgentToReview(wt)}
+            >
+              <ScanSearch size={14} />
+              {reviewing ? "Reviewing…" : "Review"}
+            </Button>
+          </Tooltip>
+        )}
         <RebaseButton wt={wt} mode="chat" base={base} />
         {action}
       </div>

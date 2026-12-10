@@ -993,6 +993,22 @@ not in a repo file. As of the latest work, implemented:
   Markdown previews.
 - **Git/PR integration**: fast-forward merge of a worktree's branch into its
   base, and push + open/update a GitHub PR via `gh`, with live CI checks.
+- **Self code review**: the Changes header's ghost "Review" button hands the
+  active (or a freshly started) agent a review of the branch, run in a
+  sub-agent so the read-everything pass stays out of the main conversation
+  (`src/lib/review.ts::askAgentToReview`). The scope — base branch plus every
+  changed file with line counts — comes from `review_scope` (Rust,
+  `corral-core::review`, the same `git::branch_changes` scan the pane shows), so
+  the agent never has to infer the base. The prompt is scale-aware
+  (`reviewInstructionsMarkdown`): a small branch gets one careful pass; a large
+  one gets triage → deep review → verify, with an explicit "skipped ≠ passed"
+  rule and a suggested-hotspot list (schema/scaffolding, then new/big files).
+  It's read-only by design — findings with `file:line` + severity
+  (`[blocking]` / `[should fix]` / `[question]`), verdict first, style/lint
+  explicitly out of scope. The sub-agent hand-off is per harness
+  (`subagentInstructions`): Claude Code → `Task`/`general-purpose`, OpenCode →
+  `Task`/`general`, Pi → `corral awake -- sh -c 'pi -p'` into a report file (its
+  only non-interactive mode).
 - **Ticket picker (Linear or GitHub) + attachments**: the header's ticket
   button (also in the command palette) opens a picker on recently-updated
   tickets and attaches the chosen ticket's body to the active session — written

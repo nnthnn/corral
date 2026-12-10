@@ -61,6 +61,7 @@ fn main() {
             "list_worktrees",
             "set_worktree_note",
             "branch_changes",
+            "review_scope",
             "file_diff",
             "is_image_file",
             "revert_file",

@@ -60,6 +60,27 @@ pub fn branch_changes(
     corral_core::git::branch_changes(&path).str_err()
 }
 
+/// What a code review of this worktree covers: the branch the diff is taken
+/// against and every file that's part of it, with line counts — the same
+/// `branch_changes` scan the Changes pane renders, reshaped for the review
+/// prompt. A self-review shouldn't have to infer the base branch or re-run
+/// `git diff --stat` before it can start, and the file list (with sizes) is
+/// what tells an agent where to spend its attention on a big branch.
+///
+/// `async` + `spawn_blocking` for the same reason as `list_worktrees`:
+/// `branch_changes` shells out to `git` several times per call, which must not
+/// run inline on the GTK main thread.
+#[tauri::command]
+pub async fn review_scope(
+    project: String,
+    feature: String,
+) -> Result<corral_core::review::ReviewScope, String> {
+    let wt = resolve(&project, &feature)?;
+    tauri::async_runtime::spawn_blocking(move || corral_core::review::scope(&wt).str_err())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Whether the Changes pane should preview `path` as an image rather than
 /// open a (binary) text diff for it. Delegates to `files::is_image_path` so
 /// the answer matches exactly what `read_worktree_file` returns as

@@ -32,6 +32,103 @@ beforeEach(() => {
 });
 
 describe("ChangesPane", () => {
+  describe("Code review action", () => {
+    const workWt: Worktree = {
+      ...wt,
+      status: {
+        branch: "feat/hulling",
+        ahead: 0,
+        behind: 0,
+        staged: 1,
+        modified: 0,
+        untracked: 0,
+        added: 5,
+        removed: 1,
+        conflicts: 0,
+        commits_ahead_of_base: 1,
+        merged_into_base: false,
+        conflicts_with_base: false,
+        has_remote: false,
+        last_commit_message: "",
+        last_commit_time: 0,
+        base_added: 5,
+        base_removed: 1,
+      },
+    };
+    const runningSession = {
+      id: "corral/hulling",
+      project: "corral",
+      feature: "hulling",
+      running: true,
+      exit_code: null,
+      killed: false,
+      waiting: true,
+      last_summary: null,
+    };
+
+    it("offers a Review button when the branch has work and the agent runs", () => {
+      useStore.setState({
+        worktrees: [workWt],
+        selectedId: "corral/hulling",
+        changes: { base: "main", files: [] },
+        sessions: new Map([["corral/hulling", runningSession]]),
+        sessionMgr: { submitTo: vi.fn() } as never,
+      });
+      render(<ChangesPane />);
+      expect(screen.getByRole("button", { name: /Review/ })).toBeEnabled();
+    });
+
+    it("is disabled only while the request is in flight", () => {
+      useStore.setState({
+        worktrees: [workWt],
+        selectedId: "corral/hulling",
+        changes: { base: "main", files: [] },
+        reviewingIds: new Set(["corral/hulling"]),
+      });
+      render(<ChangesPane />);
+      expect(screen.getByRole("button", { name: /Review/ })).toBeDisabled();
+    });
+
+    it("hides itself when the branch has no work to review", () => {
+      useStore.setState({
+        worktrees: [wt],
+        selectedId: "corral/hulling",
+        changes: { base: "main", files: [] },
+        sessions: new Map([["corral/hulling", runningSession]]),
+      });
+      render(<ChangesPane />);
+      expect(
+        screen.queryByRole("button", { name: /Review/ }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("asks the agent to review on click", async () => {
+      const submitTo = vi.fn(async () => true);
+      useStore.setState({
+        worktrees: [workWt],
+        selectedId: "corral/hulling",
+        changes: { base: "main", files: [] },
+        sessions: new Map([["corral/hulling", runningSession]]),
+        sessionMgr: { submitTo } as never,
+      });
+      vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+        if (cmd === "review_scope")
+          return { base: "main", merge_base: null, files: [] };
+        if (cmd === "save_text_attachment") return "/tmp/review.md";
+        return undefined;
+      });
+      render(<ChangesPane />);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /Review/ }));
+      });
+      expect(invoke).toHaveBeenCalledWith("review_scope", {
+        project: "corral",
+        feature: "hulling",
+      });
+      expect(submitTo).toHaveBeenCalled();
+    });
+  });
+
   it("shows nothing when no worktree is selected", () => {
     render(<ChangesPane />);
     expect(

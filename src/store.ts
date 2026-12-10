@@ -220,6 +220,10 @@ export interface AppState {
    * newer tasks from stale async cleanup; kind and progress fields determine
    * whether a wait means clarification or actual completion. */
   preparingPr: Map<string, PrPreparation>;
+  /** Worktrees with a self-review prompt being assembled and sent — the
+   * double-click guard for the Changes header's Code review action, same
+   * shape as `mergingPrIds`. */
+  reviewingIds: Set<string>;
   /** Live CI check-run status for a worktree's open PR, keyed like `wtId`.
    * Populated by `fetchPrChecks` in `lib/checks.ts`; polled while any check
    * is pending by `usePrChecksPolling` (only for the active/focused
@@ -332,6 +336,7 @@ export const useStore = create<AppState>(() => ({
   prDetailsRefreshing: new Set(),
   prDetailsParked: new Set(),
   preparingPr: new Map(),
+  reviewingIds: new Set(),
   checksByWtId: new Map(),
   fetchedChecksIds: new Set(),
   mergingPrIds: new Set(),

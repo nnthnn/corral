@@ -914,11 +914,17 @@ fn merge_base_for_onto(dir: &Path, onto: &str) -> Result<String> {
 pub struct BranchChanges {
     /// The base branch compared against, if one was detected.
     pub base: Option<String>,
+    /// The fork point everything was diffed from (`git merge-base <onto>
+    /// HEAD`), when there was one. Exposed so callers that need to *name* the
+    /// diff (the review prompt) don't have to re-derive it — a base branch
+    /// name doesn't name a diff.
+    pub merge_base: Option<String>,
     pub files: Vec<ChangedFile>,
 }
 
 pub fn branch_changes(dir: &Path) -> Result<BranchChanges> {
     let diff_base = resolve_diff_base(dir)?;
+    let merge_base = diff_base.as_ref().map(|(_, mb)| mb.clone());
     let mut files;
     let counts;
     match &diff_base {
@@ -1021,6 +1027,7 @@ pub fn branch_changes(dir: &Path) -> Result<BranchChanges> {
     files.sort_by(|a, b| crate::natural::compare(&a.path, &b.path));
     Ok(BranchChanges {
         base: diff_base.map(|(base, _)| base),
+        merge_base,
         files,
     })
 }
@@ -1247,7 +1254,7 @@ fn last_commit_info(dir: &Path) -> Option<(String, i64)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -1522,6 +1529,14 @@ mod tests {
     /// Real `git` integration tests for [`status`]'s added/removed line
     /// counts, which exercise `working_tree_counts`'s staged/unstaged
     /// `numstat` skip-when-empty optimization end to end.
+    /// A repo on `main` with one commit, so other modules can build a branch
+    /// off it and test diff-with-base helpers (`review::scope`).
+    pub(crate) fn init_repo_with_branch(branch: &str) -> tempfile::TempDir {
+        let dir = init_repo();
+        run_git(dir.path(), &["checkout", "--quiet", "-b", branch]);
+        dir
+    }
+
     fn init_repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         run_git(dir.path(), &["init", "--quiet", "--initial-branch=main"]);

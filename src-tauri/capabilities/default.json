@@ -31,6 +31,7 @@
     "allow-list-worktrees",
     "allow-set-worktree-note",
     "allow-branch-changes",
+    "allow-review-scope",
     "allow-file-diff",
     "allow-is-image-file",
     "allow-revert-file",
