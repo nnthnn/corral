@@ -17,9 +17,12 @@ uuid = { workspace = true }
 tracing = { workspace = true }
 base64 = { workspace = true }
 globset = "0.4"
+natord = "1"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 ignore = "0.4"
 notify = "8"
 ureq = { version = "3", features = ["json"] }
+toml = "1"
 url = "2"
 
 # Linux is used for `PR_SET_PDEATHSIG` (caffeinate); macOS/all-unix for the

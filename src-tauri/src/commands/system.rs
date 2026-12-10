@@ -245,9 +245,9 @@ pub fn platform_defaults() -> PlatformDefaults {
 }
 
 /// Total resident memory (RSS) of this process and all its descendants, in
-/// bytes — `None` on platforms without a process-tree walk wired up yet
-/// (see `corral_core::process`). Polled by the sidebar header to answer "is
-/// this eating my RAM" across parallel agents.
+/// bytes, or `None` when the process snapshot fails (see
+/// `corral_core::process`). Polled by the sidebar header to answer "is this
+/// eating my RAM" across parallel agents.
 #[tauri::command]
 pub fn memory_usage() -> Option<u64> {
     corral_core::process::total_rss_bytes()

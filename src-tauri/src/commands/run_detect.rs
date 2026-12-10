@@ -5,15 +5,20 @@
 //! `pyproject.toml` script entry. First match wins; nothing here actually
 //! runs any of these commands, so a wrong guess is just a wrong prefill the
 //! user can edit before clicking Run.
+//!
+//! The manifest reads themselves live in `corral_core::detect`, shared with
+//! `run_targets`; this module only turns them into a command line.
 
 use std::path::Path;
+
+use corral_core::detect;
 
 /// Best-effort guess at this project's dev/run command, or `None` if
 /// nothing recognizable was found. See module docs for the detection order.
 pub(crate) fn detect_run_command(cwd: &Path) -> Option<String> {
     detect_from_package_json(cwd)
         .or_else(|| detect_from_cargo_toml(cwd))
-        .or_else(|| detect_from_pyproject(cwd))
+        .or_else(|| detect::pyproject_script(cwd))
 }
 
 /// Which package manager a project uses, inferred from its lockfile. Shared
@@ -61,53 +66,21 @@ impl PackageManager {
 }
 
 fn detect_from_package_json(cwd: &Path) -> Option<String> {
-    let contents = std::fs::read_to_string(cwd.join("package.json")).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&contents).ok()?;
-    let scripts = value.get("scripts")?.as_object()?;
-    let script = if scripts.contains_key("dev") {
-        "dev"
-    } else if scripts.contains_key("start") {
-        "start"
-    } else {
-        return None;
-    };
+    let scripts = detect::package_scripts(cwd)?;
+    let script = ["dev", "start"]
+        .into_iter()
+        .find(|name| scripts.contains_key(*name))?;
     Some(PackageManager::detect(cwd).run_command(script))
 }
 
+/// A virtual workspace root has nothing to run (see
+/// [`detect::is_virtual_cargo_workspace`]), so it's skipped rather than
+/// offering a `cargo run` that can only fail.
 fn detect_from_cargo_toml(cwd: &Path) -> Option<String> {
-    cwd.join("Cargo.toml")
-        .is_file()
-        .then(|| "cargo run".to_string())
-}
-
-/// Naive section scan, not a real TOML parser: looks for a
-/// `[project.scripts]` or `[tool.poetry.scripts]` table and a `dev`/`start`
-/// key inside it. Returns the key itself as the command (e.g. `dev`) — this
-/// assumes the script is already installed on `PATH` (e.g. via `pip install
-/// -e .` or `poetry install`), which corral has no way to verify; a wrong
-/// guess is just a wrong prefill the user can overwrite.
-fn detect_from_pyproject(cwd: &Path) -> Option<String> {
-    let contents = std::fs::read_to_string(cwd.join("pyproject.toml")).ok()?;
-    let mut in_scripts_section = false;
-    for line in contents.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            in_scripts_section =
-                trimmed == "[project.scripts]" || trimmed == "[tool.poetry.scripts]";
-            continue;
-        }
-        if !in_scripts_section {
-            continue;
-        }
-        let Some((key, _)) = trimmed.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        if key == "dev" || key == "start" {
-            return Some(key.to_string());
-        }
+    if detect::is_virtual_cargo_workspace(cwd) || !cwd.join("Cargo.toml").is_file() {
+        return None;
     }
-    None
+    Some("cargo run".to_string())
 }
 
 #[cfg(test)]
@@ -146,6 +119,20 @@ mod tests {
     }
 
     #[test]
+    fn prefers_dev_over_start() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("package.json"),
+            r#"{"scripts": {"start": "a", "dev": "b"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            detect_run_command(dir.path()),
+            Some("npm run dev".to_string())
+        );
+    }
+
+    #[test]
     fn uses_yarn_when_yarn_lock_present() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
@@ -165,6 +152,17 @@ mod tests {
             detect_run_command(dir.path()),
             Some("cargo run".to_string())
         );
+    }
+
+    #[test]
+    fn skips_a_virtual_cargo_workspace_root() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"a\", \"b\"]\n",
+        )
+        .unwrap();
+        assert_eq!(detect_run_command(dir.path()), None);
     }
 
     #[test]
@@ -191,6 +189,37 @@ mod tests {
             detect_run_command(dir.path()),
             Some("cargo run".to_string())
         );
+    }
+
+    #[test]
+    fn a_package_json_without_scripts_falls_through_to_cargo() {
+        // The same fall-through, from the other reason `package_scripts`
+        // returns `None`: no `scripts` object at all.
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("package.json"), r#"{"name": "x"}"#).unwrap();
+        fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"x\"").unwrap();
+        assert_eq!(
+            detect_run_command(dir.path()),
+            Some("cargo run".to_string())
+        );
+    }
+
+    #[test]
+    fn a_package_json_above_a_virtual_workspace_root_gets_no_prefill() {
+        // `cargo run` would fail at the virtual root, and the package.json
+        // has nothing runnable either, so there is no prefill to offer.
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("package.json"),
+            r#"{"scripts": {"build": "tsc"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"a\"]\n",
+        )
+        .unwrap();
+        assert_eq!(detect_run_command(dir.path()), None);
     }
 
     #[test]

@@ -49,7 +49,7 @@ corral/
 │   │   ├── names.rs                # auto-picked placeholder feature names
 │   │   ├── settings.rs             # user app preferences (disk-persisted)
 │   │   ├── bin.rs                  # resolve agent CLIs on PATH + the bundled `corral` CLI
-│   │   ├── process.rs              # sum RSS across the process tree (from /proc)
+│   │   ├── process.rs              # sum RSS across the process tree (sysinfo)
 │   │   ├── natural.rs              # numeric-aware string ordering
 │   │   ├── json_store.rs           # shared JSON-blob-on-disk primitives
 │   │   ├── keyed_store.rs          # generic keyed JSON store (~/.local/share/corral)
@@ -300,8 +300,8 @@ manual build is where it shows up.
 There is deliberately **no macOS job in `ci.yml`**: it would never run, and a
 green check that silently means "macOS was never compiled" is worse than none.
 `cfg(target_os = "macos")` code is therefore only compiled when someone builds
-on a Mac — keep that in mind when touching `process.rs`, `caffeinate.rs`, or
-`shell_env.rs`. That gap has already hidden real breaks: `corral-core` linked
+on a Mac — keep that in mind when touching `caffeinate.rs` or `shell_env.rs`.
+That gap has already hidden real breaks: `corral-core` linked
 tokio only for Linux, so `secret::tests` failed to compile on macOS; and
 `settings::tests` once installed a mock with `keyring_core::set_default_store`,
 which the keyring backend never consulted, so the test silently used the real
@@ -381,7 +381,8 @@ see: matching was a plain substring, so killing session `abc` also killed
   (see the `getter!` note below). Synchronous **and still wrong** — next
   candidates, all of which do real I/O inline: `branch_changes`, `file_diff`,
   `revert_file`, `list_worktree_dir`, `read_worktree_file`, `send_notification`
-  (blocking DBus), `memory_usage` (polled `/proc` walk), `save_pasted_image`,
+  (blocking DBus), `memory_usage` (polled `sysinfo` process-tree walk),
+  `save_pasted_image`,
   `save_text_attachment`, `resolve_run_command`, `list_run_targets`.
 - **Clearing per-worktree state goes through
   `worktree::clear_worktree_state(keys)`.** All three stores (session ids,
@@ -511,10 +512,26 @@ see: matching was a plain substring, so killing session `abc` also killed
   webkit2gtk-only, so it's `#[cfg(all(not(dev), target_os = "linux"))]` (and
   the Linux webview gets `WebviewUrl::External` while dev/macOS use the normal
   `WebviewUrl::App`). The sleep inhibitor (`systemd-inhibit` vs `caffeinate`)
-  and the process-tree RSS walk (`/proc` vs a `ps` snapshot) are likewise
-  per-platform. The `[patch.crates-io]` tauri/wry forks can't be target-gated
+  is likewise per-platform. The process-tree RSS walk is not: `process.rs`
+  uses `sysinfo` on both OSes with no `cfg`, so unlike the other two it can't
+  hide a macOS-only compile break (it carries its own Linux caveat, below).
+  The `[patch.crates-io]` tauri/wry forks can't be target-gated
   (Cargo has no per-target `[patch]`), so they apply everywhere, but their
   fixes are Linux-only at runtime.
+- **`sysinfo` lists Linux threads as processes, so don't sum `processes()`
+  blindly.** Every `/proc/<tid>` becomes its own `Process` whose `parent()` is
+  the *thread group leader* and whose `memory()` is the **whole process's**
+  RSS (sysinfo's `get_proc_and_tasks` inserts one entry per thread). Two
+  consequences for anything that walks the process table: summing every
+  reachable pid counts a process once per thread it has, and `tasks()` holds
+  only a leader's *threads* (never its child processes), so it is not a
+  substitute for following `parent`. `corral_core::process` walks `parent`
+  links — which reaches both real children and the leader's threads — but
+  sums only entries whose `thread_kind()` is `None`, so each process counts
+  once for its leader's RSS. macOS/Windows have no per-thread entries, so the
+  same code is correct there. Don't "simplify" it to an unfiltered sum: on
+  Linux that still passes a naive `> 0` test while inflating the total by
+  (thread count × RSS).
 - **A GUI-launched corral doesn't inherit the user's shell environment.**
   macOS apps started from Finder/Dock/`open` get launchd's minimal env, not
   `~/.zprofile`/`~/.zshrc` — so `PATH` has no Homebrew/pnpm/nvm entries and

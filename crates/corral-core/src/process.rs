@@ -2,136 +2,246 @@
 //!
 //! "Is this eating my RAM?" is a real question when several parallel agent
 //! sessions are running, so the sidebar header shows corral's own + all child
-//! processes' RSS. Linux exposes per-process RSS as `VmRSS` (in kB) in
-//! `/proc/<pid>/status`, and each process's direct children in
-//! `/proc/<pid>/task/<pid>/children`, so the whole tree can be summed without
-//! spawning any subprocess or linking against platform APIs.
+//! processes' RSS.
 //!
-//! macOS has no `/proc`; there the whole system is sampled with a single
-//! `ps -A -o pid=,ppid=,rss=` call and the tree is walked from that snapshot.
+//! This used to walk `/proc` by hand on Linux (a `VmRSS:` read plus a
+//! `task/<pid>/children` read per process) and shell out to `ps -A` on macOS.
+//! `sysinfo` does the same walk through each platform's own API — no
+//! subprocess, no `/proc` parsing, and one code path instead of one per OS.
+//!
+//! Linux needs one correction sysinfo doesn't make for us: every thread is
+//! also a `Process` entry in its own right (`get_proc_and_tasks` inserts one
+//! per `/proc/<tid>`), with `parent` set to the thread group leader and
+//! `memory()` reporting the **whole process's** RSS. So a naive walk that
+//! sums every reachable pid counts each process once per thread it has. The
+//! walk here reaches threads too (they're the leader's children as far as
+//! `parent` is concerned) but only *sums* entries that aren't threads — see
+//! [`is_thread`].
 
-/// Resident set size of `pid` in kilobytes, from the `VmRSS:` line of
-/// `/proc/<pid>/status` — or `None` if the process has exited or the file
-/// can't be read.
-#[cfg(target_os = "linux")]
-fn rss_kb(pid: u32) -> Option<u64> {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    for line in status.lines() {
-        if let Some(rest) = line.strip_prefix("VmRSS:") {
-            // Format: "VmRSS:\t  12345 kB" — parse the number, tolerating the
-            // trailing unit and any surrounding whitespace.
-            return rest.trim().trim_end_matches("kB").trim().parse().ok();
+use std::collections::HashSet;
+
+use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System};
+
+/// Sum of this process's and every descendant's RSS, in bytes, or `None` if
+/// the snapshot fails (or sysinfo can't enumerate processes on this platform).
+pub fn total_rss_bytes() -> Option<u64> {
+    total_rss_bytes_from(&snapshot()?)
+}
+
+/// A fresh process snapshot with resident memory filled in.
+fn snapshot() -> Option<System> {
+    let mut sys = System::new().ok()?;
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_memory(),
+    );
+    Some(sys)
+}
+
+/// This process's pid within `sys`, or `None` if the snapshot doesn't contain
+/// it — which is "unknown" rather than "zero", so callers report it as a
+/// failure instead of a misleadingly small number.
+fn this_pid_in(sys: &System) -> Option<Pid> {
+    let pid = sysinfo::get_current_pid().ok()?;
+    sys.process(pid).map(|_| pid)
+}
+
+/// [`total_rss_bytes`]'s logic against an existing snapshot: the sum of this
+/// process's and every descendant's RSS, in bytes.
+///
+/// Taking the snapshot as a parameter is what lets a test read its own
+/// `own`/thread counts from the *same* snapshot this sums, so the comparison
+/// can't drift between two reads — and, crucially, lets the test exercise the
+/// real implementation instead of a copy of it. `None` when this process isn't
+/// in the snapshot (see [`this_pid_in`]).
+fn total_rss_bytes_from(sys: &System) -> Option<u64> {
+    let this_pid = this_pid_in(sys)?;
+
+    // A process's `memory()` already includes its threads' pages, so only
+    // non-thread entries are summed; threads are still *walked through*,
+    // because on Linux a thread's own children hang off the thread.
+    Some(
+        tree_pids(sys, this_pid)
+            .into_iter()
+            .filter_map(|pid| sys.process(pid))
+            .filter(|process| !is_thread(process))
+            .fold(0u64, |total, process| {
+                total.saturating_add(process.memory())
+            }),
+    )
+}
+
+/// Whether `process` is really a thread of another process rather than a
+/// process of its own. `thread_kind()` is set for exactly sysinfo's per-thread
+/// entries (Linux); macOS and Windows have no such entries, so this is
+/// always `false` there and needs no `cfg`.
+fn is_thread(process: &Process) -> bool {
+    process.thread_kind().is_some()
+}
+
+/// Every pid reachable from `root` by following `parent` links.
+///
+/// This deliberately does *not* consult [`Process::tasks`]: on Linux a
+/// leader's `tasks` hold only its own threads (never its child processes), and
+/// those threads are already reachable through `parent == leader`, so using
+/// both would just add duplicate edges. Following `parent` is what works
+/// uniformly on all three platforms.
+///
+/// Iterative (explicit stack) so a deep tree can't overflow the call stack,
+/// and `seen` keeps a malformed parent link from looping forever and stops a
+/// pid being stacked twice.
+fn tree_pids(sys: &System, root: Pid) -> HashSet<Pid> {
+    // pid -> parent, built once so the walk doesn't rescan the whole process
+    // table per node.
+    let mut edges: Vec<(Pid, Pid)> = Vec::with_capacity(sys.processes().len());
+    for process in sys.processes().values() {
+        if let Some(parent) = process.parent() {
+            edges.push((process.pid(), parent));
         }
     }
-    None
-}
 
-/// Direct children of `pid`, parsed from `/proc/<pid>/task/<pid>/children`.
-/// Returns an empty list on any failure (e.g. the process exited mid-walk).
-#[cfg(target_os = "linux")]
-fn child_pids(pid: u32) -> Vec<u32> {
-    std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
-        .map(|s| {
-            s.split_whitespace()
-                .filter_map(|p| p.parse().ok())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Sum of this process's and every descendant's RSS, in bytes. Iterative
-/// (explicit stack) so a deep process tree can't overflow the call stack.
-/// Individual processes that vanish mid-walk (a child exits between being
-/// listed and read) are skipped rather than failing the whole sum.
-#[cfg(target_os = "linux")]
-pub fn total_rss_bytes() -> Option<u64> {
-    let mut total_kb = 0u64;
-    let mut stack = vec![std::process::id()];
+    let mut seen = HashSet::with_capacity(edges.len());
+    let mut stack = vec![root];
     while let Some(pid) = stack.pop() {
-        if let Some(kb) = rss_kb(pid) {
-            total_kb = total_kb.saturating_add(kb);
-        }
-        stack.extend(child_pids(pid));
-    }
-    Some(total_kb.saturating_mul(1024))
-}
-
-/// macOS: one `ps` snapshot for the whole system (`pid`, parent `pid`, RSS in
-/// kB), then the same descendant walk as the Linux implementation. One
-/// subprocess per poll rather than one per process — this runs once per poll
-/// from the sidebar, not in a hot loop.
-#[cfg(target_os = "macos")]
-pub fn total_rss_bytes() -> Option<u64> {
-    use std::collections::HashMap;
-
-    let output = std::process::Command::new("ps")
-        .args(["-A", "-o", "pid=,ppid=,rss="])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-
-    // pid -> (ppid, rss_kb). Any line that doesn't parse is skipped rather
-    // than failing the whole read: the table is a snapshot, so a process can
-    // exit between being listed and being walked, exactly as on Linux.
-    let mut processes: HashMap<u32, (u32, u64)> = HashMap::new();
-    for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let mut fields = line.split_whitespace();
-        let (Some(pid), Some(ppid), Some(rss)) = (fields.next(), fields.next(), fields.next())
-        else {
+        if !seen.insert(pid) {
             continue;
-        };
-        let (Ok(pid), Ok(ppid), Ok(rss)) =
-            (pid.parse::<u32>(), ppid.parse::<u32>(), rss.parse::<u64>())
-        else {
-            continue;
-        };
-        processes.insert(pid, (ppid, rss));
-    }
-
-    let this_pid = std::process::id();
-    if !processes.contains_key(&this_pid) {
-        // `ps` succeeded but we're somehow missing from its own snapshot —
-        // report "unknown" rather than a misleadingly small number.
-        return None;
-    }
-
-    let mut total_kb = 0u64;
-    let mut stack = vec![this_pid];
-    while let Some(pid) = stack.pop() {
-        if let Some(&(_, rss)) = processes.get(&pid) {
-            total_kb = total_kb.saturating_add(rss);
         }
         stack.extend(
-            processes
+            edges
                 .iter()
-                .filter(|(_, (ppid, _))| *ppid == pid)
+                .filter(|(_, parent)| *parent == pid)
                 .map(|(child, _)| *child),
         );
     }
-    Some(total_kb.saturating_mul(1024))
-}
-
-/// No cheap process-tree walk wired up on this platform, so the sidebar's
-/// memory readout is simply hidden.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn total_rss_bytes() -> Option<u64> {
-    None
+    seen
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn total_rss_bytes_is_nonzero_and_at_least_this_process() {
-        // The current test process has a nonzero RSS, so the walk must at
-        // least cover it (can't assert an exact value — RSS is inherently
-        // racy and machine-dependent).
-        let bytes = super::total_rss_bytes();
-        if cfg!(any(target_os = "linux", target_os = "macos")) {
-            assert!(bytes.unwrap() > 0);
-        } else {
-            assert!(bytes.is_none());
+    fn total_rss_bytes_covers_at_least_this_process() {
+        // RSS is inherently racy and machine-dependent, so the exact total
+        // can't be asserted. Read the baseline *before* the call — a later
+        // reading races the walk's own allocation.
+        let own = own_rss_bytes();
+        let bytes = super::total_rss_bytes().expect("the walk must produce a total");
+        assert!(
+            bytes >= own,
+            "tree total ({bytes}) must cover this process's own RSS ({own})"
+        );
+    }
+
+    #[test]
+    fn a_threads_rss_is_counted_once_per_process() {
+        // Guards the Linux over-count: sysinfo lists each thread as its own
+        // process reporting the *whole* process's RSS, so a walk that sums
+        // every reachable pid counts this process once per thread (+ 1 for
+        // itself). Compare this process's own entry against its thread count:
+        // the sum must stay well under `own * (threads + 1)`.
+        //
+        // `own` and `summed` come from ONE snapshot (the production logic,
+        // [`total_rss_bytes_from`], is handed the same `sys` the counts are
+        // read from), so the ratio can't drift between two reads — which is
+        // why this is a ratio rather than an absolute total.
+        //
+        // **This only proves anything on Linux.** On macOS/Windows threads are
+        // not listed as processes at all, so nothing can be double-counted;
+        // that case skips loudly below rather than passing silently.
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_millis(500)))
+            })
+            .collect();
+
+        // Give the threads time to be visible in the kernel's task list before
+        // the snapshot: on a loaded machine a just-spawned thread can be
+        // missing from the first read, which would make this test pass by
+        // measuring nothing (the exact failure mode it is written to avoid).
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        let sys = snapshot().expect("a process snapshot");
+        let me = this_pid_in(&sys).expect("this process must be in its own snapshot");
+        let own = sys.process(me).map(Process::memory).unwrap_or(0);
+        let thread_entries = sys
+            .processes()
+            .values()
+            .filter(|p| p.parent() == Some(me) && is_thread(p))
+            .count();
+        // The production sum itself — not a re-implementation of it. If the
+        // thread filter in `total_rss_bytes_from` were ever removed, this is
+        // the assertion that would catch it.
+        let summed = total_rss_bytes_from(&sys).expect("the walk must produce a total");
+
+        for thread in threads {
+            thread.join().unwrap();
         }
+
+        assert!(own > 0, "this process's own RSS must be readable");
+
+        if thread_entries == 0 {
+            // Threads aren't listed as processes here (macOS/Windows), so the
+            // over-count is impossible and there is nothing to guard. Skipping
+            // loudly is honest: a silent pass would claim coverage it lacks.
+            eprintln!("skip: this platform does not list threads as processes");
+            return;
+        }
+
+        // The double-count is `own` once per thread entry. The bound sits
+        // between that and the near-1x a correct walk gives, with room for a
+        // handful of real descendants of the test binary.
+        assert!(
+            summed < own.saturating_mul(5),
+            "sum ({summed}) is {:.1}x this process's RSS ({own}) with {thread_entries} thread \
+             entries — threads look double-counted",
+            summed as f64 / own as f64
+        );
+    }
+
+    #[test]
+    fn the_walk_includes_a_spawned_child() {
+        // A child corral spawns (an agent, here a stand-in) must be counted;
+        // this is what the old `/proc`-children walk existed to guarantee.
+        // There is no portable way to assert the *leader vs thread* distinction,
+        // since `tasks()` is empty off Linux; that is what the total-based test
+        // above covers instead.
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .expect("spawn a stand-in child");
+        let child_pid = Pid::from_u32(child.id());
+
+        let found = (|| {
+            for _ in 0..50 {
+                let mut sys = System::new().unwrap();
+                sys.refresh_processes_specifics(
+                    ProcessesToUpdate::All,
+                    true,
+                    ProcessRefreshKind::nothing().with_memory(),
+                );
+                if tree_pids(&sys, sysinfo::get_current_pid().unwrap()).contains(&child_pid) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            false
+        })();
+
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            found,
+            "the descendant walk must reach a directly spawned child"
+        );
+    }
+
+    fn own_rss_bytes() -> u64 {
+        let sys = snapshot().expect("a process snapshot");
+        this_pid_in(&sys)
+            .and_then(|pid| sys.process(pid))
+            .map(Process::memory)
+            .unwrap_or(0)
     }
 }
