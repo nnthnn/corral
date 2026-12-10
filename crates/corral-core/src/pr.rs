@@ -3,16 +3,21 @@
 //! Reads the current state (`open`, `merged`, or `closed`) and metadata (number, URL,
 //! draft status) of the PR associated with the worktree's branch, together with
 //! that same PR's title/body/review decision/comments, in **one** `gh pr view`
-//! round trip — see [`read_pr`]. Shells out to `gh` the same way `git.rs`
+//! round trip. Inline review comments are read separately — see [`read_pr`].
+//! Shells out to `gh` the same way `git.rs`
 //! shells out to `git` — `gh` owns auth (`gh auth login`), corral just drives
 //! it.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::checks::{self, GhAuthor, GhComment, GhPrDetailsWithComments, GhReview, PrDetails};
+use crate::checks::{
+    self, GhAuthor, GhComment, GhPrDetailsWithComments, GhReview, PrComment, PrCommentLocation,
+    PrDetails,
+};
 use crate::error::{Error, Result};
 
 /// A PR's lifecycle state as GitHub reports it. Authoritative for "was this
@@ -171,7 +176,8 @@ fn same_lineage(dir: &Path, head: &str) -> bool {
 }
 
 /// The current branch's PR in `dir`, if one has ever been opened for it —
-/// status and details from **one** `gh pr view`. `Ok(None)` means either "no
+/// status and details from **one** `gh pr view`, supplemented by inline review
+/// comments from `gh api`. `Ok(None)` means either "no
 /// PR exists yet" or "the PR GitHub has for this branch name belongs to a
 /// *different* branch" — a reused branch name would otherwise inherit a
 /// long-merged PR's state (see [`same_lineage`]).
@@ -202,9 +208,8 @@ pub fn read_pr_status(dir: &Path) -> Result<Option<PrRead>> {
     read_pr_impl(dir, false)
 }
 
-/// The one `gh pr view` both readers issue. `with_details` picks the field
-/// list; nothing else differs, so the status-only read can't drift from the
-/// full one.
+/// Both readers use `gh pr view` for status and lineage. Only the details read
+/// asks for the extra fields and follows up for inline comments.
 fn read_pr_impl(dir: &Path, with_details: bool) -> Result<Option<PrRead>> {
     // The status fields every caller needs, plus the details block only a
     // details-capable caller asked for (see `read_pr_status`'s doc comment).
@@ -234,7 +239,7 @@ fn read_pr_impl(dir: &Path, with_details: bool) -> Result<Option<PrRead>> {
         });
     }
     let stdout = String::from_utf8(output.stdout)?;
-    let (info, head_ref_oid, details) = pr_view_from_json(&stdout)?;
+    let (info, head_ref_oid, mut details) = pr_view_from_json(&stdout)?;
     if let Some(head) = head_ref_oid.as_deref()
         && !same_lineage(dir, head)
     {
@@ -244,7 +249,127 @@ fn read_pr_impl(dir: &Path, with_details: bool) -> Result<Option<PrRead>> {
         );
         return Ok(None);
     }
+    if with_details && let Err(err) = read_inline_comments(dir, &info, &mut details) {
+        tracing::warn!(
+            "read_pr: could not read inline comments for PR #{}: {err}",
+            info.number
+        );
+    }
     Ok(Some(PrRead { info, details }))
+}
+
+#[derive(Deserialize)]
+struct GhInlineComment {
+    pull_request_review_id: u64,
+    user: Option<GhAuthor>,
+    body: String,
+    created_at: String,
+    html_url: String,
+    path: String,
+    line: Option<u64>,
+    original_line: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct GhRestReview {
+    id: u64,
+    node_id: String,
+    user: Option<GhAuthor>,
+    body: String,
+    submitted_at: Option<String>,
+    state: String,
+    html_url: String,
+}
+
+fn read_inline_comments(dir: &Path, info: &PrInfo, details: &mut PrDetails) -> Result<()> {
+    // The PR URL identifies the base repository even when the worktree is on a fork.
+    let url = url::Url::parse(&info.url).map_err(|err| Error::Gh {
+        command: "gh pr view".into(),
+        stderr: format!("Invalid pull request URL: {err}"),
+    })?;
+    let Some((repo, _)) = url.path().trim_start_matches('/').rsplit_once("/pull/") else {
+        return Ok(());
+    };
+    let Some(host) = url.host_str() else {
+        return Ok(());
+    };
+    let endpoint = format!("repos/{repo}/pulls/{}", info.number);
+    let inline = gh_api_pages(dir, host, &format!("{endpoint}/comments?per_page=100"))?;
+    if inline.is_empty() {
+        return Ok(());
+    }
+    let reviews = gh_api_pages(dir, host, &format!("{endpoint}/reviews?per_page=100"))?;
+    group_inline_comments(&mut details.comments, inline, reviews);
+    Ok(())
+}
+
+fn gh_api_pages<T: DeserializeOwned>(dir: &Path, host: &str, endpoint: &str) -> Result<Vec<T>> {
+    let output = Command::new("gh")
+        .args(["api", "--hostname", host, "--paginate", "--slurp", endpoint])
+        .current_dir(dir)
+        .output()?;
+    if !output.status.success() {
+        return Err(Error::Gh {
+            command: format!("gh api {endpoint}"),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().into(),
+        });
+    }
+    let pages: Vec<Vec<T>> = serde_json::from_slice(&output.stdout)?;
+    Ok(pages.into_iter().flatten().collect())
+}
+
+fn group_inline_comments(
+    comments: &mut Vec<PrComment>,
+    inline: Vec<GhInlineComment>,
+    reviews: Vec<GhRestReview>,
+) {
+    let mut by_review: HashMap<u64, Vec<PrComment>> = HashMap::new();
+    for comment in inline {
+        by_review
+            .entry(comment.pull_request_review_id)
+            .or_default()
+            .push(PrComment {
+                id: comment.html_url.clone(),
+                author: comment.user.map_or_else(String::new, |user| user.login),
+                body: comment.body,
+                created_at: comment.created_at,
+                url: comment.html_url,
+                review_state: String::new(),
+                location: Some(PrCommentLocation {
+                    path: comment.path,
+                    line: comment.line.or(comment.original_line),
+                }),
+                inline_comments: Vec::new(),
+            });
+    }
+    for review in reviews {
+        let Some(mut inline_comments) = by_review.remove(&review.id) else {
+            continue;
+        };
+        inline_comments.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        let id = format!("review:{}", review.node_id);
+        if let Some(comment) = comments.iter_mut().find(|comment| comment.id == id) {
+            comment.url = review.html_url;
+            comment.inline_comments = inline_comments;
+        } else if let Some(submitted_at) = review.submitted_at {
+            comments.push(PrComment {
+                id,
+                author: review.user.map_or_else(String::new, |user| user.login),
+                body: review.body,
+                created_at: submitted_at,
+                url: review.html_url,
+                review_state: review.state,
+                location: None,
+                inline_comments,
+            });
+        }
+    }
+    comments.extend(by_review.into_values().flatten());
+    comments.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
 }
 
 #[cfg(test)]
@@ -260,6 +385,49 @@ mod tests {
         format!(
             r###"{{"number":42,"url":"https://github.com/x/y/pull/42","state":"{state}","isDraft":{is_draft}{head},"title":"Add feature","body":"## Summary","author":{{"login":"octocat"}},"reviewDecision":"APPROVED","comments":[],"reviews":[]}}"###
         )
+    }
+
+    #[test]
+    fn inline_comments_attach_to_their_review_even_without_a_summary() {
+        let (_, _, mut details) = pr_view_from_json(
+            r#"{"number":42,"url":"https://github.com/x/y/pull/42","state":"OPEN","isDraft":false,"reviews":[
+                {"id":"first","author":{"login":"bot"},"body":"One finding","state":"COMMENTED","submittedAt":"2026-11-18T00:00:00Z"},
+                {"id":"second","author":{"login":"bot"},"body":"","state":"COMMENTED","submittedAt":"2026-11-18T00:01:00Z"}
+            ]}"#,
+        )
+        .unwrap();
+        let inline = serde_json::from_str(
+            r#"[
+                {"pull_request_review_id":2,"user":{"login":"bot"},"body":"Second finding","created_at":"2026-11-18T00:01:00Z","html_url":"https://x/2","path":"src/b.rs","line":null,"original_line":12},
+                {"pull_request_review_id":1,"user":{"login":"bot"},"body":"First finding","created_at":"2026-11-18T00:00:00Z","html_url":"https://x/1","path":"src/a.rs","line":8,"original_line":7}
+            ]"#,
+        )
+        .unwrap();
+        let reviews = serde_json::from_str(
+            r#"[
+                {"id":1,"node_id":"first","user":{"login":"bot"},"body":"One finding","state":"COMMENTED","submitted_at":"2026-11-18T00:00:00Z","html_url":"https://x/review-1"},
+                {"id":2,"node_id":"second","user":{"login":"bot"},"body":"","state":"COMMENTED","submitted_at":"2026-11-18T00:01:00Z","html_url":"https://x/review-2"}
+            ]"#,
+        )
+        .unwrap();
+
+        group_inline_comments(&mut details.comments, inline, reviews);
+
+        assert_eq!(details.comments.len(), 2);
+        let first = &details.comments[0];
+        assert_eq!(first.body, "One finding");
+        assert_eq!(first.inline_comments[0].body, "First finding");
+        assert_eq!(
+            first.inline_comments[0].location.as_ref().unwrap().line,
+            Some(8)
+        );
+        let second = &details.comments[1];
+        assert!(second.body.is_empty());
+        assert_eq!(second.inline_comments[0].body, "Second finding");
+        assert_eq!(
+            second.inline_comments[0].location.as_ref().unwrap().line,
+            Some(12)
+        );
     }
 
     #[test]

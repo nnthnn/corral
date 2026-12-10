@@ -206,6 +206,8 @@ export interface PrComment {
    * (`APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`, `DISMISSED`) — reviews
    * with a body appear in the same timeline on github.com. */
   review_state: string;
+  location?: { path: string; line: number | null };
+  inline_comments?: PrComment[];
 }
 
 export interface PrReview {

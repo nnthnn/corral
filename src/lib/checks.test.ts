@@ -419,4 +419,34 @@ describe("addCommentsToChat", () => {
     expect(text).toContain("bob");
     expect(text).toContain("second");
   });
+
+  it("includes inline findings and their locations when sending reviews", () => {
+    const pasteToActive = vi.fn();
+    useStore.setState({ sessionMgr: { pasteToActive } as never });
+    addCommentsToChat([
+      {
+        id: "review:1",
+        author: "cursor",
+        body: "Found one issue",
+        created_at: "2026-07-15T00:00:00Z",
+        url: "https://x/review",
+        review_state: "COMMENTED",
+        inline_comments: [
+          {
+            id: "https://x/inline",
+            author: "cursor[bot]",
+            body: "Check signup routing",
+            created_at: "2026-07-15T00:00:00Z",
+            url: "https://x/inline",
+            review_state: "",
+            location: { path: "src/auth.ts", line: 311 },
+          },
+        ],
+      },
+    ]);
+    expect(pasteToActive).toHaveBeenCalledTimes(1);
+    const [text] = pasteToActive.mock.calls[0];
+    expect(text).toContain("Found one issue");
+    expect(text).toContain("src/auth.ts:311\n\nCheck signup routing");
+  });
 });

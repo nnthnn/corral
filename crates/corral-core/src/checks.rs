@@ -113,6 +113,16 @@ pub struct PrComment {
     /// with a body show up in the same timeline on github.com.
     #[serde(default)]
     pub review_state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<PrCommentLocation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline_comments: Vec<PrComment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrCommentLocation {
+    pub path: String,
+    pub line: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +255,8 @@ pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
             created_at: c.created_at,
             url: c.url,
             review_state: String::new(),
+            location: None,
+            inline_comments: Vec::new(),
         })
         .collect();
     comments.extend(
@@ -258,6 +270,8 @@ pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
                 created_at: r.submitted_at,
                 url: String::new(),
                 review_state: r.state,
+                location: None,
+                inline_comments: Vec::new(),
             }),
     );
     // Both timestamp fields are ISO 8601 UTC (`...Z`), so lexicographic order

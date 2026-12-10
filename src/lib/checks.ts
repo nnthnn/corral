@@ -204,12 +204,21 @@ export async function addCheckToChat(
  * bulk "Add all comments to chat" actions in `PrPane`. Multiple comments are
  * concatenated into a single paste rather than one paste per comment. */
 export function addCommentsToChat(comments: PrComment[]): void {
-  if (comments.length === 0) return;
+  const feedback = comments.flatMap((comment) =>
+    comment.inline_comments?.length
+      ? [...(comment.body.trim() ? [comment] : []), ...comment.inline_comments]
+      : [comment],
+  );
+  if (feedback.length === 0) return;
+  const body = (comment: PrComment) =>
+    comment.location
+      ? `${comment.location.path}${comment.location.line === null ? "" : `:${comment.location.line}`}\n\n${comment.body}`
+      : comment.body;
   const prompt =
-    comments.length === 1
-      ? `PR comment from ${comments[0].author}:\n\n${comments[0].body}\n\nPlease address this feedback.`
-      : `PR comments:\n\n${comments
-          .map((c) => `From ${c.author}:\n${c.body}`)
+    feedback.length === 1
+      ? `PR comment from ${feedback[0].author}:\n\n${body(feedback[0])}\n\nPlease address this feedback.`
+      : `PR comments:\n\n${feedback
+          .map((c) => `From ${c.author}:\n${body(c)}`)
           .join("\n\n")}\n\nPlease address this feedback.`;
   useStore.setState({ activeTab: "agent" });
   useStore.getState().sessionMgr?.pasteToActive(prompt);
