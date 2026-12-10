@@ -59,7 +59,7 @@ pub struct BrowserWindow {
 }
 
 struct State {
-    window: Option<WebviewWindow>,
+    window: Option<Arc<WebviewWindow>>,
     tabs: Vec<Tab>,
     focused: Option<String>,
     ui_ready: bool,
@@ -130,29 +130,34 @@ impl BrowserWindow {
     /// If the user closed the browser window, its child webviews are gone.
     /// Clear the inventory so the next `tabs.list`/command reflects reality.
     fn ensure_current_window(&self) -> bool {
-        {
-            let state = self.state();
-            let Some(window) = &state.window else {
+        loop {
+            let Some(window) = self.state().window.clone() else {
                 return false;
             };
-            // Do not use the manager lookup here: Tauri registers a freshly
-            // created window slightly after `build()` returns, so a new
-            // window can transiently be absent from `get_webview_window`.
-            // The stored handle itself tells us whether it was destroyed.
-            if window.is_visible().is_ok() {
+            // A fresh window may not be registered in Tauri's manager yet.
+            // Query the handle without the lock: the UI thread serving this
+            // query also takes the state lock in page-load callbacks.
+            let alive = window.is_visible().is_ok();
+            let mut state = self.state();
+            let Some(current) = &state.window else {
+                return false;
+            };
+            if !Arc::ptr_eq(current, &window) {
+                continue;
+            }
+            if alive {
                 return true;
             }
+            tracing::warn!(
+                "browser_window: clearing {} because its window was destroyed",
+                self.chrome_label
+            );
+            state.window = None;
+            state.tabs.clear();
+            state.focused = None;
+            state.ui_ready = false;
+            return false;
         }
-        tracing::warn!(
-            "browser_window: clearing {} because its window was destroyed",
-            self.chrome_label
-        );
-        let mut state = self.state();
-        state.window = None;
-        state.tabs.clear();
-        state.focused = None;
-        state.ui_ready = false;
-        false
     }
 
     pub fn state_json(&self) -> Value {
@@ -197,24 +202,10 @@ impl BrowserWindow {
             .emit_to(self.chrome_label.clone(), "browser-state", payload);
     }
 
-    fn ensure_window(&self) -> Result<WebviewWindow, BrowserError> {
+    fn ensure_window(&self) -> Result<(), BrowserError> {
         let _creating = self.creating.lock().unwrap_or_else(|e| e.into_inner());
-        {
-            let state = self.state();
-            if let Some(window) = &state.window
-                && window.is_visible().is_ok()
-            {
-                return Ok(window.clone());
-            }
-        }
-        // The window was closed (or never existed): its child webviews are
-        // gone too, so drop the stale inventory before recreating it.
-        {
-            let mut state = self.state();
-            state.window = None;
-            state.tabs.clear();
-            state.focused = None;
-            state.ui_ready = false;
+        if self.ensure_current_window() {
+            return Ok(());
         }
         let url = self.chrome_url()?;
         let window =
@@ -234,8 +225,8 @@ impl BrowserWindow {
             self.chrome_label,
             self.session
         );
-        self.state().window = Some(window.clone());
-        Ok(window)
+        self.state().window = Some(Arc::new(window));
+        Ok(())
     }
 
     fn chrome_url(&self) -> Result<Url, BrowserError> {
