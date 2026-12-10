@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
+import type { Settings } from "../types";
 import styles from "./SettingsForm.module.css";
 import { SettingsPanel } from "./SettingsPanel";
 
@@ -592,6 +593,59 @@ describe("SettingsPanel", () => {
     });
     await vi.waitFor(() =>
       expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("doesn't report edits on open, whatever the stored values look like", () => {
+    // Every way a stored value can differ from what the field shows used to
+    // read as an edit: `/open` shown as "Terminal", padding, a blank command
+    // standing in for "use PATH", or a number out of the field's range.
+    const stored: Partial<Settings> = {
+      editor_command: "",
+      terminal_command: "open",
+      worktrees_root: " ~/worktrees ",
+      harness: "opencode2",
+      opencode2_executable_path: " /usr/local/bin/opencode ",
+      extra_instructions: "  be careful.\n",
+      scrollback_kb: 32,
+      diff_font_size: 40,
+      linear_api_key_set: true,
+    };
+    const base = useStore.getState().settings;
+    for (const [key, value] of Object.entries(stored)) {
+      useStore.setState({
+        settingsOpen: true,
+        settings: { ...base, ...stored },
+      });
+      const { unmount } = render(<SettingsPanel />);
+      expect(
+        screen.queryByText("Unsaved changes"),
+        `${key} = ${JSON.stringify(value)}`,
+      ).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("round-trips the shown terminal name back to the stored command", async () => {
+    useStore.setState({
+      settingsOpen: true,
+      settings: {
+        ...useStore.getState().settings,
+        terminal_command: "open",
+      },
+    });
+    const save = vi.fn(async () => undefined);
+    mockInvoke({ save_settings: save });
+    render(<SettingsPanel />);
+
+    // The field says "Terminal"; saving without touching it must leave the
+    // stored `open` alone rather than writing the label.
+    expect(screen.getByLabelText("Terminal command")).toHaveValue("Terminal");
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    await vi.waitFor(() =>
+      expect(useStore.getState().settings.terminal_command).toBe("open"),
     );
   });
 

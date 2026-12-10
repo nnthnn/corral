@@ -97,6 +97,20 @@ function GroupHeading({
   );
 }
 
+/** The terminal command as the field shows it. The backend stores macOS's
+ * `open` as a bare command, but "open" reads as a verb, so the field says
+ * "Terminal". Paired with `storedTerminal`, so the two can't drift — a one-way
+ * rename here makes every open of Settings look like an unsaved edit. */
+const SHOWN_OPEN = "Terminal";
+
+function shownTerminal(command: string): string {
+  return command === "open" ? SHOWN_OPEN : command;
+}
+
+function storedTerminal(shown: string): string {
+  return shown === SHOWN_OPEN ? "open" : shown;
+}
+
 /** One setting and everything that belongs to it: label, control, hints.
  *
  * Search is why this is a component. A hit must show the *whole* group (the
@@ -310,8 +324,11 @@ export function SettingsForm() {
     String(initial.diff_font_size),
   );
   const [worktreesRoot, setWorktreesRoot] = useState(initial.worktrees_root);
+  // The field shows the app's name ("Terminal"); the store holds the command
+  // (`open`). Holding the *shown* form in state and mapping back on save is
+  // what keeps opening Settings with `open` selected from looking edited.
   const [terminalCommand, setTerminalCommand] = useState(
-    initial.terminal_command,
+    shownTerminal(initial.terminal_command),
   );
   const [claudeExecutablePath, setClaudeExecutablePath] = useState(
     initial.claude_executable_path,
@@ -509,24 +526,47 @@ export function SettingsForm() {
     : null;
   const defaultTerminal = platformDefaults?.terminal_command ?? "ghostty";
 
+  /** The command the app would run if this field were left blank: the stored
+   * value, else the platform default, else the built-in one. A blank field
+   * keeps this instead of writing `""` into settings, which would make the
+   * "Zed"/"Shell" buttons spawn nothing. */
+  function usedEditorCommand(): string {
+    return (
+      savedSettings.editor_command ||
+      platformDefaults?.editor_command ||
+      "zeditor"
+    );
+  }
+
+  /** The terminal's, in the field's spelling. */
+  function usedTerminalCommand(): string {
+    return (
+      storedTerminal(savedSettings.terminal_command) ||
+      platformDefaults?.terminal_command ||
+      "ghostty"
+    );
+  }
+
   /** The settings blob this form would save right now, built from the live
    * field state. The one definition of "what would be saved", shared by the
    * write and by the unsaved-changes check below — so "changed" can never
    * disagree with what Save actually stores. */
   function draftSettings(): Settings {
+    // The stored value, not the live store: the draft is compared against it
+    // to decide "unsaved".
     const current = useStore.getState().settings;
-    const editorFallback =
-      platformDefaults?.editor_command || current.editor_command;
-    const terminalFallback =
-      platformDefaults?.terminal_command || current.terminal_command;
     const parsedScrollbackKb = Number(scrollbackKb);
     const parsedDiffFontSize = Number(diffFontSize);
     const parsedIdleTimeoutMinutes = Number(idleTimeoutMinutes);
     return {
       ...current,
-      editor_command: editorCommand.trim() || editorFallback || "zeditor",
+      // Saved as typed. A blank command falls back to the stored value (then
+      // the platform default, then the built-in), so a `settings.json` edited
+      // to `""` is repaired on Save without a stored blank reading as an edit.
+      // Trimming here would make a stored value with padding look unsaved.
+      editor_command: editorCommand || usedEditorCommand(),
       notifications_enabled: notificationsEnabled,
-      extra_instructions: extraInstructions.trim(),
+      extra_instructions: extraInstructions,
       skip_permissions: skipPermissions,
       browser_enabled: browserEnabled,
       co_author_trailer: coAuthorTrailer,
@@ -544,19 +584,21 @@ export function SettingsForm() {
           : current.diff_font_size,
       delete_branch_default: deleteBranchDefault,
       caffeinate_enabled: caffeinateEnabled,
-      worktrees_root: worktreesRoot.trim(),
-      terminal_command: terminalCommand.trim() || terminalFallback || "ghostty",
+      worktrees_root: worktreesRoot,
+      terminal_command: storedTerminal(
+        terminalCommand || usedTerminalCommand(),
+      ),
       idle_timeout_enabled: idleTimeoutEnabled,
       idle_timeout_minutes:
         Number.isFinite(parsedIdleTimeoutMinutes) &&
         parsedIdleTimeoutMinutes >= 1
           ? Math.round(parsedIdleTimeoutMinutes)
           : current.idle_timeout_minutes,
-      claude_executable_path: claudeExecutablePath.trim(),
+      claude_executable_path: claudeExecutablePath,
       harness,
-      opencode_executable_path: opencodeExecutablePath.trim(),
-      opencode2_executable_path: opencode2ExecutablePath.trim(),
-      pi_executable_path: piExecutablePath.trim(),
+      opencode_executable_path: opencodeExecutablePath,
+      opencode2_executable_path: opencode2ExecutablePath,
+      pi_executable_path: piExecutablePath,
       // Never set here: the credential doesn't travel with the settings blob
       // (`#[serde(skip)]` on both sides). A typed key goes through its own
       // `linear_set_api_key` call in `save`; removal is
@@ -647,10 +689,20 @@ export function SettingsForm() {
   // is anything that differs from what is stored — including one made and then
   // undone. Compared field-by-field rather than by JSON.stringify so key order
   // in the store can't fake a diff.
+  // A blank command is not an edit: it means "keep running what's stored", so
+  // its save-time fallback must not count. Every other field is compared as
+  // written.
   const draft = draftSettings();
+  const keepsStoredWhenBlank = ["editor_command", "terminal_command"];
   const dirty = Object.keys(draft).some(
     (key) =>
-      draft[key as keyof Settings] !== savedSettings[key as keyof Settings],
+      draft[key as keyof Settings] !== savedSettings[key as keyof Settings] &&
+      !(
+        keepsStoredWhenBlank.includes(key) &&
+        (key === "editor_command"
+          ? editorCommand === ""
+          : terminalCommand === "")
+      ),
   );
 
   // Ctrl/Cmd+S saves from anywhere in Settings, including while a field has
@@ -799,9 +851,7 @@ export function SettingsForm() {
                     defaultTerminal === "open" ? "Terminal" : defaultTerminal
                   }
                   required
-                  value={
-                    terminalCommand === "open" ? "Terminal" : terminalCommand
-                  }
+                  value={terminalCommand}
                   onChange={(e) => setTerminalCommand(e.target.value)}
                 />
                 <datalist id="terminal-command-list">
