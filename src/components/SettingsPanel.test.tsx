@@ -552,6 +552,64 @@ describe("SettingsPanel", () => {
     expect(saved.terminal_command).not.toBe("");
   });
 
+  it("marks unsaved changes, and clears the mark once saved", async () => {
+    useStore.setState({ settingsOpen: true });
+    const save = vi.fn(async () => undefined);
+    mockInvoke({ save_settings: save });
+    render(<SettingsPanel />);
+
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
+
+    const scrollback = screen.getByLabelText("Scrollback buffer (KB)");
+    act(() => {
+      fireEvent.change(scrollback, { target: { value: "512" } });
+    });
+    expect(screen.getByText("Unsaved changes")).toBeVisible();
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    await vi.waitFor(() =>
+      expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("stops marking unsaved once an edit is undone", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    const scrollback = screen.getByLabelText("Scrollback buffer (KB)");
+    for (const value of ["512", "256"]) {
+      act(() => {
+        fireEvent.change(scrollback, { target: { value } });
+      });
+    }
+    // The check compares against what's stored, not "did anything change
+    // since mount", so backing out of an edit clears it.
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
+  });
+
+  it("keeps marking unsaved when the save fails", async () => {
+    useStore.setState({ settingsOpen: true });
+    mockInvoke({
+      save_settings: async () => {
+        throw new Error("disk full");
+      },
+    });
+    render(<SettingsPanel />);
+
+    const scrollback = screen.getByLabelText("Scrollback buffer (KB)");
+    act(() => {
+      fireEvent.change(scrollback, { target: { value: "512" } });
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+
+    await screen.findByText("Error: disk full");
+    expect(screen.getByText("Unsaved changes")).toBeVisible();
+  });
+
   it("stays on Save instead of flashing a saved state", async () => {
     useStore.setState({ settingsOpen: true });
     let resolveSave: (() => void) | undefined;

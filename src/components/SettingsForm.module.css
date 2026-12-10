@@ -212,6 +212,14 @@
   padding: 8px 20px;
 }
 
+/* The unsaved-changes marker. Sits between the buttons and the right edge as
+   muted text rather than a badge: it's a state, not an alert, and a chip here
+   would compete with the Save button it refers to. */
+.unsaved {
+  @apply text-muted text-sub;
+  white-space: nowrap;
+}
+
 .checkIcon {
   animation: check-pop 300ms ease-out;
 }

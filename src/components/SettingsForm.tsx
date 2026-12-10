@@ -388,6 +388,11 @@ export function SettingsForm() {
   /** Guards a double-save: the button disables itself, but the shortcut and a
    * fast second Enter don't. A ref, not `saveState`, because the guard has to
    * be true the instant a save starts, not one render later. */
+  /** What's persisted, for the unsaved-changes indicator. Seeded from the store
+   * on mount and advanced after each successful save — not read live from the
+   * store, or a save's own optimistic `setState` would clear the marker before
+   * the write had a chance to fail. */
+  const [savedSettings, setSavedSettings] = useState(initial);
   const savingRef = useRef(false);
   // `noMatches` reads the DOM, so it must be measured *after* the fields have
   // re-filtered — a value computed during render is one keystroke behind.
@@ -504,6 +509,63 @@ export function SettingsForm() {
     : null;
   const defaultTerminal = platformDefaults?.terminal_command ?? "ghostty";
 
+  /** The settings blob this form would save right now, built from the live
+   * field state. The one definition of "what would be saved", shared by the
+   * write and by the unsaved-changes check below — so "changed" can never
+   * disagree with what Save actually stores. */
+  function draftSettings(): Settings {
+    const current = useStore.getState().settings;
+    const editorFallback =
+      platformDefaults?.editor_command || current.editor_command;
+    const terminalFallback =
+      platformDefaults?.terminal_command || current.terminal_command;
+    const parsedScrollbackKb = Number(scrollbackKb);
+    const parsedDiffFontSize = Number(diffFontSize);
+    const parsedIdleTimeoutMinutes = Number(idleTimeoutMinutes);
+    return {
+      ...current,
+      editor_command: editorCommand.trim() || editorFallback || "zeditor",
+      notifications_enabled: notificationsEnabled,
+      extra_instructions: extraInstructions.trim(),
+      skip_permissions: skipPermissions,
+      browser_enabled: browserEnabled,
+      co_author_trailer: coAuthorTrailer,
+      sound_enabled: soundEnabled,
+      sound_choice: soundChoice,
+      scrollback_kb:
+        Number.isFinite(parsedScrollbackKb) && parsedScrollbackKb >= 64
+          ? Math.round(parsedScrollbackKb)
+          : current.scrollback_kb,
+      diff_font_size:
+        Number.isFinite(parsedDiffFontSize) &&
+        parsedDiffFontSize >= 8 &&
+        parsedDiffFontSize <= 32
+          ? Math.round(parsedDiffFontSize)
+          : current.diff_font_size,
+      delete_branch_default: deleteBranchDefault,
+      caffeinate_enabled: caffeinateEnabled,
+      worktrees_root: worktreesRoot.trim(),
+      terminal_command: terminalCommand.trim() || terminalFallback || "ghostty",
+      idle_timeout_enabled: idleTimeoutEnabled,
+      idle_timeout_minutes:
+        Number.isFinite(parsedIdleTimeoutMinutes) &&
+        parsedIdleTimeoutMinutes >= 1
+          ? Math.round(parsedIdleTimeoutMinutes)
+          : current.idle_timeout_minutes,
+      claude_executable_path: claudeExecutablePath.trim(),
+      harness,
+      opencode_executable_path: opencodeExecutablePath.trim(),
+      opencode2_executable_path: opencode2ExecutablePath.trim(),
+      pi_executable_path: piExecutablePath.trim(),
+      // Never set here: the credential doesn't travel with the settings blob
+      // (`#[serde(skip)]` on both sides). A typed key goes through its own
+      // `linear_set_api_key` call in `save`; removal is
+      // `linear_clear_api_key`.
+      linear_api_key: "",
+      linear_api_key_set: hasStoredLinearKey || linearApiKey.trim() !== "",
+    };
+  }
+
   /** Save the form. Called from the submit button, Enter in a field, and
    * Ctrl/Cmd+S — so it takes the event optionally rather than requiring one. */
   async function save(e?: FormEvent | KeyboardEvent) {
@@ -530,9 +592,6 @@ export function SettingsForm() {
     }
     const s = useStore.getState();
     const parsedFontSize = Number(fontSize);
-    const parsedScrollbackKb = Number(scrollbackKb);
-    const parsedDiffFontSize = Number(diffFontSize);
-    const parsedIdleTimeoutMinutes = Number(idleTimeoutMinutes);
 
     // Routed through SessionManager (not written into `settings` directly)
     // so it clamps/applies consistently with Ctrl/Cmd +/-/0 (font size) and
@@ -552,53 +611,8 @@ export function SettingsForm() {
     // stored value is *also* blank, save the platform default so a
     // hand-edited `settings.json` with "" gets repaired on the next Save
     // instead of persisting an empty command.
-    const current = useStore.getState().settings;
     const typedLinearKey = linearApiKey.trim();
-    const editorFallback =
-      platformDefaults?.editor_command || current.editor_command;
-    const terminalFallback =
-      platformDefaults?.terminal_command || current.terminal_command;
-    const updated = {
-      ...current,
-      editor_command: editorCommand.trim() || editorFallback || "zeditor",
-      notifications_enabled: notificationsEnabled,
-      extra_instructions: extraInstructions.trim(),
-      skip_permissions: skipPermissions,
-      browser_enabled: browserEnabled,
-      co_author_trailer: coAuthorTrailer,
-      sound_enabled: soundEnabled,
-      sound_choice: soundChoice,
-      scrollback_kb:
-        Number.isFinite(parsedScrollbackKb) && parsedScrollbackKb >= 64
-          ? Math.round(parsedScrollbackKb)
-          : current.scrollback_kb,
-      diff_font_size:
-        Number.isFinite(parsedDiffFontSize) &&
-        parsedDiffFontSize >= 8 &&
-        parsedDiffFontSize <= 32
-          ? Math.round(parsedDiffFontSize)
-          : current.diff_font_size,
-      delete_branch_default: deleteBranchDefault,
-      caffeinate_enabled: caffeinateEnabled,
-      worktrees_root: trimmedWorktreesRoot,
-      terminal_command: terminalCommand.trim() || terminalFallback || "ghostty",
-      idle_timeout_enabled: idleTimeoutEnabled,
-      idle_timeout_minutes:
-        Number.isFinite(parsedIdleTimeoutMinutes) &&
-        parsedIdleTimeoutMinutes >= 1
-          ? Math.round(parsedIdleTimeoutMinutes)
-          : current.idle_timeout_minutes,
-      claude_executable_path: claudeExecutablePath.trim(),
-      harness,
-      opencode_executable_path: opencodeExecutablePath.trim(),
-      opencode2_executable_path: opencode2ExecutablePath.trim(),
-      pi_executable_path: piExecutablePath.trim(),
-      // Never set here: the credential doesn't travel with the settings blob
-      // (`#[serde(skip)]` on both sides). A typed key goes through its own
-      // `linear_set_api_key` call below; removal is `linear_clear_api_key`.
-      linear_api_key: "",
-      linear_api_key_set: hasStoredLinearKey || typedLinearKey !== "",
-    };
+    const updated = draftSettings();
     try {
       // The key first, so a failed write reports before the (unrelated)
       // settings blob is persisted — and so `linear_api_key_set` only claims
@@ -609,6 +623,9 @@ export function SettingsForm() {
       }
       useStore.setState({ settings: updated });
       await saveSettings();
+      // The indicator compares against what's persisted; adopt it only once
+      // the write landed, so a failed save stays marked as unsaved.
+      setSavedSettings(updated);
       cancelScheduledSettingsSave();
       // A replaced key invalidates any ticket list already on screen.
       if (typedLinearKey) announceLinearKeySaved();
@@ -624,6 +641,17 @@ export function SettingsForm() {
       savingRef.current = false;
     }
   }
+
+  // "Unsaved changes" is derived, not a flag set by every onChange: the form
+  // already knows the exact blob it would write (`draftSettings`), so a change
+  // is anything that differs from what is stored — including one made and then
+  // undone. Compared field-by-field rather than by JSON.stringify so key order
+  // in the store can't fake a diff.
+  const draft = draftSettings();
+  const dirty = Object.keys(draft).some(
+    (key) =>
+      draft[key as keyof Settings] !== savedSettings[key as keyof Settings],
+  );
 
   // Ctrl/Cmd+S saves from anywhere in Settings, including while a field has
   // focus — which is the shortcut's whole point. Capture phase on `window` so
@@ -713,6 +741,12 @@ export function SettingsForm() {
             )}
             {saveState === "saving" ? "Saving…" : "Save"}
           </Button>
+          {/* Says "you have edits" and nothing else — the save itself is
+              confirmed by the marker clearing, so there's no saved state to
+              flash and nothing appears or disappears mid-save. */}
+          {dirty && saveState !== "saving" && (
+            <span className={styles.unsaved}>Unsaved changes</span>
+          )}
         </div>
       </div>
       <div className={styles.body}>
