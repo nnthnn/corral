@@ -689,12 +689,7 @@ export function SettingsForm() {
       noValidate
     >
       <div className="settings-header">
-        <div
-          className={clsx(
-            "settings-title-row flex items-center gap-3",
-            styles.titleRow,
-          )}
-        >
+        <div className="settings-title-row flex items-center gap-3">
           <h2>Settings</h2>
           <div
             className={styles.pageTabs}
@@ -732,11 +727,11 @@ export function SettingsForm() {
               aria-label="Search settings"
             />
           </search>
-          {/* "Unsaved changes" is absolutely positioned just left of the
-              buttons rather than laid out between them: it comes and goes as
-              the draft changes, and as a flex sibling it would shift Cancel and
-              Save sideways on the first keystroke. The right-hand group stays
-              put and Save stays the rightmost thing in the header. */}
+          {/* An ordinary flex item in the right-hand group, before Cancel and
+              Save: the marker is inside the same `ml-auto` group as the
+              buttons, so growing it never moves them — the group grows
+              leftwards. (A separately positioned overlay measured against the
+              header would land on top of them.) */}
           {dirty && saveState !== "saving" && (
             <span className={styles.unsaved}>Unsaved changes</span>
           )}

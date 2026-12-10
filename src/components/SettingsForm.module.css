@@ -212,25 +212,13 @@
   padding: 8px 20px;
 }
 
-/* The unsaved-changes marker. Muted text rather than a badge — it's a state,
-   not an alert, and a chip here would compete with the Save button it refers
-   to.
- *
- * Absolutely positioned to the right of the title row's content and left of the
- * Cancel/Save pair, so appearing and disappearing it can't move either button.
- * `right` clears both buttons (each ~2.4rem + the row's `gap-3`); the row is
- * `position: relative` below. The marker is genuinely optional, so it is also
- * the only thing in the row allowed to overlap when the window is narrow. */
+/* The unsaved-changes marker: muted text, not a badge — it's a state, not an
+   alert, and a chip would compete with the Save button it refers to. It is a
+   plain flex sibling inside the header's right-hand group, so adding it widens
+   that group to the left and never shifts Cancel or Save. */
 .unsaved {
   @apply text-muted text-sub;
-  position: absolute;
-  right: calc(2 * (2.25rem + 0.75rem) + 0.75rem);
-  pointer-events: none;
   white-space: nowrap;
-}
-
-.titleRow {
-  position: relative;
 }
 
 .checkIcon {
