@@ -2,12 +2,22 @@ import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionInfo } from "../session";
 import { useStore } from "../store";
-import type { ReviewFile, ReviewScope, Worktree } from "../types";
+import type {
+  ReviewFile,
+  ReviewFinding,
+  ReviewScope,
+  Worktree,
+} from "../types";
 import { startAgent } from "./agent-actions";
 import {
   askAgentToReview,
+  dismissReviewFinding,
+  findingCount,
+  findingId,
+  refreshReviewFindings,
   reviewInstructionsMarkdown,
   subagentInstructions,
+  visibleFindings,
 } from "./review";
 import * as toasts from "./toasts";
 
@@ -64,7 +74,14 @@ describe("reviewInstructionsMarkdown", () => {
     expect(text).not.toContain("git diff origin/main");
     // The load-bearing constraint: a review that starts fixing things hides
     // its own findings behind a moving diff.
-    expect(text).toContain("Do not change code, commit, push");
+    expect(text).toContain("Do not change the project's code");
+    // ...and the one write publishing needs is allowed, so the trailing
+    // "read-only" line the parent prompt adds doesn't contradict it.
+    expect(text).toContain("Publishing findings");
+    expect(text).toContain("review --file");
+    // A stale CLI (or a dev build with none) must not pass silently as
+    // "published" — the agent reports it instead.
+    expect(text).toContain("Check that it worked");
     expect(text).toContain("**Verdict**");
   });
 
@@ -123,6 +140,24 @@ describe("reviewInstructionsMarkdown", () => {
     expect(subagentInstructions("future-agent", "/tmp/x.txt")).toBeNull();
   });
 
+  it("tells the parent to wait for the report, and never just acknowledge", () => {
+    // The first prompt that reached a session told the main agent to "keep
+    // working meanwhile", which invites fire-and-forget: the sub-agent runs,
+    // the main conversation never relays. The review has to come back.
+    for (const harness of ["claude", "opencode2", "pi"]) {
+      const text = subagentInstructions(harness, "/tmp/x.txt") ?? "";
+      expect(text).toContain("acknowledge");
+      expect(text).not.toContain("meanwhile");
+    }
+    // The Task-tool harnesses say so explicitly, since they're the ones that
+    // can otherwise treat it as a background job.
+    for (const harness of ["claude", "opencode2"]) {
+      expect(subagentInstructions(harness, "/tmp/x.txt")).toContain(
+        "Wait for the sub-agent to finish",
+      );
+    }
+  });
+
   it("keeps the instructions file free of sub-agent plumbing", () => {
     // The file that lands in the session attachment is what the sub-agent
     // follows; it talks to the reviewer, not to the parent.
@@ -136,6 +171,18 @@ describe("reviewInstructionsMarkdown", () => {
     const text = reviewInstructionsMarkdown(wt, scope([file("src/a.ts")]));
     expect(text).toContain("Not what we're looking for");
     expect(text).toContain("lint-level nits");
+  });
+
+  it("names tests that can't fail, and asks for mechanical checks or an explicit skip", () => {
+    // The first real review caught a test that asserted against the same
+    // list the code builds from — a test that looks like protection and
+    // isn't. That category deserves to be named, not left to chance.
+    const text = reviewInstructionsMarkdown(wt, scope([file("src/a.ts")]));
+    expect(text).toContain("Tests that can't fail");
+    // And a reviewer that can't run the suite must say so rather than
+    // silently reviewing from code alone.
+    expect(text).toContain("Try to check it mechanically");
+    expect(text).toContain("say which");
   });
 
   it("suggests hotspots, putting schema/scaffolding and new files ahead of docs", () => {
@@ -181,6 +228,8 @@ describe("askAgentToReview", () => {
       reviewingIds: new Set(),
       sessions: new Map(),
       selectedId: null,
+      reviewFindings: new Map(),
+      dismissedFindings: new Map(),
     });
   });
 
@@ -250,14 +299,107 @@ describe("askAgentToReview", () => {
     expect(invoke).toHaveBeenCalledWith("save_text_attachment", {
       text: expect.stringContaining("`src/a.ts`"),
     });
+    // The agent is told to publish findings via the CLI, so the Diff view
+    // gets inline comments — and to use the exported absolute path.
+    expect(invoke).toHaveBeenCalledWith("save_text_attachment", {
+      text: expect.stringContaining('"$CORRAL_CLI" review --file'),
+    });
     expect(submitTo).toHaveBeenCalledWith(
       "corral/hulling",
       expect.stringContaining('/tmp/review.md"'),
     );
+    // Exactly one "post the report" instruction — the duplicated relay
+    // sentence made the first real prompt read as two competing asks.
+    const sent = submitTo.mock.calls[0][1] as string;
+    expect(sent.match(/post its report/gi)?.length ?? 0).toBe(1);
+    expect(sent).not.toContain("meanwhile");
     expect(useStore.getState().activeTab).toBe("agent");
     // The in-flight guard is released once the send settles.
     expect(useStore.getState().reviewingIds.has("corral/hulling")).toBe(false);
     expect(toasts.showSuccess).toHaveBeenCalled();
+  });
+
+  it("loads the worktree's findings into the store", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "worktree_review_findings") {
+        return [
+          {
+            path: "src/a.ts",
+            line: 3,
+            severity: "blocking",
+            title: "t",
+            body: "",
+          },
+        ];
+      }
+      if (cmd === "worktree_review_dismissed") return ["src/a.ts:3:t"];
+      return undefined;
+    });
+
+    await refreshReviewFindings(wt);
+
+    expect(invoke).toHaveBeenCalledWith("worktree_review_findings", {
+      project: "corral",
+      feature: "hulling",
+    });
+    expect(
+      useStore.getState().reviewFindings.get("corral/hulling"),
+    ).toHaveLength(1);
+    // The dismissal loads alongside, so the Diff view can filter it.
+    expect(useStore.getState().dismissedFindings.get("corral/hulling")).toEqual(
+      new Set(["src/a.ts:3:t"]),
+    );
+  });
+
+  it("hides a dismissed finding from the visible list", () => {
+    const f: ReviewFinding = {
+      path: "src/a.ts",
+      line: 1,
+      severity: "should-fix",
+      title: "t",
+      body: "",
+    };
+    expect(visibleFindings([f], undefined)).toHaveLength(1);
+    expect(visibleFindings([f], new Set([findingId(f)]))).toHaveLength(0);
+    // findingCount agrees with visibleFindings.
+    expect(findingCount([f], "src/a.ts", new Set([findingId(f)]))).toBe(0);
+  });
+
+  it("dismisses optimistically and reverts if the write fails", async () => {
+    const f: ReviewFinding = {
+      path: "src/a.ts",
+      line: 1,
+      severity: "should-fix",
+      title: "t",
+      body: "",
+    };
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("nope"));
+
+    await dismissReviewFinding(wt, f);
+
+    // Reverted — the comment is still visible.
+    expect(
+      useStore.getState().dismissedFindings.get("corral/hulling")?.size ?? 0,
+    ).toBe(0);
+    expect(toasts.showError).toHaveBeenCalled();
+  });
+
+  it("leaves the previous findings in place when the read fails", async () => {
+    useStore.setState({
+      reviewFindings: new Map([
+        [
+          "corral/hulling",
+          [{ path: "a", line: 0, severity: "", title: "kept", body: "" }],
+        ],
+      ]),
+    });
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("nope"));
+
+    await refreshReviewFindings(wt);
+
+    expect(
+      useStore.getState().reviewFindings.get("corral/hulling"),
+    ).toHaveLength(1);
   });
 
   it("falls back to an inline prompt when the attachment write fails", async () => {

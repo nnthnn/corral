@@ -442,6 +442,97 @@
     @apply text-danger;
     padding: 16px;
   }
+
+  /* Inline code-review annotations, rendered under the line they're about.
+   * The body text (not the diff) uses the UI font and normal wrapping, so a
+   * long explanation reads as prose instead of code. */
+  .diff-row {
+    @apply block;
+  }
+  .diff-finding {
+    @apply block whitespace-normal border-l-2;
+    font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+    padding: 0.4rem 16px 0.5rem 2.75rem;
+    margin: 1px 0 3px;
+    font-size: 0.85em;
+    line-height: 1.45;
+  }
+  .diff-finding.blocking {
+    @apply border-danger;
+    background: rgba(196, 72, 58, 0.08);
+  }
+  .diff-finding.fix {
+    @apply border-warning;
+    background: rgba(210, 160, 70, 0.08);
+  }
+  .diff-finding.question {
+    @apply border-primary;
+    background: rgba(120, 140, 200, 0.08);
+  }
+  .diff-finding.note {
+    @apply border-border;
+    background: rgba(128, 128, 128, 0.06);
+  }
+  .diff-finding-tag {
+    @apply mr-2 inline-block rounded px-1.5 py-px align-baseline text-[0.7em] font-semibold uppercase tracking-wide;
+  }
+  .diff-finding.blocking .diff-finding-tag {
+    @apply bg-danger/20 text-danger;
+  }
+  .diff-finding.fix .diff-finding-tag {
+    @apply bg-warning/20 text-warning;
+  }
+  .diff-finding.question .diff-finding-tag {
+    @apply bg-primary/20 text-primary;
+  }
+  .diff-finding.note .diff-finding-tag {
+    @apply bg-surface-2 text-muted;
+  }
+  .diff-finding-title {
+    @apply font-semibold text-text;
+  }
+  .diff-finding-tail {
+    @apply flex items-baseline gap-2;
+  }
+  /* Per-comment actions: quiet until you hover the row, so the annotation
+   * itself reads as a note, not a toolbar. */
+  .diff-finding-actions {
+    @apply ml-auto flex shrink-0 items-center gap-1 opacity-0 transition-opacity duration-100;
+  }
+  .diff-finding:hover .diff-finding-actions,
+  .diff-finding:focus-within .diff-finding-actions {
+    @apply opacity-100;
+  }
+  /* A jump-to-comment landed here: flash a ring so "next" is obvious even
+   * when it lands right under the comment you were reading. */
+  .diff-finding.flash {
+    animation: corral-finding-flash 1.2s ease-out;
+  }
+  @keyframes corral-finding-flash {
+    0% {
+      box-shadow: inset 0 0 0 2px
+        color-mix(in srgb, var(--color-primary) 70%, transparent);
+    }
+    100% {
+      box-shadow: inset 0 0 0 2px transparent;
+    }
+  }
+  .diff-finding-body {
+    @apply mt-1 block text-muted;
+  }
+  .diff-findings-orphans {
+    @apply block;
+  }
+  /* Comment-count chip beside the open file's name — a quiet cue that this
+   * file has review comments, distinct from the diff tools on its right. */
+  /* Comment-count chip beside the open file's name. Uses full-brightness ink
+   * on a slightly lifted surface rather than a muted pill: it marks files with
+   * review comments, so it should be readable at a glance — and deliberately
+   * not the primary/danger red, which would read as an error. */
+  .diff-file-comments {
+    @apply mr-1 inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-2 px-2 py-0.5 font-mono text-label text-text;
+    font-weight: 600;
+  }
   .diff-loading {
     @apply block text-muted;
     padding: 16px;

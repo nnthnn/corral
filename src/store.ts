@@ -8,6 +8,7 @@ import type {
   FileEntry,
   GithubCapability,
   ProvisionState,
+  ReviewFinding,
   RunState,
   Settings,
   Worktree,
@@ -102,6 +103,17 @@ export interface AppState {
   diffContent: string | null;
   /** Set instead of `diffContent` when `file_diff` fails. */
   diffError: string | null;
+  /** Code-review findings per worktree (keyed like `wtId`), as the reviewing
+   * agent published them (`corral review`) — rendered inline in the Diff
+   * view. Absent means "not loaded yet"; an empty list means "loaded, none".
+   * Refreshed by `refreshReviewFindings` when a diff opens and when the
+   * worktree selection changes. */
+  reviewFindings: Map<string, ReviewFinding[]>;
+  /** Finding ids the user dismissed per worktree (keyed like `wtId`), so a
+   * hand-waved comment stays out of the Diff view on later visits. The
+   * findings themselves stay in `reviewFindings` — dismissing filters, it
+   * doesn't delete. Loaded beside the findings, cleared by a fresh review. */
+  dismissedFindings: Map<string, Set<string>>;
   /** Which mode the right-hand panel (`ChangesPane`) is showing — the git
    * Changes list, or the Files tree. Independent of `activeTab`, which
    * governs the center-pane tab strip. */
@@ -310,6 +322,8 @@ export const useStore = create<AppState>(() => ({
   fileTab: null,
   diffContent: null,
   diffError: null,
+  reviewFindings: new Map(),
+  dismissedFindings: new Map(),
   changesPanelTab: "changes",
   fileTree: new Map(),
   expandedDirs: new Set(),

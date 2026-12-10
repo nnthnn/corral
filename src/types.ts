@@ -105,6 +105,18 @@ export interface ReviewScope {
   files: ReviewFile[];
 }
 
+/** One code-review finding an agent published with `corral review` — rendered
+ * inline in the Diff view at `path:line`. */
+export interface ReviewFinding {
+  path: string;
+  /** 1-based new-side line; `0` means the file as a whole. */
+  line: number;
+  /** `blocking` / `should-fix` / `question`; unknown values render plain. */
+  severity: string;
+  title: string;
+  body: string;
+}
+
 /** A file entry's relationship to git's index — drives the Files tree's
  * coloring. `not_a_repo` covers a folder outside any repository (or git
  * couldn't be asked). */

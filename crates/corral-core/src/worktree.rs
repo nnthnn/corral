@@ -976,6 +976,11 @@ pub fn clear_worktree_state(keys: &[String]) {
         ("session ids", agent_session::remove_keys(keys)),
         ("notes", crate::worktree_notes::remove_keys(keys)),
         ("titles", crate::worktree_settings::remove_keys(keys)),
+        ("review findings", crate::review_findings::remove_keys(keys)),
+        (
+            "dismissed review findings",
+            crate::review_findings::remove_dismissed_keys(keys),
+        ),
     ];
     for (what, result) in cleared {
         if let Err(e) = result {
@@ -996,12 +1001,14 @@ pub fn clear_worktree_state(keys: &[String]) {
 /// prunes, rather than each running its own independent `list()` (dir walk
 /// + a `git status` spawn per worktree). Returns `(sessions_pruned,
 /// notes_pruned, titles_pruned)`.
-pub fn prune_orphaned_state() -> Result<(usize, usize, usize)> {
+pub fn prune_orphaned_state() -> Result<(usize, usize, usize, usize, usize)> {
     let live_keys = live_session_keys(&list()?);
     Ok((
         agent_session::retain_keys(&live_keys)?,
         crate::worktree_notes::retain_keys(&live_keys)?,
         crate::worktree_settings::retain_keys(&live_keys)?,
+        crate::review_findings::retain_keys(&live_keys)?,
+        crate::review_findings::retain_dismissed_keys(&live_keys)?,
     ))
 }
 

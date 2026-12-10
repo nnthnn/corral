@@ -4,6 +4,7 @@ import { adjacentWorktreeId, insertWorktree, wtId } from "../utils";
 import { loadChanges } from "./changes";
 import { refreshGithubCapability } from "./github";
 import { forgetPrState, movePrState } from "./pr";
+import { refreshReviewFindings } from "./review";
 import { invoke } from "./tauri";
 import { showError, showSuccess } from "./toasts";
 import { fetchPrStatus } from "./worktrees";
@@ -24,6 +25,11 @@ export function syncSelectedWorktree(id: string): void {
       feature: target.feature,
     }).catch((err) => showError(`Lost track of that worktree: ${err}`));
     if (target.status?.has_remote) fetchPrStatus(target);
+    // Findings an agent published (or that a rebuild's fresh session should
+    // show) load with the worktree, so the Diff view has them before a file
+    // is opened — and a `corral review` run in another terminal shows up on
+    // the next selection.
+    void refreshReviewFindings(target);
     // Whether GitHub can work here at all — the PR tab's absence is otherwise
     // indistinguishable from "no PR yet" (DEV-69). Cheap enough to ask on every
     // selection: the backend caches the `gh` probe for a minute, and a silent

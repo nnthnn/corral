@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Copy,
   ExternalLink,
+  MessageSquare,
   ScanSearch,
   Undo2,
 } from "lucide-react";
@@ -13,7 +14,7 @@ import { revertFile } from "../lib/changes";
 import { openFileView } from "../lib/diff";
 import { loadDir } from "../lib/files";
 import { resolvePr } from "../lib/pr";
-import { askAgentToReview } from "../lib/review";
+import { askAgentToReview, findingCount } from "../lib/review";
 import { showError } from "../lib/toasts";
 import { currentWt, useStore } from "../store";
 import type { ChangedFile, PrInfo, Worktree } from "../types";
@@ -134,6 +135,14 @@ export function ChangesPane() {
    * shortcut and that tab can't disagree about whether a PR exists. */
   const prByWtId = useStore((s) => s.prByWtId);
   const prInfo = wt ? resolvePr(wt, prByWtId).info : null;
+  // Review comments per file (from `corral review`), so a row flags the files
+  // that have findings without opening each one.
+  const reviewFindings = useStore((s) => s.reviewFindings);
+  const dismissedFindings = useStore((s) => s.dismissedFindings);
+  const findingsForWt = worktreeId ? reviewFindings.get(worktreeId) : undefined;
+  const dismissedForWt = worktreeId
+    ? dismissedFindings.get(worktreeId)
+    : undefined;
   const files = changes?.files ?? [];
   const base = changes?.base;
   /** Branch-wide line totals across every listed file — committed and
@@ -340,6 +349,27 @@ export function ChangesPane() {
                   >
                     <PathLabel path={f.path} oldPath={f.old_path} />
                   </span>
+                  {/* Review-comment marker: always visible (not in the
+                      hover-revealed slot) so a file with comments is obvious
+                      at a glance. */}
+                  {findingsForWt &&
+                    (() => {
+                      const comments = findingCount(
+                        findingsForWt,
+                        f.path,
+                        dismissedForWt,
+                      );
+                      return comments ? (
+                        <span
+                          className="change-comments flex-none text-text/80"
+                          title={`${comments} review comment${comments === 1 ? "" : "s"}`}
+                          aria-label={`${comments} review comment${comments === 1 ? "" : "s"}`}
+                          role="img"
+                        >
+                          <MessageSquare size={12} />
+                        </span>
+                      ) : null;
+                    })()}
                   <span className="change-slot grid flex-none justify-items-end items-center">
                     {!merged && revertPath === f.path ? (
                       <span className="change-revert col-start-1 row-start-1 flex items-center gap-1.5 rounded-md border border-border bg-surface-2 pl-2 pr-1 py-0.5 shadow-sm">

@@ -51,6 +51,60 @@ pub fn set_worktree_note(project: String, feature: String, note: String) -> Resu
         .str_err()
 }
 
+/// The code-review findings the agent published for this worktree, rendered
+/// inline in the Diff view. Read on every diff open, so it's a cheap store
+/// read rather than a git scan.
+#[tauri::command]
+pub fn worktree_review_findings(
+    project: String,
+    feature: String,
+) -> Result<Vec<corral_core::review_findings::Finding>, String> {
+    corral_core::review_findings::get(&corral_core::agent_session::key(&project, &feature))
+        .str_err()
+}
+
+/// Replace this worktree's review findings — what the reviewing agent calls
+/// to publish comments. An empty list clears them (a re-review that found
+/// nothing shouldn't leave yesterday's findings on screen).
+#[tauri::command]
+pub fn set_worktree_review_findings(
+    project: String,
+    feature: String,
+    findings: Vec<corral_core::review_findings::Finding>,
+) -> Result<(), String> {
+    corral_core::review_findings::set(
+        &corral_core::agent_session::key(&project, &feature),
+        findings,
+    )
+    .str_err()
+}
+
+/// Finding ids the user has dismissed for this worktree — filtered out of the
+/// Diff view but kept in the store, so dismissing is reversible and a
+/// re-publish doesn't resurrect anything.
+#[tauri::command]
+pub fn worktree_review_dismissed(project: String, feature: String) -> Result<Vec<String>, String> {
+    corral_core::review_findings::dismissed(&corral_core::agent_session::key(&project, &feature))
+        .str_err()
+}
+
+/// Dismiss one finding by its `finding_id` (`path:line:title`).
+#[tauri::command]
+pub fn dismiss_review_finding(project: String, feature: String, id: String) -> Result<(), String> {
+    corral_core::review_findings::dismiss(&corral_core::agent_session::key(&project, &feature), &id)
+        .str_err()
+}
+
+/// Show every finding again, undismissing them all — what starting a new
+/// review does, so a fresh review isn't filtered by old hides.
+#[tauri::command]
+pub fn undismiss_review_findings(project: String, feature: String) -> Result<(), String> {
+    corral_core::review_findings::undismiss_all(&corral_core::agent_session::key(
+        &project, &feature,
+    ))
+    .str_err()
+}
+
 #[tauri::command]
 pub fn branch_changes(
     project: String,

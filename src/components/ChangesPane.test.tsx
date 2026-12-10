@@ -89,6 +89,61 @@ describe("ChangesPane", () => {
       expect(screen.getByRole("button", { name: /Review/ })).toBeDisabled();
     });
 
+    it("flags a changed file that has review comments", () => {
+      useStore.setState({
+        worktrees: [workWt],
+        selectedId: "corral/hulling",
+        changes: {
+          base: "main",
+          files: [
+            {
+              path: "src/cli.rs",
+              status: "modified",
+              old_path: null,
+              staged: false,
+              sync_state: "uncommitted",
+              dirty: true,
+              added: 3,
+              removed: 1,
+            },
+            {
+              path: "README.md",
+              status: "modified",
+              old_path: null,
+              staged: false,
+              sync_state: "uncommitted",
+              dirty: true,
+              added: 1,
+              removed: 1,
+            },
+          ],
+        },
+        reviewFindings: new Map([
+          [
+            "corral/hulling",
+            [
+              {
+                path: "src/cli.rs",
+                line: 1,
+                severity: "should-fix",
+                title: "t",
+                body: "",
+              },
+            ],
+          ],
+        ]),
+      });
+      const { container } = render(<ChangesPane />);
+      const flagged = container.querySelectorAll(".change-comments");
+      // Only src/cli.rs is flagged, not README.md.
+      expect(flagged).toHaveLength(1);
+      expect(screen.getByLabelText("1 review comment")).toBeInTheDocument();
+      // The marker must NOT live in the hover-revealed widget slot (which
+      // fades out on hover) — it stays visible so a commented file is
+      // spotted without hovering each row.
+      expect(flagged[0].closest(".group-hover\\:opacity-0")).toBeNull();
+    });
+
     it("hides itself when the branch has no work to review", () => {
       useStore.setState({
         worktrees: [wt],

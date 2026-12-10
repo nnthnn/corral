@@ -1,14 +1,22 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import clsx from "clsx";
-import { ChevronDown, ChevronUp, EyeOff } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { canStepFiles, stepDiff } from "../lib/diff";
+import { ArrowDown, ArrowUp, EyeOff, MessageSquare, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { type DiffLineKind, languageForPath, splitDiff } from "../lib/diffView";
 import { highlightCode } from "../lib/highlight";
+import {
+  addReviewFindingToChat,
+  dismissReviewFinding,
+  findingId,
+  visibleFindings,
+} from "../lib/review";
 import { showError } from "../lib/toasts";
 import { useStore } from "../store";
+import type { ReviewFinding, Worktree } from "../types";
+import { wtId } from "../utils";
 import { Button } from "./Button";
 import { FilePreview, renderKindFor, ViewToggle } from "./FilePreview";
+import { Tooltip } from "./Tooltip";
 
 /** Above this many raw diff lines, per-line syntax highlighting is skipped
  * (lines still get their add/del/ctx coloring) so opening a huge diff doesn't
@@ -43,6 +51,120 @@ type Row = {
   newNo?: number;
 };
 
+/** Findings for the open file, bucketed by the new-side line they point at —
+ * plus a `0` bucket for file-level findings and any line the diff doesn't
+ * render (unchanged context outside the hunks), so a comment never vanishes
+ * just because the diff didn't show its line. */
+function findingsForFile(
+  findings: ReviewFinding[] | undefined,
+  path: string,
+): Map<number, ReviewFinding[]> {
+  const byLine = new Map<number, ReviewFinding[]>();
+  for (const f of findings ?? []) {
+    if (f.path !== path) continue;
+    const bucket = byLine.get(f.line) ?? [];
+    bucket.push(f);
+    byLine.set(f.line, bucket);
+  }
+  return byLine;
+}
+
+/** Total findings across every line bucket — what the file-level badge counts
+ * (a file with two comments on one line shows "2", not "1"). */
+function totalFindings(byLine: Map<number, ReviewFinding[]>): number {
+  let n = 0;
+  for (const bucket of byLine.values()) n += bucket.length;
+  return n;
+}
+
+/** A small `💬 N` chip next to the open file's name, so a file with review
+ * comments is obvious without scrolling the diff to find them. Muted chip
+ * style with the count; nothing renders at zero. */
+function FileCommentBadge({ count }: { count: number }) {
+  if (count === 0) return null;
+  return (
+    <span
+      className="diff-file-comments"
+      role="img"
+      aria-label={`${count} review comment${count === 1 ? "" : "s"} on this file`}
+      title={`${count} review comment${count === 1 ? "" : "s"}`}
+    >
+      <MessageSquare size={13} />
+      {count}
+    </span>
+  );
+}
+
+/** One inline annotation row shown under a flagged diff line, with the
+ * per-comment actions ("Add to chat", dismiss). */
+function FindingRow({
+  finding,
+  wt,
+  flash,
+  onDismiss,
+}: {
+  finding: ReviewFinding;
+  wt: Worktree | null;
+  flash: boolean;
+  onDismiss: () => void;
+}) {
+  const { tone, label } = severityTone(finding.severity);
+  return (
+    <span
+      className={clsx("diff-finding", tone, flash && "flash")}
+      data-finding-id={findingId(finding)}
+    >
+      <span className="diff-finding-tail">
+        <span className="diff-finding-tag">{label}</span>
+        <span className="diff-finding-title">{finding.title}</span>
+        <span className="diff-finding-actions">
+          <Button
+            variant="ghost"
+            className="px-1.5 py-0.5 text-label"
+            disabled={!wt}
+            onClick={() => wt && addReviewFindingToChat(wt, finding)}
+          >
+            Add to chat
+          </Button>
+          <Tooltip label="Dismiss this comment">
+            <Button
+              variant="ghost"
+              square
+              className="size-5 text-muted"
+              aria-label="Dismiss comment"
+              onClick={onDismiss}
+            >
+              <X size={12} />
+            </Button>
+          </Tooltip>
+        </span>
+      </span>
+      {finding.body.trim() !== "" && (
+        <span className="diff-finding-body">{finding.body}</span>
+      )}
+    </span>
+  );
+}
+
+/** Maps a finding's severity to the row's tone + a short uppercase label.
+ * Unknown/empty values fall back to a neutral note rather than a confident
+ * "blocking" or a blank tag. */
+function severityTone(severity: string): {
+  tone: "blocking" | "fix" | "question" | "note";
+  label: string;
+} {
+  switch (severity) {
+    case "blocking":
+      return { tone: "blocking", label: "Blocking" };
+    case "should-fix":
+      return { tone: "fix", label: "Should fix" };
+    case "question":
+      return { tone: "question", label: "Question" };
+    default:
+      return { tone: "note", label: "Note" };
+  }
+}
+
 /** The center File tab: one tab, two bodies. A file with text changes gets
  * the unified diff; everything else (images, unversioned files, brand-new
  * untracked files) gets the preview — so `j`/`k` walks the Changes list end
@@ -53,7 +175,6 @@ export function FileViewer() {
   const diffContent = useStore((s) => s.diffContent);
   const diffError = useStore((s) => s.diffError);
   const fileContent = useStore((s) => s.fileContent);
-  const changes = useStore((s) => s.changes);
   const diffFontSize = useStore((s) => s.settings.diff_font_size);
   const [hideUnchanged, setHideUnchanged] = useState(false);
   // Which path was flipped to Source, recorded bidirectionally across the
@@ -62,15 +183,93 @@ export function FileViewer() {
   // back in Preview with no reset effect to get wrong.
   const [sourceFor, setSourceFor] = useState<string | null>(null);
   const path = fileTab?.path ?? "";
+  // Findings the agent published for this worktree, bucketed for the open
+  // file. Subscribed as the map (stable between writes) and queried here, so
+  // an unrelated store write doesn't re-derive this on every render.
+  const wtIdSel = useStore((s) => s.selectedId);
+  const wt = useStore(
+    (s) => s.worktrees.find((w) => wtId(w) === s.selectedId) ?? null,
+  );
+  const reviewFindings = useStore((s) => s.reviewFindings);
+  const dismissedFindings = useStore((s) => s.dismissedFindings);
+  const findingsByLine = useMemo(() => {
+    const visible = visibleFindings(
+      wtIdSel ? reviewFindings.get(wtIdSel) : undefined,
+      wtIdSel ? dismissedFindings.get(wtIdSel) : undefined,
+      path,
+    );
+    return findingsForFile(visible, path);
+  }, [reviewFindings, dismissedFindings, wtIdSel, path]);
+  const fileFindingCount = totalFindings(findingsByLine);
+  // Jump-to-comment. The comment rows carry `data-finding-id` (below); prev/
+  // next scroll the first match into view and flash it. Targets are ordered
+  // by diff position so a jump moves down the file, not by array order.
+  const bodyRef = useRef<HTMLPreElement | null>(null);
+  const [cursor, setCursor] = useState(-1);
+  const jumpTargets = useMemo(() => {
+    const order: string[] = [];
+    let newNo = 0;
+    let oldNo = 0;
+    for (const line of splitDiff(diffContent ?? "")) {
+      if (line.kind === "hunk") {
+        const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line.text);
+        if (m) {
+          oldNo = Number(m[1]);
+          newNo = Number(m[2]);
+        }
+        continue;
+      }
+      if (line.kind === "meta") continue;
+      let lineNo: number;
+      if (line.kind === "add") lineNo = newNo++;
+      else if (line.kind === "del") lineNo = oldNo++;
+      else {
+        lineNo = newNo;
+        oldNo++;
+        newNo++;
+      }
+      for (const f of findingsByLine.get(lineNo) ?? []) {
+        order.push(findingId(f));
+      }
+    }
+    // Findings the diff doesn't render (file-level) lead the file; include
+    // them so every visible comment is reachable.
+    for (const f of findingsByLine.get(0) ?? []) order.push(findingId(f));
+    return order;
+  }, [diffContent, findingsByLine]);
+
+  function jumpTo(delta: -1 | 1) {
+    const targets = jumpTargets;
+    if (targets.length === 0) return;
+    const next =
+      cursor === -1
+        ? delta === 1
+          ? 0
+          : targets.length - 1
+        : (cursor + delta + targets.length) % targets.length;
+    setCursor(next);
+    const id = targets[next];
+    requestAnimationFrame(() => {
+      const el = bodyRef.current?.querySelector(
+        `[data-finding-id="${CSS.escape(id)}"]`,
+      );
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      setFlashId(id);
+    });
+  }
+  // Briefly highlight the comment a jump landed on, so "next" is visible even
+  // when it lands directly under the one you were reading.
+  const [flashId, setFlashId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!flashId) return;
+    const t = window.setTimeout(() => setFlashId(null), 1200);
+    return () => window.clearTimeout(t);
+  }, [flashId]);
   // SVG and markdown have a rendered and a source view; everything else is
   // one or the other. A source-flipped preview still counts as the preview
   // body — `FilePreview` renders the highlighted text itself.
   const renderKind = renderKindFor(path);
   const showSource = renderKind !== null && sourceFor === path;
-  // The ^/v arrows walk the Changes list. A file opened from the Files tree
-  // isn't in it, so there's nowhere for them to step — hide them rather than
-  // show two dead buttons.
-  const steppable = fileTab !== null && canStepFiles(changes, path);
   // A preview body always lands `fileContent` (even an error lands text or a
   // message); a diff body lands `diffContent`. The openers clear the other
   // side's fields first, so exactly one is non-null per open.
@@ -122,20 +321,22 @@ export function FileViewer() {
     });
   }, [diffContent, hideUnchanged, language]);
 
+  // `j`/`k` (and the arrow keys) step through this file's comments — the
+  // buttons live behind the badge; the keys are the fast path. File-to-file
+  // navigation is clicking a row in the Changes list, so nothing is bound to
+  // it here.
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (useStore.getState().activeTab !== "file") return;
       if (isEditableTarget(e)) return;
-      let delta: -1 | 1 | 0 = 0;
-      if (e.key === "j" || e.key === "ArrowDown") delta = 1;
-      else if (e.key === "k" || e.key === "ArrowUp") delta = -1;
+      if (e.key === "j" || e.key === "ArrowDown") jumpTo(1);
+      else if (e.key === "k" || e.key === "ArrowUp") jumpTo(-1);
       else return;
       e.preventDefault();
-      stepDiff(delta);
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  });
 
   /** `path:line` for a clicked diff row — the new-side number where the line
    * lives now, the old-side one for a pure deletion. Meta and hunk rows copy
@@ -157,27 +358,32 @@ export function FileViewer() {
         <p className="diff-path flex-1 m-0 py-3 pl-4 pr-2 font-mono text-sub whitespace-nowrap overflow-hidden text-ellipsis">
           {path}
         </p>
+        <FileCommentBadge count={fileFindingCount} />
+        {fileFindingCount > 0 && (
+          <>
+            <Tooltip label="Previous comment">
+              <Button
+                variant="ghost"
+                square
+                aria-label="Previous comment"
+                onClick={() => jumpTo(-1)}
+              >
+                <ArrowUp size={13} />
+              </Button>
+            </Tooltip>
+            <Tooltip label="Next comment">
+              <Button
+                variant="ghost"
+                square
+                aria-label="Next comment"
+                onClick={() => jumpTo(1)}
+              >
+                <ArrowDown size={13} />
+              </Button>
+            </Tooltip>
+          </>
+        )}
         <div className="diff-tools flex items-center gap-1 pr-2">
-          {steppable && (
-            <>
-              <Button
-                variant="ghost"
-                square
-                aria-label="Previous changed file (k / ↑)"
-                onClick={() => stepDiff(-1)}
-              >
-                <ChevronUp size={14} />
-              </Button>
-              <Button
-                variant="ghost"
-                square
-                aria-label="Next changed file (j / ↓)"
-                onClick={() => stepDiff(1)}
-              >
-                <ChevronDown size={14} />
-              </Button>
-            </>
-          )}
           {!preview && (
             <Button
               variant="ghost"
@@ -204,6 +410,7 @@ export function FileViewer() {
         <FilePreview key={path} showSource={showSource} />
       ) : (
         <pre
+          ref={bodyRef}
           className="diff-body flex-1 m-0 overflow-auto py-2 font-mono leading-[1.5]"
           style={{ fontSize: diffFontSize }}
         >
@@ -218,21 +425,76 @@ export function FileViewer() {
           ) : rows && rows.length === 0 ? (
             <span className="diff-loading">No changed lines to show.</span>
           ) : (
-            rows?.map((row, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: whole list is replaced wholesale on every new diff load, never reordered.
-              <span key={i} className={clsx("diff-line", row.cls)}>
-                <DiffLineNo row={row} path={path} onCopy={copyLineRef} />
-                {row.kind === "plain" ? (
-                  row.text
-                ) : (
-                  <>
-                    {row.prefix}
-                    {/* biome-ignore lint/security/noDangerouslySetInnerHtml: hljs output is fully HTML-escaped (see highlight.ts). */}
-                    <span dangerouslySetInnerHTML={{ __html: row.html }} />
-                  </>
-                )}
-              </span>
-            ))
+            <>
+              {/* File-level findings (no line) and findings on a line the
+                  diff doesn't render lead, so they're never silently lost. */}
+              {(() => {
+                const shown = new Set<number>();
+                for (const row of rows ?? []) {
+                  const n = row.newNo ?? row.oldNo;
+                  if (n !== undefined && findingsByLine.has(n)) shown.add(n);
+                }
+                const orphans: ReviewFinding[] = [];
+                for (const [line, bucket] of findingsByLine) {
+                  if (line === 0 || !shown.has(line)) orphans.push(...bucket);
+                }
+                // Deterministic order: file-level first, then by line.
+                orphans.sort(
+                  (a, b) =>
+                    (a.line === b.line ? 0 : a.line > b.line ? 1 : -1) ||
+                    a.title.localeCompare(b.title),
+                );
+                if (orphans.length === 0) return null;
+                return (
+                  <span className="diff-findings-orphans">
+                    {orphans.map((f) => (
+                      <FindingRow
+                        key={findingId(f)}
+                        finding={f}
+                        wt={wt}
+                        flash={flashId === findingId(f)}
+                        onDismiss={() => dismissReviewFinding(wt!, f)}
+                      />
+                    ))}
+                  </span>
+                );
+              })()}
+              {rows?.map((row, i) => {
+                const line = row.newNo ?? row.oldNo;
+                const inline =
+                  row.cls !== "hunk" && line !== undefined
+                    ? findingsByLine.get(line)
+                    : undefined;
+                return (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: whole list is replaced wholesale on every new diff load, never reordered.
+                  <span key={i} className="diff-row">
+                    <span className={clsx("diff-line", row.cls)}>
+                      <DiffLineNo row={row} path={path} onCopy={copyLineRef} />
+                      {row.kind === "plain" ? (
+                        row.text
+                      ) : (
+                        <>
+                          {row.prefix}
+                          <span
+                            // biome-ignore lint/security/noDangerouslySetInnerHtml: hljs output is fully HTML-escaped (see highlight.ts).
+                            dangerouslySetInnerHTML={{ __html: row.html }}
+                          />
+                        </>
+                      )}
+                    </span>
+                    {inline?.map((f) => (
+                      <FindingRow
+                        key={findingId(f)}
+                        finding={f}
+                        wt={wt}
+                        flash={flashId === findingId(f)}
+                        onDismiss={() => dismissReviewFinding(wt!, f)}
+                      />
+                    ))}
+                  </span>
+                );
+              })}
+            </>
           )}
         </pre>
       )}

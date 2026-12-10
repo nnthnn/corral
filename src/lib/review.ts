@@ -1,5 +1,10 @@
 import { useStore } from "../store";
-import type { ReviewFile, ReviewScope, Worktree } from "../types";
+import type {
+  ReviewFile,
+  ReviewFinding,
+  ReviewScope,
+  Worktree,
+} from "../types";
 import { wtId } from "../utils";
 import { startAgent } from "./agent-actions";
 import { invoke } from "./tauri";
@@ -67,37 +72,35 @@ export function subagentInstructions(
   promptPath: string | null,
 ): string | null {
   const where = promptPath ? `Make sure it reads "${promptPath}" first.` : "";
+  const finish = `Wait for the sub-agent to finish and post its report here, verbatim
+(verdict first). Don't redo its work in this conversation, and don't start
+fixing anything. If the Task tool is unavailable, do the review inline in this
+conversation instead — never just acknowledge this request without a report.`;
   switch (harness) {
     // The default harness is Claude Code (`Harness::default()`), so an unset
     // setting asks for a sub-agent too.
     case undefined:
     case "":
     case "claude":
-      return `Run this in a sub-agent: use the **Task** tool with
+      return `Run this review in a sub-agent: use the **Task** tool with
 \`subagent_type: "general-purpose"\` (or \`"Explore"\` for an especially large
-branch). ${where} That sub-agent's report is the review — keep the main
-conversation doing whatever I asked for meanwhile, and relay the report exactly
-as written (verdict first). Don't redo its work in the main context, and don't
-start fixing anything yourself.`;
+branch). ${where} ${finish}`;
     case "opencode":
     case "opencode2":
-      return `Run this in a sub-agent: use the **Task** tool with
-\`subagent_type: "general"\`. ${where} That sub-agent's report is the review —
-keep working on what I asked for meanwhile, and relay the report exactly as
-written (verdict first). Don't redo its work in the main context, and don't
-start fixing anything yourself.`;
+      return `Run this review in a sub-agent: use the **Task** tool with
+\`subagent_type: "general"\`. ${where} ${finish}`;
     case "pi":
-      return `Run this in a sub-agent — a child pi process in the background,
-which is Pi's version of one:
+      return `Run this review in a sub-agent — a child pi process, which is Pi's
+version of one:
 
 \`\`\`
 corral awake -- sh -c 'cat "${promptPath}" | pi -p > "${promptPath}.report" 2>&1' &
 \`\`\`
 
-${where} If that fails (an older pi without \`-p\`), tell me and do the review
-inline yourself instead. When the report is there, read
-\`"${promptPath}.report"\` and relay it as written (verdict first). Don't start
-fixing anything.`;
+${where} When it finishes, read \`"${promptPath}.report"\` and post it here
+verbatim (verdict first). Don't start fixing anything. If that fails (an older
+pi without \`-p\`), tell me and do the review inline yourself instead — never
+just acknowledge this request without a report.`;
     default:
       return null;
   }
@@ -227,10 +230,18 @@ Read for correctness and design, in roughly this order:
    field, a command's args vs. what \`invoke\` sends), a migration without the
    matching model change, a new required permission/config/env var that no
    deployment path sets.
-7. **Design and maintainability, only when it will bite** — duplicated logic
-   that will drift, an abstraction that hides the thing that actually happens,
-   a change that contradicts an invariant documented elsewhere in the repo.
-   "This should be split up" without a consequence is not a finding.
+7. **Tests that can't fail** — a test whose assertions can't disagree with the
+   code it claims to check: a loop over the same list the code iterates, an
+   assertion restating a constant, a name/comment promising coverage it
+   doesn't exercise (e.g. "every flag the parser accepts" in a test that never
+   calls the parser). This is the most expensive kind of bug: it looks like
+   protection and isn't. Confirm it by tracing what the test would do if the
+   code were wrong.
+8. **Design and maintainability, only when it will bite** — duplicated logic
+   that would drift (e.g. the same string or rule built in two places), an
+   abstraction that hides the thing that actually happens, a change that
+   contradicts an invariant documented elsewhere in the repo. "This should be
+   split up" without a consequence is not a finding.
 
 ## Not what we're looking for
 
@@ -255,12 +266,20 @@ function of size — the Shape section above says which way to go.
 
 ## Rules
 
-- **Do not change code, commit, push, or open/merge a pull request.** This is a
-  read-only review. Report; the user decides what to fix.
+- **Do not change the project's code, commit, push, or open/merge a pull
+  request.** This is a read-only review. Report; the user decides what to fix.
+  (The one write you make is optional scratch JSON for publishing findings —
+  see "Publishing findings" below — never a source file.)
 - Verify before reporting. Trace each suspected issue to the code that breaks.
   A false positive costs more than a missed nit.
 - Look at the tests that change, and ask what's *not* tested: a new branch,
   error path, or edge case with no test is worth naming.
+- **Try to check it mechanically, then say what you couldn't.** Run the
+  repo's own verification command for what you can (e.g. the project's test /
+  check / lint recipe or script, \`cargo test\`, \`pnpm test\`), and treat a
+  failure the change caused as a finding. If the system can't run them (a
+  missing native dependency, a different OS, no build toolchain), say which
+  ones you skipped and why — don't silently review from code alone.
 - Check that the change's diff and uncommitted state agree with what the
   branch is trying to do — a stray edit, debug output, or an accidental
   dependency bump is a finding.
@@ -279,8 +298,50 @@ which one plain.
     consequence ("if \`x\` is ever empty this divides by zero and panics").
     Severity in brackets: \`[blocking]\` / \`[should fix]\` / \`[question]\`.
 **What was reviewed** — one line per area actually read.
-**What was skipped** — anything not reviewed, and whether it needs a follow-up.
-**Minor** — optional, brief, non-correctness observations.`;
+**What was skipped** — anything not reviewed (files, and checks you couldn't
+run), and whether it needs a follow-up.
+**Minor** — optional, brief, non-correctness observations.
+
+## Publishing findings
+
+Besides replying with the report, publish each finding to the Corral app so it
+renders inline in the Diff view at the line it's about — the local equivalent
+of PR review comments. Write a JSON array to a scratch file and hand it to the
+CLI (it resolves this worktree from the current directory). Use
+\`"$CORRAL_CLI"\` — this session's environment names corral's own CLI there, so
+it works even when \`corral\` isn't first on \`PATH\`:
+
+\`\`\`
+"$CORRAL_CLI" review --file /tmp/review-findings.json
+\`\`\`
+
+The file is an array; one object per finding:
+
+\`\`\`json
+[
+  {
+    "path": "src/cli.rs",
+    "line": 369,
+    "severity": "should-fix",
+    "title": "Test name promises coverage it doesn't exercise",
+    "body": "The loop checks OPTIONS against help, which is built from OPTIONS, so it can never fail. Consequence: ..."
+  }
+]
+\`\`\`
+
+- \`path\` is repo-relative, as it appears in the diff; \`line\` is the 1-based
+  new-side line (omit it, or use 0, for a file-level finding).
+- \`severity\` is one of \`blocking\`, \`should-fix\`, \`question\` — the same three
+  as the report.
+- Publish the same findings you put in the report (plus any Minor items worth
+  anchoring), and pass an empty array \`[]\` if there are none, so stale
+  comments from an earlier review don't linger. Do this before you reply.
+- **Check that it worked.** The command prints
+  \`saved N review finding…\` (or \`cleared review findings…\`). If it errors —
+  an unknown subcommand, a missing binary — don't treat the review as
+  published: say so in one line after the report ("inline comments couldn't be
+  published: <reason>") so the user knows to look at the report, not the Diff
+  view. Don't retry more than once.`;
 }
 
 /** The one-line prompt posted to the session: the instructions live in the
@@ -298,16 +359,150 @@ function reviewPromptMarkdown(
       ? "whatever uncommitted work exists"
       : `${scope.files.length} changed file${scope.files.length === 1 ? "" : "s"}`;
   const header = `Please review this branch (\`${wt.branch}\`, ${size}) against its base.`;
-  const readOnly = "Read-only: don't change code, commit, push, or merge.";
-  const relay =
-    "Relay its report as written (verdict first, then findings with `file:line`).";
+  // Read-only, with the one exception the instructions file now needs:
+  // publishing findings writes a scratch JSON and calls the CLI. Saying a flat
+  // "don't change code" here contradicted that file.
+  const readOnly =
+    "Read-only: don't change the project's code, commit, push, or merge. Report findings with `file:line`, and publish them as the instructions file describes.";
+  // No separate relay sentence: `subagentInstructions` already ends with
+  // "post its report here, verbatim" — appending a second copy read as two
+  // competing instructions in the first prompt that reached a session.
   if (!promptPath) {
     return `${header} ${subagentInstructions(harness, null) ?? "Do the review yourself — there's no known sub-agent mode for this harness."} ${readOnly}`;
   }
   const how =
     subagentInstructions(harness, promptPath) ??
-    `Read the instructions in "${promptPath}" and follow them yourself.`;
-  return `${header} ${how} ${relay} ${readOnly}`;
+    `Read the instructions in "${promptPath}" and follow them yourself, then post the report here.`;
+  return `${header} ${how} ${readOnly}`;
+}
+
+/** The stable id the backend uses to remember a dismissed finding. Must match
+ * `corral_core::review_findings::finding_id` exactly (`path:line:title`) —
+ * `dismissReviewFinding` keys the store by it, and the store re-emits it when
+ * loading dismissals. */
+export function findingId(f: ReviewFinding): string {
+  return `${f.path}:${f.line}:${f.title}`;
+}
+
+/** The findings for `path` that aren't dismissed — what the Diff view and the
+ * per-file badges render. */
+export function visibleFindings(
+  findings: ReviewFinding[] | undefined,
+  dismissed: Set<string> | undefined,
+  path?: string,
+): ReviewFinding[] {
+  return (findings ?? []).filter(
+    (f) =>
+      (path === undefined || f.path === path) &&
+      !(dismissed?.has(findingId(f)) ?? false),
+  );
+}
+
+/** How many findings a path has, for the per-file comment badges (the File
+ * tab header and the Changes list). Dismissed findings don't count — the
+ * badge shows what's left to look at. Cheap, and safe with nothing loaded. */
+export function findingCount(
+  findings: ReviewFinding[] | undefined,
+  path: string,
+  dismissed?: Set<string>,
+): number {
+  let n = 0;
+  for (const f of findings ?? []) {
+    if (f.path === path && !(dismissed?.has(findingId(f)) ?? false)) n++;
+  }
+  return n;
+}
+
+/** Load the code-review findings the agent published for `wt` into the store,
+ * keyed like `wtId`. Fire-and-forget: findings are decoration on the diff, so
+ * a failed read leaves the last known list rather than surfacing an error. */
+export async function refreshReviewFindings(wt: Worktree): Promise<void> {
+  const id = wtId(wt);
+  try {
+    const [findings, dismissed] = await Promise.all([
+      invoke("worktree_review_findings", {
+        project: wt.project,
+        feature: wt.feature,
+      }),
+      invoke("worktree_review_dismissed", {
+        project: wt.project,
+        feature: wt.feature,
+      }),
+    ]);
+    const reviewFindings = new Map(useStore.getState().reviewFindings);
+    reviewFindings.set(id, findings);
+    const dismissedFindings = new Map(useStore.getState().dismissedFindings);
+    dismissedFindings.set(id, new Set(dismissed));
+    useStore.setState({ reviewFindings, dismissedFindings });
+  } catch {
+    // Leave whatever was there; the Diff view simply shows no annotations.
+  }
+}
+
+/** Dismiss one finding — hides it from the Diff view for good (until a fresh
+ * review). Optimistic: the store updates immediately so the annotation
+ * vanishes on click, and the write is fire-and-forget with the previous state
+ * restored if it fails. */
+export async function dismissReviewFinding(
+  wt: Worktree,
+  finding: ReviewFinding,
+): Promise<void> {
+  const id = wtId(wt);
+  const before = new Map(useStore.getState().dismissedFindings);
+  const dismissed = new Set(before.get(id) ?? []);
+  dismissed.add(findingId(finding));
+  const optimistic = new Map(before);
+  optimistic.set(id, dismissed);
+  useStore.setState({ dismissedFindings: optimistic });
+  try {
+    await invoke("dismiss_review_finding", {
+      project: wt.project,
+      feature: wt.feature,
+      id: findingId(finding),
+    });
+  } catch (err) {
+    useStore.setState({ dismissedFindings: before });
+    showError(`Couldn't dismiss that comment: ${err}`);
+  }
+}
+
+/** "Add to chat" for a review comment: switches to the Agent tab and submits
+ * the finding — with its location and context — to *this worktree's* agent,
+ * so it never lands in whatever session happens to be focused. The agent is
+ * not obligated to fix it; the prompt leaves the decision to the user, same
+ * as the PR tab's comment actions. */
+export async function addReviewFindingToChat(
+  wt: Worktree,
+  finding: ReviewFinding,
+): Promise<void> {
+  const id = wtId(wt);
+  const where =
+    finding.line > 0
+      ? `\`${finding.path}:${finding.line}\``
+      : `\`${finding.path}\``;
+  const severity =
+    finding.severity === "blocking"
+      ? "blocking"
+      : finding.severity === "should-fix"
+        ? "should fix"
+        : finding.severity;
+  const prompt = `Review comment on ${where}${severity ? ` (${severity})` : ""}:\n\n**${finding.title}**${
+    finding.body.trim() ? `\n\n${finding.body}` : ""
+  }\n\nThis came from a code review of this branch. Address it if you agree it's a real problem; if not, say why.`;
+  if (!useStore.getState().sessions.get(id)?.running) {
+    useStore.setState({ activeTab: "agent" });
+    await startAgent(wt);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
+  const current = useStore.getState();
+  if (current.selectedId !== id || !current.sessions.get(id)?.running) {
+    showError("Start the agent for this worktree to add the comment to chat.");
+    return;
+  }
+  useStore.setState({ activeTab: "agent" });
+  if (!(await current.sessionMgr?.submitTo(id, prompt))) {
+    showError("Couldn't send the comment to the agent.");
+  }
 }
 
 /** Asks the agent to review this branch — the Changes header's Code review
