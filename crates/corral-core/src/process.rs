@@ -25,23 +25,44 @@ use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System};
 /// Sum of this process's and every descendant's RSS, in bytes, or `None` if
 /// the snapshot fails (or sysinfo can't enumerate processes on this platform).
 pub fn total_rss_bytes() -> Option<u64> {
+    total_rss_bytes_from(&snapshot()?)
+}
+
+/// A fresh process snapshot with resident memory filled in.
+fn snapshot() -> Option<System> {
     let mut sys = System::new().ok()?;
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
         ProcessRefreshKind::nothing().with_memory(),
     );
+    Some(sys)
+}
 
-    let this_pid = sysinfo::get_current_pid().ok()?;
-    // The snapshot succeeded but we're somehow missing from it — report
-    // "unknown" rather than a misleadingly small number.
-    sys.process(this_pid)?;
+/// This process's pid within `sys`, or `None` if the snapshot doesn't contain
+/// it — which is "unknown" rather than "zero", so callers report it as a
+/// failure instead of a misleadingly small number.
+fn this_pid_in(sys: &System) -> Option<Pid> {
+    let pid = sysinfo::get_current_pid().ok()?;
+    sys.process(pid).map(|_| pid)
+}
+
+/// [`total_rss_bytes`]'s logic against an existing snapshot: the sum of this
+/// process's and every descendant's RSS, in bytes.
+///
+/// Taking the snapshot as a parameter is what lets a test read its own
+/// `own`/thread counts from the *same* snapshot this sums, so the comparison
+/// can't drift between two reads — and, crucially, lets the test exercise the
+/// real implementation instead of a copy of it. `None` when this process isn't
+/// in the snapshot (see [`this_pid_in`]).
+fn total_rss_bytes_from(sys: &System) -> Option<u64> {
+    let this_pid = this_pid_in(sys)?;
 
     // A process's `memory()` already includes its threads' pages, so only
     // non-thread entries are summed; threads are still *walked through*,
     // because on Linux a thread's own children hang off the thread.
     Some(
-        tree_pids(&sys, this_pid)
+        tree_pids(sys, this_pid)
             .into_iter()
             .filter_map(|pid| sys.process(pid))
             .filter(|process| !is_thread(process))
@@ -121,15 +142,14 @@ mod tests {
         // itself). Compare this process's own entry against its thread count:
         // the sum must stay well under `own * (threads + 1)`.
         //
-        // **This only proves anything on Linux.** On macOS/Windows threads are
-        // not listed as processes at all, so nothing can be double-counted and
-        // this passes trivially — it is a no-op guard there, and a green run
-        // locally says nothing about the bug it is written for. CI's
-        // `ubuntu-latest` job is the only place it actually runs.
+        // `own` and `summed` come from ONE snapshot (the production logic,
+        // [`total_rss_bytes_from`], is handed the same `sys` the counts are
+        // read from), so the ratio can't drift between two reads — which is
+        // why this is a ratio rather than an absolute total.
         //
-        // The ratio (not an absolute total) is what makes this stable: `own`
-        // and `summed` come from the same snapshot, so sibling tests running
-        // concurrently in this binary move both sides together.
+        // **This only proves anything on Linux.** On macOS/Windows threads are
+        // not listed as processes at all, so nothing can be double-counted;
+        // that case skips loudly below rather than passing silently.
         let threads: Vec<_> = (0..8)
             .map(|_| {
                 std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_millis(500)))
@@ -142,33 +162,24 @@ mod tests {
         // measuring nothing (the exact failure mode it is written to avoid).
         std::thread::sleep(std::time::Duration::from_millis(100));
 
-        let mut sys = System::new().unwrap();
-        sys.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing().with_memory(),
-        );
-        let me = Pid::from_u32(std::process::id());
+        let sys = snapshot().expect("a process snapshot");
+        let me = this_pid_in(&sys).expect("this process must be in its own snapshot");
         let own = sys.process(me).map(Process::memory).unwrap_or(0);
         let thread_entries = sys
             .processes()
             .values()
             .filter(|p| p.parent() == Some(me) && is_thread(p))
             .count();
-        let summed: u64 = tree_pids(&sys, me)
-            .iter()
-            .filter_map(|pid| sys.process(*pid))
-            .filter(|process| !is_thread(process))
-            .fold(0u64, |acc, process| acc.saturating_add(process.memory()));
+        // The production sum itself — not a re-implementation of it. If the
+        // thread filter in `total_rss_bytes_from` were ever removed, this is
+        // the assertion that would catch it.
+        let summed = total_rss_bytes_from(&sys).expect("the walk must produce a total");
 
         for thread in threads {
             thread.join().unwrap();
         }
 
-        assert!(
-            own > 0,
-            "this process must be findable in the snapshot, or the ratio below is meaningless"
-        );
+        assert!(own > 0, "this process's own RSS must be readable");
 
         if thread_entries == 0 {
             // Threads aren't listed as processes here (macOS/Windows), so the
@@ -227,13 +238,9 @@ mod tests {
     }
 
     fn own_rss_bytes() -> u64 {
-        let mut sys = System::new().unwrap();
-        sys.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing().with_memory(),
-        );
-        sys.process(Pid::from_u32(std::process::id()))
+        let sys = snapshot().expect("a process snapshot");
+        this_pid_in(&sys)
+            .and_then(|pid| sys.process(pid))
             .map(Process::memory)
             .unwrap_or(0)
     }
