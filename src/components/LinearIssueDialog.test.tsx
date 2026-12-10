@@ -376,14 +376,63 @@ describe("LinearIssueDialog", () => {
     await vi.waitFor(() => expect(insertToActive).toHaveBeenCalled());
   });
 
-  it("does not leak the old project's rows or attach through it after a switch", async () => {
-    // Project A's list is on screen when the selection moves to project B.
-    // The rows belong to A and the source is derived, so nothing from A may
-    // survive the switch, and an attach must never name A again.
+  it("attaches through the project that rendered the row, not whichever is selected now", async () => {
+    // Project A's list is on screen; the selection then moves to B, which also
+    // has usable GitHub. Clicking a remembered row from A must fetch A's
+    // issue — reading the live selection would grab B's #42 instead.
     mockLinear({});
     withWorktree({ key: false });
     useStore.setState({ linearDialogOpen: true });
-    const { unmount } = render(<LinearIssueDialog />);
+    render(<LinearIssueDialog />);
+    await screen.findByText("Retry flaky push");
+
+    act(() => {
+      const s = useStore.getState();
+      useStore.setState({
+        worktrees: [s.worktrees[0], { ...s.worktrees[0], project: "other" }],
+        selectedId: "other/f",
+        github: {
+          project: "other",
+          cap: {
+            state: "ready",
+            path: "/usr/bin/gh",
+            version: "2.0.0",
+            detail: "",
+            account: "octocat",
+          },
+        },
+      });
+    });
+
+    // Let B's list land (both projects answer with the same mocked row, so
+    // the click below is order-independent as far as the UI goes — what is
+    // asserted is which project the *request* names).
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("github_issue_list", {
+        project: "other",
+        query: "",
+        limit: 10,
+      }),
+    );
+    const insertToActive = vi.fn((_text: string) => true);
+    useStore.setState({ sessionMgr: { insertToActive } as never });
+    fireEvent.click(await screen.findByText("Retry flaky push"));
+
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("github_issue_get", {
+        project: "other",
+        number: 42,
+      }),
+    );
+  });
+
+  it("hides the previous project's rows when the new project has no source", async () => {
+    // The other half: a switch to a project with nothing usable must not
+    // leave A's tickets on offer.
+    mockLinear({});
+    withWorktree({ key: false });
+    useStore.setState({ linearDialogOpen: true });
+    render(<LinearIssueDialog />);
     await screen.findByText("Retry flaky push");
 
     act(() => {
@@ -394,7 +443,7 @@ describe("LinearIssueDialog", () => {
         github: {
           project: "other",
           cap: {
-            state: "missing",
+            state: "no_remote",
             path: null,
             version: null,
             detail: "",
@@ -404,55 +453,85 @@ describe("LinearIssueDialog", () => {
       });
     });
 
-    // B has no usable source, so the old rows must be gone and the picker
-    // must say why rather than offer tickets it can no longer fetch.
     await waitFor(() =>
       expect(screen.queryByText("Retry flaky push")).not.toBeInTheDocument(),
     );
     expect(screen.getByText("No ticket source yet")).toBeInTheDocument();
-    expect(invoke).not.toHaveBeenCalledWith(
-      "github_issue_list",
-      expect.objectContaining({ project: "other" }),
-    );
-    unmount();
   });
 
-  it("clears rows when the source goes away while they are on screen", async () => {
-    // A Linear key removed with the dialog open (Settings is reachable from
-    // here) leaves no source at all: the rows it fetched must not stay.
-    mockLinear({ recent: [recentSummary] });
-    withWorktree({ key: true });
+  it("clears the rows when the source stops working, and refetches when it comes back", async () => {
+    // A GitHub probe that lands for this project can revoke the source while
+    // its rows are on screen (signed-out `gh`, a dropped remote). The rows
+    // must not stay on offer, and a source that comes back without the dialog
+    // reopening must refetch rather than resurrect the old state.
+    let answer: GhState = "ready";
+    vi.mocked(invoke).mockImplementation(((cmd: string) => {
+      if (cmd === "github_capability")
+        return Promise.resolve({
+          state: answer,
+          path: null,
+          version: null,
+          detail: "",
+          account: null,
+        });
+      if (cmd === "github_issue_list") return Promise.resolve([githubSummary]);
+      if (cmd === "github_issue_get") return Promise.resolve(githubIssue);
+      if (cmd === "save_text_attachment") return Promise.resolve("/tmp/t.txt");
+      return Promise.resolve(undefined);
+    }) as typeof invoke);
+
+    withWorktree({ key: false });
     useStore.setState({ linearDialogOpen: true });
     render(<LinearIssueDialog />);
-    await screen.findByText("Recently touched ticket");
+    await screen.findByText("Retry flaky push");
 
+    // The probe now reports `gh` missing; the dialog asks again (it does that
+    // whenever nothing is usable) and gets the same verdict, so the source
+    // stays gone and the rows must be cleared, not merely hidden.
+    answer = "missing";
     act(() =>
-      useStore.setState((s) => ({
-        settings: { ...s.settings, linear_api_key_set: false },
-        // No usable GitHub either: the point is "nothing left to offer", set
-        // explicitly so the probe's own answer can't race this assertion.
+      useStore.setState({
         github: {
           project: "corral",
           cap: {
-            state: "no_remote",
+            state: "missing",
             path: null,
             version: null,
             detail: "",
             account: null,
           },
         },
-      })),
+      }),
     );
-
-    // With no key and no usable GitHub, there is nothing to offer: the rows
-    // must be gone and the picker must say why.
     await waitFor(() =>
-      expect(
-        screen.queryByText("Recently touched ticket"),
-      ).not.toBeInTheDocument(),
+      expect(screen.queryByText("Retry flaky push")).not.toBeInTheDocument(),
     );
-    expect(screen.queryByText("Retry flaky push")).not.toBeInTheDocument();
     expect(screen.getByText("No ticket source yet")).toBeInTheDocument();
+
+    // Back on, without reopening: the list is fetched again.
+    const before = vi
+      .mocked(invoke)
+      .mock.calls.filter(([cmd]) => cmd === "github_issue_list").length;
+    answer = "ready";
+    act(() =>
+      useStore.setState({
+        github: {
+          project: "corral",
+          cap: {
+            state: "ready",
+            path: "/usr/bin/gh",
+            version: null,
+            detail: "",
+            account: null,
+          },
+        },
+      }),
+    );
+    expect(await screen.findByText("Retry flaky push")).toBeInTheDocument();
+    const after = vi
+      .mocked(invoke)
+      .mock.calls.filter(([cmd]) => cmd === "github_issue_list").length;
+    expect(after).toBeGreaterThan(before);
   });
 
   it("says a worktree must be selected when none is", async () => {

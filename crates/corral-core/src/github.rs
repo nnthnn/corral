@@ -498,16 +498,15 @@ pub fn classify_text(text: &str) -> Option<GhState> {
     None
 }
 
-/// What a failed `gh` call says about `gh` itself, so a surface that already
-/// failed can explain *why* without a second probe. `None` means the error is
-/// not about `gh`'s installation or auth (a bad PR number, a timeout) and the
-/// caller should treat it as an ordinary failure.
-///
-/// Either way the cached probe is dropped: both verdicts below say the cache
-/// is out of date.
 /// The human-readable explanation for a classified failure: what to do about
 /// a `gh` that's missing or signed out, in the same words the picker's empty
-/// state uses. `None` when the error isn't about `gh` at all.
+/// state uses. `None` when the error isn't about `gh` at all, or about a
+/// problem the user can't sign in to fix (`Ready`/`NoRemote`).
+///
+/// Only `Unauthenticated` is reachable today — [`crate::issue`] is the only
+/// caller, and it classifies through [`classify_text`], which only ever
+/// answers that. The other arms are here so a future caller that classifies
+/// more states gets a sentence rather than a `None`.
 pub fn remedy(state: GhState) -> Option<&'static str> {
     match state {
         GhState::Missing => {
@@ -517,11 +516,18 @@ pub fn remedy(state: GhState) -> Option<&'static str> {
             "`gh` is installed but not signed in. Run `gh auth login`, then reopen this picker.",
         ),
         GhState::Broken => Some("The `gh` CLI can't run on this machine."),
-        // Not a `gh` problem: a repo with no GitHub remote has nothing to fix.
         GhState::Ready | GhState::NoRemote => None,
     }
 }
 
+/// What a failed `gh` call says about `gh` itself, so a surface that already
+/// failed can explain *why* without a second probe. `None` means the error is
+/// not about `gh`'s installation or auth (a bad PR number, a timeout) and the
+/// caller should treat it as an ordinary failure.
+///
+/// A `Gh` error carrying `gh`'s own "not signed in" text is the same question
+/// [`classify_text`] answers; routing it through there keeps one rule, and
+/// that path drops the cached probe too.
 pub fn classify(err: &Error) -> Option<GhState> {
     // A request failure from `crate::issue` is a `Gh` error whose stderr is
     // `gh`'s own text (or our capability sentence), so the same rules apply.
@@ -535,10 +541,8 @@ pub fn classify(err: &Error) -> Option<GhState> {
             forget_cache();
             Some(GhState::Missing)
         }
-        Error::Gh { stderr, .. } if looks_unauthenticated(stderr) => {
-            forget_cache();
-            Some(GhState::Unauthenticated)
-        }
+        // `Error::Gh` is handled above via `classify_text`.
+        Error::Gh { .. } => None,
         _ => None,
     }
 }
@@ -591,6 +595,53 @@ mod tests {
         // the hostname isn't github.com would be the wrong default.
         assert!(is_github_url("git@github.example.com:owner/repo.git"));
         assert!(is_github_url("https://ghe.corp.internal/owner/repo"));
+    }
+
+    #[test]
+    fn classify_text_reads_real_gh_auth_failures_and_ignores_others() {
+        // `gh issue list` with a revoked token prints exactly this (checked
+        // against gh 2.106.1).
+        assert_eq!(
+            classify_text(
+                "HTTP 401: Bad credentials (https://api.github.com/graphql)\nRun `gh auth login` to authenticate."
+            ),
+            Some(GhState::Unauthenticated)
+        );
+        for other in [
+            "HTTP 404: Not Found",
+            "no git remotes found",
+            "no answers within 20s",
+            "",
+        ] {
+            assert_eq!(classify_text(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn classify_still_reads_a_gh_error_through_the_shared_rule() {
+        // `checks.rs` hands `classify` a failed `gh` command; the message goes
+        // through the same `classify_text` rule, cache drop included.
+        let err = Error::Gh {
+            command: "gh pr checks".into(),
+            stderr: "HTTP 401: Bad credentials".into(),
+        };
+        assert_eq!(classify(&err), Some(GhState::Unauthenticated));
+        // A timeout is not a `gh` problem.
+        let err = Error::Gh {
+            command: "gh issue list".into(),
+            stderr: "no answer within 20s".into(),
+        };
+        assert_eq!(classify(&err), None);
+    }
+
+    #[test]
+    fn remedy_names_the_fix_and_nothing_for_a_healthy_gh() {
+        let sign_in = remedy(GhState::Unauthenticated).unwrap();
+        assert!(sign_in.contains("gh auth login"), "{sign_in}");
+        assert!(remedy(GhState::Missing).unwrap().contains("`gh` CLI"));
+        assert_eq!(remedy(GhState::Ready), None);
+        // No remote is not a `gh` problem to fix.
+        assert_eq!(remedy(GhState::NoRemote), None);
     }
 
     #[test]

@@ -266,7 +266,6 @@ export function LinearIssueDialog() {
         detail: "Select a worktree to attach its tickets.",
       };
   const kind = source.kind;
-  const sourceKey = `${kind}:${project ?? ""}`;
   const ref = useDialogRef(open);
 
   const [query, setQuery] = useState("");
@@ -302,7 +301,7 @@ export function LinearIssueDialog() {
   // straight after Settings. Comparing against the previous `open` value also
   // re-runs the reset when a key is added while the dialog sits open in its
   // "API key needed" state (the fields below only mount once a key exists).
-  const resetKey = `${open}:${sourceKey}`;
+  const resetKey = `${open}:${kind}:${project ?? ""}`;
   const resetKeyRef = useRef(resetKey);
   if (resetKeyRef.current !== resetKey) {
     resetKeyRef.current = resetKey;
