@@ -11,6 +11,13 @@ import {
 import { announceLinearKeySaved } from "../lib/linear";
 import { playSoundChoice, SOUND_OPTIONS } from "../lib/notifications";
 import { cancelScheduledSettingsSave, saveSettings } from "../lib/settings";
+import {
+  matchSetting,
+  type SettingsPage,
+  setSettingsSearch,
+  settingsPageForSection,
+  useSearchQuery,
+} from "../lib/settings-search";
 import { invoke } from "../lib/tauri";
 import { showError, showSuccess } from "../lib/toasts";
 import { useStore } from "../store";
@@ -25,22 +32,6 @@ import { Tooltip } from "./Tooltip";
  * button flashing "Saved" for a second and then flipping back added motion
  * without adding information. */
 type SaveState = "idle" | "saving";
-
-/** Settings' two pages. "General" is everything a new user adjusts in the
- * first week; "Advanced" holds the once-ever (or never) controls — integrations
- * keys, power/sleep behaviour, and the diagnostics report — so the common
- * surface stays scannable instead of ending in a pile of stragglers. */
-export type SettingsPage = "general" | "advanced";
-
-/** Which page owns a store-addressable section, so `settingsSection` requests
- * (see `openGithubSettings`) can open Settings *on the right page*. Kept here,
- * next to the two `<fieldset>`s, so adding a section to a page can't leave the
- * deep link pointing at the other one. */
-export function settingsPageForSection(
-  section: NonNullable<ReturnType<typeof useStore.getState>["settingsSection"]>,
-): SettingsPage {
-  return section === "github" ? "advanced" : "general";
-}
 
 /** The pages' tab labels, in order. */
 const SETTINGS_PAGES: { id: SettingsPage; label: string }[] = [
@@ -173,42 +164,6 @@ function SettingsField({
   );
 }
 
-/** Whether `haystack` matches `query`, and (when it does) the range of the
- * query inside `haystack`, so the legend can highlight it. `null` while there
- * is no query: nothing is highlighted and everything shows. */
-export function matchSetting(
-  haystack: string,
-  query: string,
-): { shown: boolean; matched: string | null } {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return { shown: true, matched: null };
-  const at = haystack.toLowerCase().indexOf(needle);
-  if (at === -1) return { shown: false, matched: null };
-  return { shown: true, matched: haystack.slice(at, at + needle.length) };
-}
-
-/** Search text shared between the header input and every `SettingsField`.
- * Kept outside React state so a keystroke doesn't have to plough through the
- * whole form's state to reach the fields; the input and the fields each
- * subscribe with `useSearchQuery`. */
-let searchQuery = "";
-const searchSubscribers = new Set<() => void>();
-
-export function setSettingsSearch(next: string): void {
-  setSearchQuery(next);
-}
-
-/** The current query, for callers that reset it on open (see
- * `SettingsPanel`). */
-export function settingsSearchValue(): string {
-  return searchQuery;
-}
-
-function setSearchQuery(next: string) {
-  searchQuery = next;
-  for (const notify of searchSubscribers) notify();
-}
-
 /** The hidden text that names the control. A `<span>` rather than a `<label>`:
  * a label's text content would become the fieldset legend's too (label text
  * composes up through a fieldset's own label), so `getByLabelText("Harness")`
@@ -285,18 +240,6 @@ function emptyGroups(): string[] {
   );
   const groups = new Set(fields.map((el) => el.dataset.field ?? ""));
   return [...groups].filter((group) => !visible.has(group));
-}
-
-export function useSearchQuery(): string {
-  const [value, setValue] = useState(searchQuery);
-  useEffect(() => {
-    const notify = () => setValue(searchQuery);
-    searchSubscribers.add(notify);
-    return () => {
-      searchSubscribers.delete(notify);
-    };
-  }, []);
-  return value;
 }
 
 export function SettingsForm() {
@@ -509,7 +452,7 @@ export function SettingsForm() {
   }
 
   // A reopen must not inherit the previous open's filter.
-  useEffect(() => () => setSearchQuery(""), []);
+  useEffect(() => () => setSettingsSearch(""), []);
 
   useEffect(() => {
     let cancelled = false;
@@ -801,7 +744,7 @@ export function SettingsForm() {
               className="settings-search-input"
               placeholder="Search settings"
               value={searchNow}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => setSettingsSearch(e.target.value)}
               aria-label="Search settings"
             />
           </search>

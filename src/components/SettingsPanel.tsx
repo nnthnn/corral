@@ -1,10 +1,7 @@
 import { useState } from "react";
+import { setSettingsSearch, settingsSearchValue } from "../lib/settings-search";
 import { useStore } from "../store";
-import {
-  SettingsForm,
-  setSettingsSearch,
-  settingsSearchValue,
-} from "./SettingsForm";
+import { SettingsForm } from "./SettingsForm";
 
 export function SettingsPanel() {
   const settingsOpen = useStore((s) => s.settingsOpen);

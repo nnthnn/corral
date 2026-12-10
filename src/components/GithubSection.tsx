@@ -7,16 +7,16 @@ import {
   githubIsProblem,
   githubStatusLine,
 } from "../lib/github";
-import { invoke } from "../lib/tauri";
-import { currentWt, useStore } from "../store";
-import type { GithubCapability } from "../types";
-import { Button } from "./Button";
 import {
   matchSetting,
   type SettingsPage,
   settingsPageForSection,
   useSearchQuery,
-} from "./SettingsForm";
+} from "../lib/settings-search";
+import { invoke } from "../lib/tauri";
+import { currentWt, useStore } from "../store";
+import type { GithubCapability } from "../types";
+import { Button } from "./Button";
 import styles from "./SettingsForm.module.css";
 
 /** The group this section belongs to in Settings, and the words it answers
