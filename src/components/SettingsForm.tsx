@@ -97,6 +97,16 @@ function GroupHeading({
   );
 }
 
+/** `draft` restricted to the keys `keys` lists, in their order. The settings
+ * blob is written whole, so a form draft that carried extra keys would persist
+ * fields the stored blob never had — which is both a diff on open and a silent
+ * change to what's written. */
+function pickKnown(draft: Settings, keys: (keyof Settings)[]): Settings {
+  return Object.fromEntries(
+    keys.map((key) => [key, draft[key]]),
+  ) as unknown as Settings;
+}
+
 /** The terminal command as the field shows it. The backend stores macOS's
  * `open` as a bare command, but "open" reads as a verb, so the field says
  * "Terminal". Paired with `storedTerminal`, so the two can't drift — a one-way
@@ -552,6 +562,17 @@ export function SettingsForm() {
    * write and by the unsaved-changes check below — so "changed" can never
    * disagree with what Save actually stores. */
   function draftSettings(): Settings {
+    // `settings` travels whole, so the draft is the stored blob with the form's
+    // edits applied — never a superset of it. Missing keys stay missing (an
+    // older backend's blob gains nothing just by opening Settings).
+    const keys = Object.keys(
+      useStore.getState().settings,
+    ) as (keyof Settings)[];
+    return pickKnown(draftFields(), keys);
+  }
+
+  /** Unfiltered draft: what the form would write for every field it owns. */
+  function draftFields(): Settings {
     // The stored value, not the live store: the draft is compared against it
     // to decide "unsaved".
     const current = useStore.getState().settings;

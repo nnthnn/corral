@@ -649,6 +649,51 @@ describe("SettingsPanel", () => {
     );
   });
 
+  it("doesn't mark anything unsaved when opened on a real saved blob", () => {
+    // A real `settings.json` omits fields an older build never wrote
+    // (`browser_enabled`, `linear_api_key`), and carries values the form shows
+    // differently (`open` → "Terminal"). Neither may read as an edit. This is
+    // the bug where Settings opened dirty on a real profile but not in the
+    // defaults-based fixtures.
+    useStore.setState(useStore.getInitialState());
+    useStore.setState({
+      settingsOpen: true,
+      settings: {
+        editor_command: "zed",
+        notifications_enabled: true,
+        terminal_font_size: 13,
+        diff_font_size: 16,
+        collapsed_groups: [],
+        project_order: [],
+        sidebar_collapsed: false,
+        changes_collapsed: false,
+        sidebar_width: 320,
+        changes_width: 384,
+        extra_instructions: "be careful",
+        skip_permissions: false,
+        co_author_trailer: true,
+        sound_enabled: true,
+        sound_choice: "chime",
+        terminal_font_family: "",
+        scrollback_kb: 256,
+        delete_branch_default: true,
+        caffeinate_enabled: true,
+        worktrees_root: "",
+        terminal_command: "ghostty",
+        idle_timeout_enabled: false,
+        idle_timeout_minutes: 30,
+        claude_executable_path: "",
+        harness: "opencode2",
+        opencode_executable_path: "",
+        opencode2_executable_path: "",
+        pi_executable_path: "",
+        linear_api_key_set: true,
+      } as unknown as Settings,
+    });
+    render(<SettingsPanel />);
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
+  });
+
   it("stops marking unsaved once an edit is undone", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);
