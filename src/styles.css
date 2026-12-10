@@ -682,12 +682,9 @@ body.suspend-hover * {
   }
   /* Header order is `Settings · tabs · search · [Unsaved changes] Cancel ·
      Save` — the dialogs' Cancel/confirm pairing, with Save as the rightmost
-     thing on the row. The unsaved marker belongs to that right-hand group, so
-     `ml-auto` goes on the first item that is always present (Cancel) and the
-     marker sits inside the gap before it. */
-  #settings-pane .settings-title-row > .btn.ghost {
-    @apply ml-auto;
-  }
+     thing on the row. The `ml-auto` that starts the right-hand group lives on
+     Cancel's own class (`styles.cancelBtn`), so adding another button to the
+     row can't steal it. */
   dialog label,
   #settings-pane label {
     @apply flex flex-col gap-1.5 text-muted text-sub;

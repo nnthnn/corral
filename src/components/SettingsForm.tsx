@@ -41,15 +41,15 @@ const SETTINGS_PAGES: { id: SettingsPage; label: string }[] = [
 
 /** The Diagnostics group: an action plus its explanation, not a setting, so
  * it isn't a `SettingsField` — but search still has to be able to hide it
- * with its heading, which means it carries the same `data-field` marker every
- * field does. */
+ * with its heading, which means it carries the same `data-settings-field`
+ * marker every field does. */
 function DiagnosticsGroup({ children }: { children: React.ReactNode }) {
   const query = useSearchQuery();
   const visible = matchSetting(DIAGNOSTICS_KEYWORDS, query).shown;
   return (
     <div
       className={styles.diagnostics}
-      data-field="diagnostics"
+      data-settings-field="diagnostics"
       hidden={!visible}
     >
       {children}
@@ -64,10 +64,9 @@ const DIAGNOSTICS_KEYWORDS = "diagnostics copy doctor log report bug";
  *
  * Search hides a heading along with its group, so typing "harness" doesn't
  * leave "Power" / "Linear" / "Diagnostics" stacked over empty columns. The
- * measurement is done by the form after the fields have re-filtered (their
- * visibility depends on the shared query) and passed down, rather than each
- * heading guessing from its own neighbours — it's the form that knows when a
- * render has settled. */
+ * form measures which groups survived after the fields have rendered their
+ * new `hidden` state, rather than each heading guessing from its own
+ * neighbours — only the form sees across the columns. */
 function GroupHeading({
   heading,
   hidden,
@@ -149,56 +148,55 @@ function SettingsField({
   const visible =
     (!hidden || searching) &&
     matchSetting(`${label} ${keywords ?? ""}`, query).shown;
-  // A `<fieldset>` whose legend is the searchable group; the controls inside
-  // take their accessible name from a hidden text node, so `getByLabelText`
-  // keeps working the way it did with the plain rows.
+  // A `<fieldset>` whose legend is the searchable group. The form reads
+  // `data-settings-field` to decide which groups a query left visible.
   return (
-    <fieldset className={styles.field} data-field={group} hidden={!visible}>
+    <fieldset
+      className={styles.field}
+      data-settings-field={group}
+      hidden={!visible}
+    >
       <legend className={styles.fieldLabel}>{renderMatch(label, query)}</legend>
-      {/* Named the way the plain rows were (`getByLabelText("Harness")`): a
-          `<label>` own-visibility container mixing the real inputs with a
-          `<select>`/`textarea`. The visible legend above is the searchable
-          group name; this is the control's accessible name. */}
       {wrapControl(label, children)}
     </fieldset>
   );
 }
 
-/** The hidden text that names the control. A `<span>` rather than a `<label>`:
- * a label's text content would become the fieldset legend's too (label text
- * composes up through a fieldset's own label), so `getByLabelText("Harness")`
- * would see "Harness Harness" and a click on the visible legend would focus
- * the first inner input instead of meaning "this group". */
-/** The label's control gets its accessible name from a hidden `<span>` plus
- * `aria-labelledby` on the element itself. Not a surrounding `<label>` with
- * the name inside it: a fieldset contributes its legend to the accessible
- * name of *every* labelled control it contains, so the composed name would be
- * "Harness Harness" (the plain rows had no legend and this didn't show). */
+/** The control's accessible name.
+ *
+ * A fieldset contributes its legend to the accessible name of every labelled
+ * control it contains, and a control's own `<label>` composes on top, so a
+ * group whose first child is a `<label>` (the checkbox rows) already reads
+ * as "Legend Sentence" — adding a name of our own would only repeat the
+ * legend. Those groups are returned untouched.
+ *
+ * Every other group gets a hidden `<span>` naming the value plus
+ * `aria-labelledby` on the control, so `getByLabelText("Harness")` keeps
+ * working the way it did with the plain rows. */
 function wrapControl(
   label: string,
   children: React.ReactNode,
 ): React.ReactNode {
-  const name = `settings-field-${label.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`;
   // The children are a range (a control, then a datalist or hint paragraphs),
-  // so pick the first *focusable* one and name that — cloning the fragment
-  // would drop the attribute entirely.
+  // so pick the first host control and name that — cloning the fragment would
+  // drop the attribute entirely.
   const kids = React.Children.toArray(children);
-  const first = kids.findIndex(
-    (child) =>
-      React.isValidElement(child) &&
-      typeof (child as React.ReactElement<{ type?: string }>).type ===
-        "string" &&
-      ["input", "select", "textarea"].includes(
-        (child as React.ReactElement<{ type?: string }>).type as string,
-      ),
+  const first = kids.find(
+    (child): child is React.ReactElement<{ type?: string }> =>
+      React.isValidElement(child) && typeof child.type === "string",
   );
+  const tag = first ? (first.type as string) : "";
+  if (!["input", "select", "textarea"].includes(tag)) {
+    return <>{children}</>;
+  }
+  const name = `settings-field-${label.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`;
   return (
     <>
       <span id={name} className={styles.visuallyHidden}>
         {label}
       </span>
-      {kids.map((child, index) =>
-        index === first
+      {kids.map((child) =>
+        child === first
           ? React.cloneElement(
               child as React.ReactElement<Record<string, unknown>>,
               { "aria-labelledby": name },
@@ -223,23 +221,33 @@ function renderMatch(label: string, query: string): React.ReactNode {
   );
 }
 
-/** Whether any rendered setting field survived the current query — the field
- * components' own filter, answered once for the whole form (the "no matches"
- * note lives outside any single field). */
-function hasMatchingField(): boolean {
-  return [...document.querySelectorAll<HTMLElement>("[data-field]")].some(
-    (el) => !el.hidden,
-  );
-}
-
-/** Groups whose every field is currently hidden. */
-function emptyGroups(): string[] {
-  const fields = [...document.querySelectorAll<HTMLElement>("[data-field]")];
-  const visible = new Set(
-    fields.filter((el) => !el.hidden).map((el) => el.dataset.field),
-  );
-  const groups = new Set(fields.map((el) => el.dataset.field ?? ""));
-  return [...groups].filter((group) => !visible.has(group));
+/** What the current query left visible, measured across one page of the form:
+ * the groups that still have a field, and whether anything survived at all
+ * (the "No settings match" note lives outside any single field).
+ *
+ * Scoped to the form's own subtree rather than the document: the marker is a
+ * plain attribute, and any other element carrying it — a future list row, the
+ * dev preview gallery — would otherwise keep a heading alive or hide the
+ * no-match note. One walk answers both questions, since the effect runs on
+ * every search keystroke. */
+function measureVisibility(root: HTMLElement | null): {
+  anyVisible: boolean;
+  hiddenGroups: string[];
+} {
+  const fields = root
+    ? [...root.querySelectorAll<HTMLElement>("[data-settings-field]")]
+    : [];
+  const groups = new Set<string>();
+  const visible = new Set<string>();
+  for (const el of fields) {
+    const group = el.dataset.settingsField ?? "";
+    groups.add(group);
+    if (!el.hidden) visible.add(group);
+  }
+  return {
+    anyVisible: visible.size > 0,
+    hiddenGroups: [...groups].filter((group) => !visible.has(group)),
+  };
 }
 
 export function SettingsForm() {
@@ -361,25 +369,25 @@ export function SettingsForm() {
   /** What's persisted, for the unsaved-changes indicator. Seeded from the store
    * on mount and advanced after each successful save — not read live from the
    * store, or a save's own optimistic `setState` would clear the marker before
-   * the write had a chance to fail. */
+   * the write had a chance to fail. Any write that succeeds outside Save (the
+   * key's Remove button) has to advance it too, or the marker misreports. */
   const [savedSettings, setSavedSettings] = useState(initial);
   const savingRef = useRef(false);
-  // `noMatches` reads the DOM, so it must be measured *after* the fields have
-  // re-filtered — a value computed during render is one keystroke behind.
-  // `noMatches` and `hiddenGroups` read the DOM, so they are measured after
-  // the fields have re-filtered. Every query change runs the fields' effect
-  // first (they're mounted deeper), so the measurement here sees the new
-  // visibility.
+  // The measurement reads the DOM, so it runs in an effect — after the fields
+  // have committed their new `hidden` state — rather than during render, where
+  // it would describe the previous keystroke.
   const [noMatches, setNoMatches] = useState(false);
   const [hiddenGroups, setHiddenGroups] = useState<string[]>([]);
+  const formRef = useRef<HTMLFormElement>(null);
   useEffect(() => {
     if (searchNow.trim() === "") {
       setNoMatches(false);
       setHiddenGroups([]);
       return;
     }
-    setNoMatches(hasMatchingField() === false);
-    setHiddenGroups(emptyGroups());
+    const measured = measureVisibility(formRef.current);
+    setNoMatches(!measured.anyVisible);
+    setHiddenGroups(measured.hiddenGroups);
   }, [searchNow]);
   const [diagState, setDiagState] = useState<"idle" | "copying" | "copied">(
     "idle",
@@ -426,6 +434,12 @@ export function SettingsForm() {
       setLinearApiKey("");
       useStore.setState((s) => ({
         settings: { ...s.settings, linear_api_key_set: false },
+      }));
+      // The removal is already persisted, so it belongs in the snapshot too —
+      // otherwise the marker reports a change the user can't see in the form.
+      setSavedSettings((prev) => ({
+        ...prev,
+        linear_api_key_set: false,
       }));
       announceLinearKeySaved();
       showSuccess("Linear API key removed.");
@@ -555,9 +569,13 @@ export function SettingsForm() {
       idle_timeout_enabled: idleTimeoutEnabled,
       idle_timeout_minutes:
         Number.isFinite(parsedIdleTimeoutMinutes) &&
-        parsedIdleTimeoutMinutes >= 1
+        parsedIdleTimeoutMinutes >= 1 &&
+        parsedIdleTimeoutMinutes <= 1440
           ? Math.round(parsedIdleTimeoutMinutes)
           : current.idle_timeout_minutes,
+      // All four paths are written regardless of the selected harness: the
+      // inactive ones are hidden, not dropped, so switching harness and back
+      // doesn't lose a custom binary.
       claude_executable_path: claudeExecutablePath,
       harness,
       opencode_executable_path: opencodeExecutablePath,
@@ -654,8 +672,8 @@ export function SettingsForm() {
   // undone. Compared field-by-field rather than by JSON.stringify so key order
   // in the store can't fake a diff.
   // A blank command is not an edit: it means "keep running what's stored", so
-  // its save-time fallback must not count. Every other field is compared as
-  // written.
+  // its save-time fallback must not count. Every other field the stored blob
+  // has is compared as written (`pickKnown` drops the rest).
   const draft = draftSettings();
   const keepsStoredWhenBlank = ["editor_command", "terminal_command"];
   const dirty = Object.keys(draft).some(
@@ -698,6 +716,7 @@ export function SettingsForm() {
 
   return (
     <form
+      ref={formRef}
       onSubmit={(e) => {
         void save(e);
       }}
@@ -711,7 +730,9 @@ export function SettingsForm() {
             styles.titleRow,
           )}
         >
-          <h2>Settings</h2>
+          {/* Named from `SettingsPanel`'s dialog, which is the element the
+              overlay really is — the heading just supplies the text. */}
+          <h2 id="settings-heading">Settings</h2>
           <div
             className={styles.pageTabs}
             role="tablist"
@@ -723,7 +744,7 @@ export function SettingsForm() {
                 type="button"
                 role="tab"
                 aria-selected={page === id}
-                aria-controls="settings-page-panel"
+                aria-controls={`settings-page-${id}`}
                 className={clsx("tab", styles.pageTab, page === id && "active")}
                 onClick={() => setPage(id)}
               >
@@ -756,7 +777,11 @@ export function SettingsForm() {
           {dirty && saveState !== "saving" && (
             <span className={styles.unsaved}>Unsaved changes</span>
           )}
-          <Button variant="ghost" onClick={closeWithoutSaving}>
+          <Button
+            variant="ghost"
+            className={styles.cancelBtn}
+            onClick={closeWithoutSaving}
+          >
             Cancel
           </Button>
           <Button
@@ -774,7 +799,7 @@ export function SettingsForm() {
       </div>
       <div className={styles.body}>
         <fieldset
-          id="settings-page-panel"
+          id="settings-page-general"
           className={styles.page}
           role="tabpanel"
           aria-label="General settings"
@@ -1251,6 +1276,7 @@ export function SettingsForm() {
           </div>
         </fieldset>
         <fieldset
+          id="settings-page-advanced"
           className={styles.page}
           role="tabpanel"
           aria-label="Advanced settings"

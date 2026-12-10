@@ -344,16 +344,21 @@ export class SessionManager {
   private handleKeyEvent(id: string, e: KeyboardEvent): boolean {
     if (e.type !== "keydown") return true;
     // Shift+Enter sends a newline in the agent's input box instead of
-    // submitting the prompt (the same bytes as Ctrl+J — xterm itself has no
-    // binding for Shift+Enter and would send a bare CR). Matched on `code`
+    // submitting the prompt — the same bytes as Ctrl+J, since xterm itself has
+    // no binding for Shift+Enter and would send a bare CR. Matched on `code`
     // because the keypad's Enter reports `key: "Enter"` too, and with no
     // Ctrl/Alt/Meta involved no terminal sequence needs to be synthesised.
+    // Accepted consequence: inside a plain shell this is "down one line",
+    // exactly like Ctrl+J — Shift+Enter has no reliable terminal-wide meaning,
+    // so there is nothing better to forward. `isComposing` keeps an IME's
+    // Enter to commit its candidate instead of inserting a newline.
     if (
       e.code === "Enter" &&
       e.shiftKey &&
       !e.ctrlKey &&
       !e.altKey &&
-      !e.metaKey
+      !e.metaKey &&
+      !e.isComposing
     ) {
       e.preventDefault();
       this.send(id, NEWLINE_KEY);

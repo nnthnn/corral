@@ -54,8 +54,8 @@ export function GithubSection({
 }) {
   // Search also decides whether the section itself survives: it belongs to
   // the Diagnostics group, so a query that matches neither it nor the Copy
-  // button must hide it too (see `data-field` below). This section mounts
-  // unconditionally (its probes feed the header warning), so unlike the
+  // button must hide it too (see `data-settings-field` below). This section
+  // mounts unconditionally (its probes feed the header warning), so unlike the
   // fieldsets it has to filter itself.
   const matched = matchSetting(GITHUB_KEYWORDS, useSearchQuery()).shown;
   const visible =
@@ -139,7 +139,7 @@ export function GithubSection({
   return (
     <section
       ref={sectionRef}
-      data-field={group ? GITHUB_GROUP : undefined}
+      data-settings-field={group ? GITHUB_GROUP : undefined}
       hidden={group ? !matched : undefined}
       aria-labelledby={headingId}
       className={styles.githubSection}

@@ -36,7 +36,7 @@
   display: none;
 }
 
-/* The page switcher, in the header between the title and the Esc hint. */
+/* The page switcher, in the header between the title and the search field. */
 .pageTabs {
   @apply flex items-center gap-1;
 }
@@ -79,11 +79,10 @@
 }
 
 /* The searchable label, styled like the `#settings-pane label` rows it
-   replaced (muted, small, above the control). */
-/* The label names the setting and the `.hint` under it explains it, so they
-   must not read at the same weight — that is what made every row look like a
-   list of equally-important grey sentences. The label takes the body text
-   colour (still a step under a column heading, which is semibold), the hint
+   replaced. It names the setting and the `.hint` under it explains it, so the
+   two must not read at the same weight — that is what made every row look like
+   a list of equally-important grey sentences. The label takes the body text
+   colour (still a step under a column heading, which is semibold); the hint
    stays muted. */
 .fieldLabel {
   @apply text-text text-sub;
@@ -167,15 +166,6 @@
   margin: 0;
 }
 
-/* Below the three columns: the panels that aren't grid members (prompt
-   briefing, diagnostics, GitHub), each headed like a column so they read as
-   deliberate full-width groups rather than the leftovers of the grid. */
-.fullWidthHeading {
-  @apply m-0 text-text font-semibold text-heading;
-  padding-top: 16px;
-  border-top: 1px solid var(--color-border);
-}
-
 .columns {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -212,6 +202,13 @@
   padding: 8px 20px;
 }
 
+/* Cancel is the first thing in the right-hand group (see the `ml-auto` rule
+   in styles.css). A class rather than "any ghost button in the row", so a
+   second ghost control added later doesn't split the header's free space. */
+.cancelBtn {
+  @apply ml-auto;
+}
+
 /* The unsaved-changes marker: muted text, not a badge — it's a state, not an
    alert, and a chip would compete with the Save button it refers to.
  *
@@ -219,7 +216,8 @@
  * and the search field's `margin-inline: auto` re-centred it in the smaller
  * space — the field slid sideways the moment you typed. Out of flow, the
  * header's flex sizing never changes and the marker lands in space that was
- * already empty. `right` is the two buttons (Cancel, Save) plus the row's gaps. */
+ * already empty. `right` is measured from the row's edge to Cancel's left
+ * edge, so the marker ends just left of the buttons. */
 .unsaved {
   @apply text-muted text-sub;
   position: absolute;
@@ -264,13 +262,12 @@
 /* The header row: the positioning context for the unsaved marker. */
 .titleRow {
   position: relative;
-  /* Where the marker sits. `--settings-actions-width` is the two buttons plus
-     the two `gap-3`s between/before them; the marker is only *visually* near
-     them, so an estimate of the pair's width is enough — it never has to be
-     pixel-exact, because the marker is out of flow and can't collide with
-     anything that moves. When the window is narrow enough to run into the
-     search field, the marker fades out instead (see the query below). */
-  --settings-actions-width: calc(2 * 5.75rem + 1.5rem);
+  /* Cancel's rendered width plus the `gap-3` before Save. An estimate is fine
+     as long as it errs small: the marker is out of flow, so a value that is
+     too big only parks it further from the buttons (the broad version read as
+     a stray label floating in the middle of the header), while the media
+     query below catches the case where it would run into the search field. */
+  --settings-actions-width: calc(5.25rem + 0.75rem);
 }
 
 .checkIcon {
@@ -294,8 +291,9 @@
 
 /* Diagnostics action at the bottom of the form: a button plus its hint,
    visually separated from the preferences above since it doesn't change
-   anything. Its divider comes from the `> h3, .diagnostics` rule above so the
-   GitHub section after it spaces out identically. */
+   anything. Its own divider is the `.diagnostics` half of the
+   `.githubSection > h3, .diagnostics` rule further down, so the GitHub
+   section after it (which divides with its own `h3`) spaces out identically. */
 .diagnostics {
   @apply flex flex-col items-start gap-1;
   margin-top: 4px;

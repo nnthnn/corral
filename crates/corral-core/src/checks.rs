@@ -331,8 +331,11 @@ pub fn merge_pr_result_from_output(success: bool, stderr: &str) -> MergePrResult
 /// the GitHub-availability hint — so only `gh`'s own sentences count, anchored
 /// at the start of a line. Matching the phrase anywhere would let an HTTP
 /// error page or a GraphQL message that merely quotes it pass for an answer.
-/// The auth/permission cases never reach this: `github::classify` runs first
-/// and owns every "can't see it" failure (see `looks_unauthenticated`).
+/// The auth/permission failures are kept out by the same rule rather than by
+/// an earlier stage: `gh`'s wording for them ("Bad credentials…", "You are not
+/// logged into any GitHub hosts…") never opens a line with any of the
+/// phrases, so they fall through to `Error::Gh` and `github::classify` — which
+/// the PR read path never needs to call first for this to be correct.
 pub(crate) fn is_no_pr_yet(stderr: &str) -> bool {
     const PHRASES: [&str; 3] = [
         "no pull requests found",
@@ -661,9 +664,16 @@ mod tests {
         assert!(!is_no_pr_yet(
             "GraphQL: Could not resolve to a Repository; no pull requests found"
         ));
+        // A failure body that quotes the sentence mid-line. The old
+        // `contains` matcher accepted this and stored it as a confirmed "no
+        // PR", which is exactly what DEV-92 reported.
+        assert!(!is_no_pr_yet(
+            "non-200 OK status code: 422 Unprocessable Entity body: {\"message\":\"Validation Failed: no pull requests found for this branch\"}"
+        ));
         // The auth/permission failures DEV-92 was filed about: never "no PR".
-        // `github::classify` (which `pr::read_pr_impl` consults first) owns
-        // these, so the frontend gets a reason instead of a confirmed answer.
+        // Nothing here runs `github::classify` first — the phrases simply don't
+        // open a line, so these fall through to `Error::Gh`, where classify can
+        // name them. The frontend gets a reason instead of a confirmed answer.
         for text in [
             "HTTP 401: Bad credentials (https://api.github.com/graphql)\nTry authenticating with:  gh auth login -h github.com",
             "You are not logged into any GitHub hosts. Run gh auth login to authenticate.",
