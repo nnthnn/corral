@@ -518,6 +518,33 @@ see: matching was a plain substring, so killing session `abc` also killed
   The `[patch.crates-io]` tauri/wry forks can't be target-gated
   (Cargo has no per-target `[patch]`), so they apply everywhere, but their
   fixes are Linux-only at runtime.
+- **macOS has a custom title bar: no native bar, the real traffic lights
+  overlaid on the webview.** `should_decorate()` is `false` on macOS (wired
+  into the window builder alongside `.title_bar_style(Overlay)` — the window
+  is built in Rust precisely so this stays a `#[cfg(target_os = "macos")]`
+  branch, since `tauri.conf.json` can't be platform-conditional), and the
+  system still draws the red/yellow/green lights floating over the
+  webview's top-left corner. So macOS is a *third* chrome case, not just
+  "decorated" or "close-only": `lib/window-chrome.ts::windowChromeKind()`
+  answers `"none"` / `"macos"` / `"close-only"` from `isDecorated()` plus a
+  `matchMedia("(-webkit-touch-callout: none)")` (Darwin-only and always on;
+  don't use `prefers-color-scheme` — WebKit's Darwin UA forces *dark* at
+  pixel-ratio ≥ 2, making that a Retina check). `bootstrap()` splits the
+  answer into `needsCustomChrome` (close-only button) and
+  `macosOverlayTitleBar`.
+  - The lights' row is the sidebar's top: `Sidebar` renders an empty
+    full-width `sidebar-titlebar` strip only under `macosOverlayTitleBar`, and
+    `body.has-macos-overlay` rules in `styles.css` hide it in the
+    full-window Settings view and move that title clear of the lights. Make
+    it a plain full-width drag row — *not* `justify-between` with a spacer —
+    because `useSuspendHoverOnBlur` puts `pointer-events: none` on the whole
+    document on refocus, which would blank a spacer and leave a dead strip
+    where the drag handle should be (the row inherits the body's
+    pointer-events, like the rest of the pane headers). With the sidebar
+    collapsed it keeps its width and still drags; the header labels get
+    clipped with the rest of the column.
+  - Verifying this needs a real `just bundle` dmg: a loose `just run` binary
+    is not an `.app`, and `titleBarStyle` behavior can differ there.
 - **`sysinfo` lists Linux threads as processes, so don't sum `processes()`
   blindly.** Every `/proc/<tid>` becomes its own `Process` whose `parent()` is
   the *thread group leader* and whose `memory()` is the **whole process's**

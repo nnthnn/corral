@@ -51,9 +51,36 @@ fn should_decorate() -> bool {
     decorations_for_desktop(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref())
 }
 
-#[cfg(not(target_os = "linux"))]
+/// macOS keeps its real window (the system still owns the frame), but the
+/// title bar is drawn inside the webview — see `macos_title_bar()`. Every
+/// other non-Linux platform (Windows) keeps real decorations.
+#[cfg(target_os = "macos")]
+fn should_decorate() -> bool {
+    false
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn should_decorate() -> bool {
     true
+}
+
+/// How much native window chrome macOS draws once `should_decorate()` is
+/// false. `Overlay` keeps the real traffic lights (and their standard
+/// hover/close/zoom behavior) floating over the webview's top-left corner,
+/// while the webview extends the full height of the window — so corral's own
+/// three-pane layout runs edge to edge, exactly like the undecorated tiling-WM
+/// case, and the sidebar's header reserves the traffic lights' space where
+/// its "Projects" label used to start.
+///
+/// `None` everywhere else, where the decorations argument already says it all.
+#[cfg(target_os = "macos")]
+fn macos_title_bar() -> Option<tauri::TitleBarStyle> {
+    Some(tauri::TitleBarStyle::Overlay)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn macos_title_bar() -> Option<tauri::TitleBarStyle> {
+    None
 }
 
 /// Port the bundled Linux build serves the frontend on — `None` in dev builds
@@ -287,6 +314,7 @@ pub fn run() {
                 // past what the layout can render and clip content.
                 .min_inner_size(1040.0, 480.0)
                 .decorations(should_decorate())
+                .title_bar_style(macos_title_bar().unwrap_or_default())
                 .build()?;
 
             // Self-healing: a worktree removed out-of-band (not through
@@ -371,5 +399,20 @@ mod tests {
     #[test]
     fn unknown_future_desktop_defaults_to_real_decorations() {
         assert!(decorations_for_desktop(Some("SomeFutureDE")));
+    }
+
+    /// On macOS the frame is corral's own (traffic lights over the webview,
+    /// sidebar header filling their row); elsewhere the platform default.
+    #[test]
+    fn window_chrome_is_macoss_own() {
+        #[cfg(target_os = "macos")]
+        {
+            assert!(!should_decorate());
+            assert_eq!(macos_title_bar(), Some(tauri::TitleBarStyle::Overlay));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert!(macos_title_bar().is_none());
+        }
     }
 }

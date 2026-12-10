@@ -155,8 +155,15 @@ export interface AppState {
   github: GithubSlot | null;
   /** `true` when the compositor/WM did not grant real window decorations
    * (e.g. Hyprland) — set once at startup by `bootstrap()`. Drives whether
-   * `WindowControls` renders its own minimize/maximize/close buttons. */
+   * `WindowControls` renders its own minimize/maximize/close buttons.
+   * macOS's overlay title bar is undecorated *with* traffic lights, which is
+   * a third case — see `windowChrome` below. */
   needsCustomChrome: boolean;
+  /** macOS's overlay title bar: the system's traffic lights float over the
+   * webview's top-left corner, so the sidebar header reserves their row
+   * instead of starting its own controls at the window edge. Same startup
+   * source as `needsCustomChrome` (lib/window-chrome.ts). */
+  macosOverlayTitleBar: boolean;
   filterText: string;
   attentionOnly: boolean;
   /** Worktree ids that produced output while backgrounded, not yet viewed —
@@ -336,6 +343,7 @@ export const useStore = create<AppState>(() => ({
   settingsSection: null,
   github: null,
   needsCustomChrome: false,
+  macosOverlayTitleBar: false,
   filterText: "",
   attentionOnly: false,
   unreadOutput: new Set(),

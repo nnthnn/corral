@@ -37,6 +37,18 @@ describe("Sidebar", () => {
     expect(screen.getByText("corral")).toBeInTheDocument();
   });
 
+  it("adds the macOS traffic-light row only on an overlay title bar", () => {
+    useStore.setState({ worktrees: [wt("corral", "hulling")] });
+    const { container, rerender } = render(<Sidebar />);
+    expect(container.querySelector(".sidebar-titlebar")).toBeNull();
+    useStore.setState({ macosOverlayTitleBar: true });
+    rerender(<Sidebar />);
+    const row = container.querySelector(".sidebar-titlebar");
+    expect(row).not.toBeNull();
+    // The rest of that row stays draggable — it's the window's title bar.
+    expect(row).toHaveAttribute("data-tauri-drag-region");
+  });
+
   it("filters rows as you type", () => {
     useStore.setState({
       worktrees: [wt("corral", "hulling"), wt("corral", "churning")],

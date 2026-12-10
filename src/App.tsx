@@ -28,6 +28,7 @@ function usePaneCollapseSync(): void {
   const changesCollapsed = useStore((s) => s.settings.changes_collapsed);
   const settingsOpen = useStore((s) => s.settingsOpen);
   const needsCustomChrome = useStore((s) => s.needsCustomChrome);
+  const macosOverlayTitleBar = useStore((s) => s.macosOverlayTitleBar);
 
   useEffect(() => {
     document.body.classList.toggle("sidebar-collapsed", sidebarCollapsed);
@@ -44,6 +45,10 @@ function usePaneCollapseSync(): void {
   useEffect(() => {
     document.body.classList.toggle("has-window-controls", needsCustomChrome);
   }, [needsCustomChrome]);
+
+  useEffect(() => {
+    document.body.classList.toggle("has-macos-overlay", macosOverlayTitleBar);
+  }, [macosOverlayTitleBar]);
 }
 
 /**

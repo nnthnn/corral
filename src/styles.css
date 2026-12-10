@@ -671,6 +671,27 @@ body.has-window-controls:not(.changes-collapsed) .changes-head {
 body.has-window-controls.settings-full .settings-header {
   padding-right: 2.75rem;
 }
+/* macOS's overlay title bar (lib.rs's `macos_title_bar`): the real traffic
+ * lights float over the webview's top-left corner, which is the sidebar's
+ * column. `Sidebar` puts an empty full-width `.sidebar-titlebar` row at the
+ * top of that column — deliberately not `justify-between` with a spacer span
+ * on the right, which `useSuspendHoverOnBlur` would blank out with
+ * `pointer-events: none` on refocus and turn into a dead handle. It stays a
+ * window drag strip, like the native bar was.
+ * With the sidebar collapsed, its width is 0 but `overflow-hidden` only clips
+ * painting, so the row keeps its full width and still gets the lights' drag
+ * area (the native bar's would have been there anyway); its labels are
+ * clipped with the rest of the sidebar.
+ * While Settings owns the window (`settings-full`), the full-page title
+ * starts at the top edge, so the row hides and the title moves clear of the
+ * lights instead. */
+body.has-macos-overlay.settings-full .sidebar-titlebar {
+  display: none;
+}
+body.has-macos-overlay.settings-full .settings-header {
+  padding-left: 4.5rem;
+  padding-top: 1.75rem;
+}
 /* webkit2gtk re-synthesizes :hover (and a real `mouseenter`) for whatever
  * element the OS cursor happens to rest over the instant this window
  * regains focus — even when focus changed with no real mouse movement at

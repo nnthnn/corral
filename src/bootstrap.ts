@@ -7,7 +7,7 @@ import { initProvisioning } from "./lib/provisioning-events";
 import { initRun } from "./lib/run-events";
 import { loadSettings } from "./lib/settings";
 import { invoke } from "./lib/tauri";
-import { needsCustomChrome } from "./lib/window-chrome";
+import { windowChromeKind } from "./lib/window-chrome";
 import { initWorktreeWatch } from "./lib/worktree-watch-events";
 import { useStore } from "./store";
 
@@ -23,8 +23,11 @@ export async function bootstrap(): Promise<void> {
     .catch(() => {
       /* path display just falls back to the full path */
     });
-  needsCustomChrome().then((customChromeNeeded) =>
-    useStore.setState({ needsCustomChrome: customChromeNeeded }),
+  windowChromeKind().then((kind) =>
+    useStore.setState({
+      needsCustomChrome: kind === "close-only",
+      macosOverlayTitleBar: kind === "macos",
+    }),
   );
   // Backend watches ~/source for renames/creates/removes done outside the
   // GUI (e.g. an agent running `corral rename` in its own PTY) and emits

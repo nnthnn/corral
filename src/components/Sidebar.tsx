@@ -29,6 +29,7 @@ export function toggleSidebar(): void {
 export function Sidebar() {
   const attentionOnly = useStore((s) => s.attentionOnly);
   const sidebarCollapsed = useStore((s) => s.settings.sidebar_collapsed);
+  const macosOverlay = useStore((s) => s.macosOverlayTitleBar);
   const runningCount = useStore(runningSessionCount);
   // Kept local (not bound straight to `store.filterText`) so the visible box
   // preserves whatever case/whitespace you typed — only the stored filter
@@ -59,6 +60,14 @@ export function Sidebar() {
 
   return (
     <aside className="sidebar relative overflow-hidden flex flex-col border-r border-border bg-surface min-h-0">
+      {/* macOS's overlay title bar puts the traffic lights over this column,
+          so the header just gives them their row: the sidebar reads like the
+          browser/palette side the lights are built to sit over, and the
+          window still drags by the same strip (under the lights the OS
+          handles it, the rest is `data-tauri-drag-region`). */}
+      {macosOverlay && (
+        <div className="sidebar-titlebar shrink-0 h-7" data-tauri-drag-region />
+      )}
       <div
         className="sidebar-projects flex items-center justify-between py-2 px-2 border-b border-border"
         data-tauri-drag-region
