@@ -428,6 +428,49 @@ describe("ChangesPane", () => {
     expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
   });
 
+  it("opens a copy-path menu with relative and full options", async () => {
+    const rootWt: Worktree = {
+      ...wt,
+      path: "/Users/me/corral/corral/hulling",
+    };
+    useStore.setState({
+      worktrees: [rootWt],
+      selectedId: "corral/hulling",
+      changes: {
+        base: "main",
+        files: [
+          {
+            path: "src/main.rs",
+            status: "modified",
+            old_path: null,
+            staged: false,
+            sync_state: "uncommitted",
+            dirty: true,
+            added: 3,
+            removed: 1,
+          },
+        ],
+      },
+    });
+    render(<ChangesPane />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Copy path options: src/main.rs" }),
+    );
+
+    const menu = screen.getByRole("menu");
+    expect(within(menu).getByText("Relative path")).toBeInTheDocument();
+    expect(within(menu).getByText("Full path")).toBeInTheDocument();
+    expect(within(menu).queryByText("Project path")).not.toBeInTheDocument();
+
+    fireEvent.click(within(menu).getByText("Full path"));
+    expect(writeText).toHaveBeenCalledWith(
+      "/Users/me/corral/corral/hulling/src/main.rs",
+    );
+    // Picking from the menu must not open the row's diff either.
+    expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
   it("discards a file only after an inline confirmation", async () => {
     useStore.setState({
       worktrees: [wt],
@@ -456,6 +499,9 @@ describe("ChangesPane", () => {
     );
     expect(screen.getByText("Discard changes?")).toBeInTheDocument();
     expect(invoke).not.toHaveBeenCalledWith("revert_file", expect.anything());
+    // Clicking discard opens the confirmation in the row instead — it must
+    // not also open the file's diff, which the row's own click handler does.
+    expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
 
     fireEvent.click(screen.getByText("Discard"));
     await vi.waitFor(() =>

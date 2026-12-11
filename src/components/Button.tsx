@@ -1,5 +1,5 @@
 import { clsx } from "clsx";
-import type { ButtonHTMLAttributes } from "react";
+import type { ButtonHTMLAttributes, Ref } from "react";
 
 export type ButtonVariant =
   | "default"
@@ -17,6 +17,10 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   square?: boolean;
   /** Toggle-button pressed state (`.btn.icon.active`). */
   active?: boolean;
+  /** Forwarded to the underlying `<button>`. Declared here explicitly
+   * because `ButtonProps` isn't a `forwardRef` component — React 19 passes
+   * `ref` through props, but the DOM attribute types don't include it. */
+  ref?: Ref<HTMLButtonElement>;
 }
 
 /** Wraps the `.btn` design system (see styles.css) so variant/icon/active
@@ -32,10 +36,12 @@ export function Button({
   active,
   className,
   type = "button",
+  ref,
   ...rest
 }: ButtonProps) {
   return (
     <button
+      ref={ref}
       type={type}
       className={clsx(
         "btn",
