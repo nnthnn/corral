@@ -668,6 +668,39 @@ pub fn rename(project: &str, feature: &str, new_name: &str) -> Result<Worktree> 
     rename_under(&config::worktrees_root()?, project, feature, new_name)
 }
 
+/// What [`rename_under`] did to the slug alias, so a failed branch rename can
+/// undo exactly that and nothing more. Keeping it an explicit three-way value
+/// (rather than inferring the rollback from the paths) makes "re-add the alias
+/// we removed" a distinct case from "remove the alias we created".
+enum AliasChange {
+    /// No alias touched — the slug already pointed where it should.
+    Unchanged,
+    /// A new alias was created at this path; rollback removes it.
+    Created(PathBuf),
+    /// An existing (now-stale) alias was removed; rollback re-creates it at
+    /// [`previous_alias`](AliasChange::rollback)'s location.
+    Removed,
+}
+
+impl AliasChange {
+    /// Restore the pre-rename alias state, best-effort. `previous_alias` is
+    /// where the old alias lived (if any), `physical_path` what it pointed at.
+    fn rollback(
+        &self,
+        previous_alias: &Option<PathBuf>,
+        physical_path: &Path,
+    ) -> std::io::Result<()> {
+        match self {
+            AliasChange::Unchanged => Ok(()),
+            AliasChange::Created(path) => std::fs::remove_file(path),
+            AliasChange::Removed => match previous_alias {
+                Some(alias) => std::os::unix::fs::symlink(physical_path, alias),
+                None => Ok(()),
+            },
+        }
+    }
+}
+
 /// [`rename`] with an explicit worktrees root, so the git/filesystem side
 /// is testable without touching `$HOME` — the note and title side-stores
 /// still read/write the real `~/.local/share/corral` store, since they
@@ -689,26 +722,46 @@ fn rename_under(
     }
     let project_root = worktrees_root.join(project);
 
-    // Claim the new slug alias *before* touching the branch, so a rename is
-    // all-or-nothing on the two mutating steps that can fail: `rename(2)` of
-    // an existing alias onto the new name is atomic and fails cleanly with
-    // `EEXIST` (possibly at an occupied *physical* worktree directory too —
-    // POSIX `rename` refuses to clobber a non-empty directory), while a
-    // failed `git branch -m` then rolls the alias back instead of leaving the
-    // worktree half-renamed. Previously the branch moved first and the
-    // symlink step could fail afterwards.
-    //
+    // Only the current branch name is needed — a full `git::status` would
+    // shell out to conflict-simulation/base-detection subprocesses just to
+    // read one ref, and would fail outright on a detached HEAD. Read it
+    // *before* mutating anything: it's fallible, and once it has succeeded
+    // the only remaining fallible step is the branch rename below, which the
+    // alias swap rolls back. Reading it after the swap would leave a failed
+    // read pointing the alias at the new slug while the branch kept its old
+    // name — the exact half-renamed state this function exists to avoid.
+    let current_branch = git::git(&physical_path, &["branch", "--show-current"])?;
+    let new_branch = config::branch_name(&new_slug);
+
     // The alias to replace is whichever symlink currently points at
     // `physical_path` (at most one), not `project_root/feature`: the physical
     // directory keeps its *original* name across renames, so a second rename
     // has no `feature`-named alias to remove at all.
     let previous_alias = find_slug_symlink(&project_root, &physical_path)?;
-    // The alias swap actually performed, if any — `None` when the current
-    // alias already spells the new slug (or no alias is needed at all).
-    let swapped_alias: Option<PathBuf> = if new_slug != feature {
+
+    // Claim the new slug alias now, so the two mutating steps are
+    // all-or-nothing: `rename(2)` of an existing alias onto the new name is
+    // atomic and fails cleanly with `EEXIST` (possibly at an occupied
+    // *physical* worktree directory too — POSIX `rename` refuses to clobber a
+    // non-empty directory), and a failed `git branch -m` below then rolls the
+    // alias back.
+    //
+    // Renaming back to the physical dir's own name needs no alias, and the
+    // existing one must be *removed* (not left behind): the physical
+    // directory already spells that name, so a leftover alias from an earlier
+    // rename would otherwise keep `list_under` reporting the old slug.
+    let alias_change: AliasChange = if new_slug == feature {
+        match &previous_alias {
+            Some(alias) => {
+                std::fs::remove_file(alias)?;
+                AliasChange::Removed
+            }
+            None => AliasChange::Unchanged,
+        }
+    } else {
         let new_slug_path = project_root.join(&new_slug);
         if previous_alias.as_deref() == Some(new_slug_path.as_path()) {
-            None
+            AliasChange::Unchanged
         } else {
             if new_slug_path.symlink_metadata().is_ok() {
                 return Err(Error::WorktreeExists(new_slug_path));
@@ -717,18 +770,11 @@ fn rename_under(
                 Some(alias) => std::fs::rename(alias, &new_slug_path)?,
                 None => std::os::unix::fs::symlink(&physical_path, &new_slug_path)?,
             }
-            Some(new_slug_path)
+            AliasChange::Created(new_slug_path)
         }
-    } else {
-        None
     };
 
-    // Only the current branch name is needed — a full `git::status` would
-    // shell out to conflict-simulation/base-detection subprocesses just to
-    // read one ref, and would fail outright on a detached HEAD.
-    let current_branch = git::git(&physical_path, &["branch", "--show-current"])?;
-    let new_branch = config::branch_name(&new_slug);
-    // Undo the alias swap if the branch rename fails, so a failed rename
+    // Undo the alias change if the branch rename fails, so a failed rename
     // leaves the worktree exactly as it was. Best-effort: the branch error is
     // the one worth reporting, so a rollback failure is only warned.
     if new_branch != current_branch
@@ -737,12 +783,7 @@ fn rename_under(
             &["branch", "-m", &current_branch, &new_branch],
         )
     {
-        let rollback = match (&swapped_alias, &previous_alias) {
-            (Some(swapped), Some(alias)) => std::fs::rename(swapped, alias),
-            (Some(swapped), None) => std::fs::remove_file(swapped),
-            (None, _) => Ok(()),
-        };
-        if let Err(rollback) = rollback {
+        if let Err(rollback) = alias_change.rollback(&previous_alias, &physical_path) {
             tracing::warn!("rename: failed to restore the old slug alias: {rollback}");
         }
         return Err(e);
@@ -1945,6 +1986,57 @@ mod tests {
         assert_eq!(renamed.slug, "herding-cats");
         assert_eq!(renamed.branch, "feat/herding-cats");
         assert_eq!(renamed.title, "herding CATS");
+    }
+
+    #[test]
+    fn rename_under_back_to_the_physical_name_clears_the_stale_alias() {
+        // Regression: renaming to a name whose slug is the physical `feature`
+        // took an early branch that left any earlier alias in place, so
+        // `list_under` (which derives the slug from the alias) kept reporting
+        // the *old* renamed slug while `rename_under` returned the new one.
+        let source_root = tempfile::tempdir().unwrap();
+        let worktrees_root = tempfile::tempdir().unwrap();
+        let repo = init_repo(source_root.path(), "corral");
+        create_under(
+            &repo,
+            worktrees_root.path(),
+            "corral",
+            "weeding",
+            &crate::project_settings::ProjectSettings::default(),
+        )
+        .unwrap();
+        let _title_guard = RealTitleStoreGuard {
+            key: crate::agent_session::key("corral", "weeding"),
+        };
+
+        rename_under(worktrees_root.path(), "corral", "weeding", "Herding Cats").unwrap();
+        // Now back to a name whose slug equals the physical dir's own name.
+        let renamed = rename_under(worktrees_root.path(), "corral", "weeding", "Weeding").unwrap();
+
+        assert_eq!(renamed.slug, "weeding");
+        assert_eq!(renamed.branch, "feat/weeding");
+        assert_eq!(renamed.title, "Weeding");
+        // The stale `herding-cats` alias is gone, not just ignored.
+        let project_root = worktrees_root.path().join("corral");
+        let has_alias = std::fs::read_dir(&project_root)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .any(|e| {
+                e.path()
+                    .symlink_metadata()
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            });
+        assert!(
+            !has_alias,
+            "a slug alias should not survive a rename back to the physical name"
+        );
+
+        // And the list agrees with what the rename reported.
+        let found = list_under(worktrees_root.path()).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].slug, "weeding");
     }
 
     #[test]

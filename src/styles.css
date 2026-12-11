@@ -392,9 +392,15 @@
     color: var(--color-danger);
   }
   /* Hovering either half of the copy split button lights the whole pill, so
-   * it reads as one control rather than two loose icons. */
+   * it reads as one control rather than two loose icons. The halves stay
+   * transparent on hover here: otherwise the hovered half would get the
+   * generic `.change-slot .btn.ghost:hover` tint *and* this pill tint stacked
+   * (≈28% instead of 14%), reading as a brighter hot-spot on one half. */
   .copy-path:has(.btn:hover) {
     background: color-mix(in srgb, var(--color-text) 14%, transparent);
+  }
+  .copy-path .btn.ghost:hover {
+    background: transparent;
   }
   .change-sync.uncommitted {
     @apply text-muted;

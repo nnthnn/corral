@@ -409,18 +409,16 @@ fn cmd_review(
     file: Option<&std::path::Path>,
 ) -> Result<()> {
     // Same resolution as `rename`: explicit `--feature` wins, else the
-    // worktree containing the cwd — which is how the reviewer agent, running
-    // inside its own worktree, publishes without arguments.
+    // worktree whose directory contains the cwd — which is how the reviewer
+    // agent, running inside its own worktree, publishes without arguments.
+    // `Worktree::from_path` (not the raw project/feature pair) so a renamed
+    // worktree resolves from its original directory, exactly as `rename` does.
     let wt = match feature {
         Some(f) => resolve(f, project)?,
         None => {
             let cwd = std::env::current_dir().context("getting current directory")?;
-            let (project, feature) = corral_core::config::resolve_worktree_from_path(&cwd)
-                .context("not inside a corral-managed worktree (pass --feature explicitly)")?;
-            worktree::list()?
-                .into_iter()
-                .find(|w| w.project == project && w.feature == feature)
-                .with_context(|| format!("no worktree {project}/{feature}"))?
+            worktree::Worktree::from_path(&cwd)
+                .context("not inside a corral-managed worktree (pass --feature explicitly)")?
         }
     };
     let json = match file {
