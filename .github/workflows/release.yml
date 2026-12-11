@@ -149,29 +149,52 @@ jobs:
     needs: [prepare, linux]
     runs-on: ubuntu-latest
     steps:
-      # `download-artifact` extracts each artifact's *contents* into `path`, and
-      # keeps the archive's own directory structure — `merge-multiple` only
-      # controls whether paths collide between artifacts, it does not flatten
-      # them. The Linux upload is rooted at `target/release/bundle`, so its
-      # three files land as `artifacts/{deb,rpm,appimage}/Corral-…`, one level
-      # below `artifacts/`. A `files: artifacts/*` glob matched only those
-      # directories, uploaded nothing, and — since `fail_on_unmatched_files`
-      # defaults to false — still published an empty release (v0.8.0 shipped
-      # with no Linux packages that way). Match the files one level down.
+      # `download-artifact` places the packages in a layout that depends on how
+      # many artifacts it found, so don't rely on it — collect them instead.
+      #
+      # An *artifact* is one per `upload-artifact` step, so this job sees
+      # exactly one, `linux-bundles`. It extracts into `path/<artifact name>/`,
+      # and `merge-multiple` changes nothing for a single artifact (it only
+      # decides where *several* land). The uploaded files kept their own
+      # `deb/`, `rpm/`, `appimage/` subdirectories, so the packages are three
+      # levels down: `artifacts/linux-bundles/deb/Corral_…`.
+      #
+      # The globs used to be `artifacts/*` + `artifacts/*/*`, written for a
+      # flat layout, so with `fail_on_unmatched_files: true` the v0.9.0
+      # publish step failed on "Pattern 'artifacts/*' does not match any
+      # files." — every file was a level deeper than that. (v0.8.0 had the
+      # same problem the other way round: it uploaded nothing and passed,
+      # because `fail_on_unmatched_files` was still false then.) A step
+      # between the download and the release puts every package in one flat
+      # directory, so the `files:` glob can't drift with the artifact layout.
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
-          merge-multiple: true
+
+      - name: Collect bundles
+        run: |
+          mkdir -p packages
+          find artifacts -type f \
+            \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) \
+            -exec cp -v {} packages/ \;
+          found="$(find packages -maxdepth 1 -type f | wc -l | tr -d ' ')"
+          echo "Collected $found package(s):"
+          ls -l packages
+          # Fail here, naming what was expected, rather than proceeding to a
+          # release step that would only fail with a glob error.
+          if [[ "$found" -ne 3 ]]; then
+            echo "error: expected 3 Linux bundles (.deb, .rpm, .AppImage), found $found" >&2
+            exit 1
+          fi
 
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
-          # `*/*` covers the per-format subdirectories a bundle upload produces;
-          # files uploaded flat still match `*`.
-          files: |
-            artifacts/*
-            artifacts/*/*
+          # `packages/` is flat now (see "Collect bundles"), so this glob is the
+          # whole list. `fail_on_unmatched_files` stays: it's what turns an
+          # empty `packages/` into a failed release instead of a silent one.
+          files: packages/*
           # Without this the step "succeeds" while uploading nothing, which is
           # exactly how a release ended up with no Linux packages.
           fail_on_unmatched_files: true
