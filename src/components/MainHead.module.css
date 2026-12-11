@@ -1,0 +1,17 @@
+/* The sidebar / changes-pane toggles sit in the main header permanently, but
+ * they're rare actions: at full strength two extra icons competed with the
+ * worktree's own actions in the same row. They fade to a faint presence
+ * while the pointer is elsewhere and come back on hover, keyboard focus, or
+ * while their pane is collapsed — the collapsed state is when they carry
+ * information (which way the chevron points, and that the pane is gone), so
+ * they stay readable then. */
+.quiet :global(.btn) {
+  opacity: 0.25;
+  transition: opacity 150ms;
+}
+
+.quiet:hover :global(.btn),
+.quiet:focus-within :global(.btn),
+.collapsed :global(.btn) {
+  opacity: 1;
+}
