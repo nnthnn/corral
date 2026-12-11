@@ -287,6 +287,21 @@ build-release: frontend
 # workaround on the command line.
 #
 # Full release build + platform bundling via tauri-cli — slow.
+#
+# macOS signing is `src-tauri/tauri.macos.conf.json`'s `signingIdentity: "-"`,
+# not a step in this recipe: with no Developer ID configured, `tauri build` would
+# otherwise leave the .app with only rustc's linker-stub signature and no
+# `_CodeSignature`, which makes a downloaded copy fail Gatekeeper with "the disk
+# image is corrupt — delete it". Tauri signs the app (and the nested CLI) itself
+# *during* bundling, before it builds the dmg from it — so the dmg still gets
+# Tauri's real installer window (background, icon layout, Applications drop
+# target). Signing afterwards instead would mean the dmg already held the
+# unsigned app, and rebuilding it by hand loses that window.
+#
+# That file is macOS-only on purpose (Tauri merges `tauri.<platform>.conf.json`
+# automatically), so the Linux packages are unaffected. An `APPLE_SIGNING_IDENTITY`
+# in the environment still wins over `"-"`, so the Developer ID +
+# notarization path is unchanged.
 bundle:
     {{ if os() == "linux" { "NO_STRIP=1 " } else { "" } }}pnpm tauri build --config {{bundle_config}}
     @bash scripts/verify-bundled-cli.sh target/release/bundle
@@ -303,6 +318,8 @@ universal:
     rustup target add aarch64-apple-darwin x86_64-apple-darwin
     pnpm tauri build --target universal-apple-darwin --config {{bundle_config}}
     bash scripts/verify-bundled-cli.sh target/universal-apple-darwin/release/bundle
+    @echo "=== signatures (want 'satisfies its Designated Requirement' for each) ==="
+    @codesign --verify --deep --strict --verbose=1 target/universal-apple-darwin/release/bundle/macos/Corral.app
     @echo "=== architectures per executable (want x86_64 arm64 for each) ==="
     @find target/universal-apple-darwin/release/bundle/macos/Corral.app -type f -perm +111 -print -exec lipo -archs {} \;
     @echo "=== dmg ==="
@@ -332,3 +349,10 @@ cli *args:
 # "Releasing" note in AGENTS.md.
 bump type *flags:
     ./scripts/bump-version.sh {{type}} {{flags}}
+
+# Point the Homebrew cask at the dmg `just bundle` just built and publish it to
+# the tap. Run AFTER uploading the dmg to the GitHub release: the cask's sha256
+# is computed from the local artifact, so the two must be the same bytes.
+# See scripts/release-cask.sh.
+release-cask:
+    ./scripts/release-cask.sh
