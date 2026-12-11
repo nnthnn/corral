@@ -21,6 +21,7 @@ import {
   addCommentsToChat,
   checksArePending,
   fetchPrChecks,
+  formatPrCommentLocation,
   markPrReady,
 } from "../lib/checks";
 import { githubFor, githubPrHint } from "../lib/github";
@@ -273,6 +274,7 @@ function TimelineCard({
   showHeader = true,
   scrollBody = false,
   onAddToChat,
+  children,
 }: {
   author: string;
   time?: string;
@@ -283,6 +285,7 @@ function TimelineCard({
   showHeader?: boolean;
   scrollBody?: boolean;
   onAddToChat?: () => void;
+  children?: ReactNode;
 }) {
   const isEmpty = body.trim() === "";
   return (
@@ -308,21 +311,57 @@ function TimelineCard({
           )}
         </header>
       )}
-      <div
-        className={clsx(
-          "px-4 py-3",
-          scrollBody && "max-h-[50vh] overflow-y-auto",
-        )}
-      >
-        {isEmpty ? (
-          <p className="text-sub text-muted">
-            {isDescription ? "No description provided." : "No content."}
-          </p>
-        ) : (
-          <MarkdownPreview wt={wt} path="" text={body} compact />
-        )}
-      </div>
+      {(!isEmpty || !children) && (
+        <div
+          className={clsx(
+            "px-4 py-3",
+            scrollBody && "max-h-[50vh] overflow-y-auto",
+          )}
+        >
+          {isEmpty ? (
+            <p className="text-sub text-muted">
+              {isDescription ? "No description provided." : "No content."}
+            </p>
+          ) : (
+            <MarkdownPreview wt={wt} path="" text={body} compact />
+          )}
+        </div>
+      )}
+      {children}
     </article>
+  );
+}
+
+function CommentCard({ comment, wt }: { comment: PrComment; wt: Worktree }) {
+  const { location, inline_comments: inlineComments } = comment;
+  return (
+    <div>
+      {location && (
+        <button
+          type="button"
+          className="mb-1 break-all text-left font-mono text-sub text-muted hover:underline"
+          onClick={() => openUrl(comment.url)}
+        >
+          {formatPrCommentLocation(location)}
+        </button>
+      )}
+      <TimelineCard
+        author={comment.author}
+        time={relativeTime(new Date(comment.created_at).getTime() / 1000)}
+        action={commentAction(comment.review_state)}
+        body={comment.body}
+        wt={wt}
+        onAddToChat={() => addCommentsToChat([comment])}
+      >
+        {inlineComments && inlineComments.length > 0 && (
+          <div className="flex flex-col gap-3 px-4 pb-3 pt-2">
+            {inlineComments.map((inline) => (
+              <CommentCard key={inline.id} comment={inline} wt={wt} />
+            ))}
+          </div>
+        )}
+      </TimelineCard>
+    </div>
   );
 }
 
@@ -942,7 +981,15 @@ export function PrPane({
   // `checksKnown`, or an unfetched list would claim the repo has no CI.
   const showChecks = checksKnown || (!!prInfo && isLivePr(prInfo));
 
-  // The Comments column's detail. `comments.length` counts a *known* answer
+  const commentCount = comments.reduce((count, comment) => {
+    const inlineCount = comment.inline_comments?.length ?? 0;
+    return (
+      count + inlineCount + Number(inlineCount === 0 || !!comment.body.trim())
+    );
+  }, 0);
+  const commentCountLabel = `${commentCount} comment${commentCount === 1 ? "" : "s"}`;
+
+  // The Comments column's detail counts a *known* answer
   // only: before this PR's details land, or when their fetch failed, an empty
   // list is not "0 comments" — say which it is instead. A merged/closed PR's
   // details are never fetched or shown (`resolvePr` withholds them), so there
@@ -962,7 +1009,7 @@ export function PrPane({
   // promising a load that will never happen. The caption above reads the same
   // state.
   const commentsCount = details
-    ? `${comments.length} comment${comments.length === 1 ? "" : "s"}`
+    ? commentCountLabel
     : !isLivePr(prInfo)
       ? null
       : detailsState === "failed"
@@ -1279,13 +1326,7 @@ export function PrPane({
         >
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-base font-semibold">
-              {detailsState === "ready" ? (
-                <>
-                  {comments.length} comment{comments.length === 1 ? "" : "s"}
-                </>
-              ) : (
-                "Comments"
-              )}
+              {detailsState === "ready" ? commentCountLabel : "Comments"}
             </h3>
             {comments.length > 0 && (
               <Button
@@ -1306,18 +1347,8 @@ export function PrPane({
             comments.length === 0 ? (
               <p className="text-sub text-muted">No comments yet.</p>
             ) : (
-              comments.map((comment: PrComment) => (
-                <TimelineCard
-                  key={comment.id}
-                  author={comment.author}
-                  time={relativeTime(
-                    new Date(comment.created_at).getTime() / 1000,
-                  )}
-                  action={commentAction(comment.review_state)}
-                  body={comment.body}
-                  wt={wt}
-                  onAddToChat={() => addCommentsToChat([comment])}
-                />
+              comments.map((comment) => (
+                <CommentCard key={comment.id} comment={comment} wt={wt} />
               ))
             )
           ) : detailsCaption ? (
