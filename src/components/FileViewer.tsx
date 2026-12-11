@@ -206,10 +206,6 @@ export function FileViewer() {
     return findingsForFile(visible, path);
   }, [reviewFindings, dismissedFindings, wtIdSel, path]);
   const fileFindingCount = totalFindings(findingsByLine);
-  // The badge and the jump controls describe *inline* comments, which only a
-  // diff body draws. A preview (markdown, an SVG, an image, a plain file)
-  // has no comment rows, so showing "💬 N" there would promise jumps that go
-  // nowhere — computed below, where `preview` is known.
   // Jump-to-comment. The comment rows carry `data-finding-id` (below); prev/
   // next scroll the first match into view and flash it. Targets are ordered
   // by diff position so a jump moves down the file, not by array order.
@@ -283,7 +279,10 @@ export function FileViewer() {
   // message); a diff body lands `diffContent`. The openers clear the other
   // side's fields first, so exactly one is non-null per open.
   const preview = fileContent !== null;
-  // Inline comments only exist on a diff body (see `fileFindingCount`).
+  // The badge and the jump controls describe *inline* comments, which only a
+  // diff body draws. A preview (markdown, an SVG, an image, a plain file) has
+  // no comment rows, so showing "💬 N" there would promise jumps that go
+  // nowhere.
   const shownFindingCount = preview ? 0 : fileFindingCount;
 
   const language = useMemo(() => languageForPath(path), [path]);
@@ -475,7 +474,7 @@ export function FileViewer() {
                         finding={finding}
                         wt={wt}
                         flash={flashId === id}
-                        onDismiss={() => dismissReviewFinding(wt!, finding, id)}
+                        onDismiss={() => wt && dismissReviewFinding(wt, id)}
                       />
                     ))}
                   </span>
@@ -511,7 +510,7 @@ export function FileViewer() {
                         finding={finding}
                         wt={wt}
                         flash={flashId === id}
-                        onDismiss={() => dismissReviewFinding(wt!, finding, id)}
+                        onDismiss={() => wt && dismissReviewFinding(wt, id)}
                       />
                     ))}
                   </span>

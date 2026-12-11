@@ -72,7 +72,7 @@ pub fn worktree_review_dismissed(project: String, feature: String) -> Result<Vec
         .str_err()
 }
 
-/// Dismiss one finding by its `finding_id` (`path:line:title`).
+/// Dismiss one finding by its `finding_id` (`path:line:title:occurrence`).
 #[tauri::command]
 pub fn dismiss_review_finding(project: String, feature: String, id: String) -> Result<(), String> {
     corral_core::review_findings::dismiss(&corral_core::agent_session::key(&project, &feature), &id)

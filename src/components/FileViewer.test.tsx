@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
@@ -215,6 +215,99 @@ describe("FileViewer", () => {
     ).toBeInTheDocument();
   });
 
+  it("dismisses the exact row clicked, not its same-titled sibling", async () => {
+    // Two findings, same line and title, different bodies. Clicking the
+    // second's dismiss must hide the second — the occurrence id has to follow
+    // the row, not a shared location.
+    useStore.setState({
+      worktrees: [wt],
+      fileTab: { path: "src/main.rs" },
+      selectedId: "corral/hulling",
+      diffContent: "@@ -1,1 +1,1 @@\n+x",
+      reviewFindings: new Map([
+        [
+          "corral/hulling",
+          [
+            {
+              path: "src/main.rs",
+              line: 1,
+              severity: "should-fix",
+              title: "T",
+              body: "first",
+            },
+            {
+              path: "src/main.rs",
+              line: 1,
+              severity: "should-fix",
+              title: "T",
+              body: "second",
+            },
+          ],
+        ],
+      ]),
+    });
+    const { container } = render(<FileViewer />);
+    const rows = container.querySelectorAll(".diff-finding");
+    expect(rows).toHaveLength(2);
+    const ids = [...rows].map((r) => r.getAttribute("data-finding-id"));
+    expect(new Set(ids).size).toBe(2);
+    // Clicking the second row's dismiss records the second id — proving the
+    // row carries the id it dismisses (the pre-fix bug dismissed the first).
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
+    const dismissButtons = screen.getAllByRole("button", {
+      name: "Dismiss comment",
+    });
+    expect(dismissButtons).toHaveLength(2);
+    act(() => {
+      fireEvent.click(dismissButtons[1]);
+    });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("dismiss_review_finding", {
+        project: "corral",
+        feature: "hulling",
+        id: ids[1],
+      }),
+    );
+  });
+
+  it("orders file-level findings by severity, not title", () => {
+    // Orphan (line 0) findings with no diff row: a blocking one must not be
+    // buried under an alphabetically-earlier note.
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      selectedId: "corral/hulling",
+      diffContent: "@@ -1,1 +1,1 @@\n+x",
+      reviewFindings: new Map([
+        [
+          "corral/hulling",
+          [
+            {
+              path: "src/main.rs",
+              line: 0,
+              severity: "note",
+              title: "Aaa note",
+              body: "",
+            },
+            {
+              path: "src/main.rs",
+              line: 0,
+              severity: "blocking",
+              title: "Zzz blocking",
+              body: "",
+            },
+          ],
+        ],
+      ]),
+    });
+    const { container } = render(<FileViewer />);
+    const orphanRows = container.querySelectorAll(
+      ".diff-findings-orphans .diff-finding",
+    );
+    expect(orphanRows).toHaveLength(2);
+    // Blocking first despite sorting last alphabetically.
+    expect(orphanRows[0].textContent).toContain("Zzz blocking");
+  });
+
   it("renders a published finding inline under its line", () => {
     // A hunk starting at new-side line 1, with the finding on line 2.
     useStore.setState({
@@ -426,13 +519,37 @@ describe("FileViewer", () => {
 
     it("leaves the arrow keys to the diff body's own scrolling", () => {
       // Binding ↓/↑ to comment jumps stole normal scrolling from any file
-      // with a comment. Only j/k step comments now.
+      // with a comment. Only j/k step comments now — proved by the event not
+      // being default-prevented. (Asserting merely "no file_diff" would pass
+      // with the old binding too, since jumping never loaded a file.)
       selectWithComments();
       render(<FileViewer />);
-      fireEvent.keyDown(window, { key: "ArrowDown" });
-      fireEvent.keyDown(window, { key: "ArrowUp" });
-      // No default prevented means the pre scrolls natively; nothing jumped.
-      expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
+      const down = new KeyboardEvent("keydown", {
+        key: "ArrowDown",
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(down);
+      const up = new KeyboardEvent("keydown", {
+        key: "ArrowUp",
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(up);
+      expect(down.defaultPrevented).toBe(false);
+      expect(up.defaultPrevented).toBe(false);
+    });
+
+    it("prevents default on j/k so the diff doesn't also scroll", () => {
+      selectWithComments();
+      render(<FileViewer />);
+      const j = new KeyboardEvent("keydown", {
+        key: "j",
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(j);
+      expect(j.defaultPrevented).toBe(true);
     });
 
     it("ignores j/k typed into an input", () => {

@@ -321,7 +321,7 @@ JSON
 (\`--file <path>\` works too, but give it a per-worktree name, e.g.
 \`/tmp/review-findings-<feature>.json\`, never a shared one.)
 
-The file is an array; one object per finding:
+The value is an array; one object per finding:
 
 \`\`\`json
 [
@@ -384,16 +384,17 @@ function reviewPromptMarkdown(
 
 /** The stable id the backend uses to remember a dismissed finding. Must match
  * `corral_core::review_findings::finding_id` exactly
- * (`path:line:title:occurrence`). `occurrence` disambiguates two findings that
- * share a path, line and title, so dismissing one leaves the other — see
- * `findingIds`. */
+ * (`path:line:title:occurrence`). `occurrence` disambiguates findings that
+ * share a path, line and title. */
 export function findingId(f: ReviewFinding, occurrence = 0): string {
   return `${f.path}:${f.line}:${f.title}:${occurrence}`;
 }
 
-/** Each finding paired with its id, numbering repeated (path, line, title)
- * triples so they get distinct ids. The one place that decides occurrence
- * order, so the list, the badges and dismissal all agree. */
+/** Each finding paired with its unique id. Findings sharing a `(path, line,
+ * title)` are numbered `:0`, `:1`, … in the order they appear — so two
+ * different comments on one line dismiss independently. The numbering keys on
+ * the exact content, so a re-publish that merely reorders the *other* findings
+ * leaves these ids alone. */
 export function findingIds(
   findings: ReviewFinding[] | undefined,
 ): { finding: ReviewFinding; id: string }[] {
@@ -431,9 +432,6 @@ export function findingCount(
   return visibleFindings(findings, dismissed, path).length;
 }
 
-/** Load the code-review findings the agent published for `wt` into the store,
- * keyed like `wtId`. Fire-and-forget: findings are decoration on the diff, so
- * a failed read leaves the last known list rather than surfacing an error. */
 /** Bumped per worktree on every `refreshReviewFindings` call, so an earlier
  * read that settles late can't overwrite a newer one's answer — two
  * selections (or a selection plus a re-affirm from `loadAll`) race otherwise,
@@ -441,6 +439,9 @@ export function findingCount(
  * generation idea as `PrPane`'s `refreshSeq`. */
 const refreshSeq = new Map<string, number>();
 
+/** Load the code-review findings the agent published for `wt` into the store,
+ * keyed like `wtId`. Fire-and-forget: findings are decoration on the diff, so
+ * a failed read leaves the last known list rather than surfacing an error. */
 export async function refreshReviewFindings(wt: Worktree): Promise<void> {
   const id = wtId(wt);
   const seq = (refreshSeq.get(id) ?? 0) + 1;
@@ -475,7 +476,6 @@ export async function refreshReviewFindings(wt: Worktree): Promise<void> {
  * restored if it fails. */
 export async function dismissReviewFinding(
   wt: Worktree,
-  _finding: ReviewFinding,
   id: string,
 ): Promise<void> {
   const key = wtId(wt);

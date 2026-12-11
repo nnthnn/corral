@@ -1003,6 +1003,12 @@ pub fn clear_worktree_state(keys: &[String]) {
 ///
 /// Must run *before* the project is unregistered. Best-effort per store, like
 /// [`clear_worktree_state`].
+///
+/// Callers should hold `commands::worktree_lock` around this *and*
+/// [`clear_worktree_state`], the way `remove_worktree` guards its git half.
+/// That lock is **not re-entrant** (a second `hold()` from another thread in
+/// the same process blocks), and nothing called under it re-takes it today —
+/// so don't nest it, and don't add a `hold()` inside a store write.
 pub fn clear_project_state(project: &str) {
     let prefix = format!("{project}/");
     let cleared = [

@@ -182,12 +182,29 @@ mod tests {
     }
 
     #[test]
-    fn finding_id_matches_the_ui_format() {
-        // Must equal `findingId` in src/lib/review.ts: path:line:title:occurrence.
-        // If these drift, dismissals silently never apply.
-        let f = finding("src/a.ts", 3);
-        assert_eq!(finding_id(&f, 0), "src/a.ts:3:Looks wrong:0");
-        assert_eq!(finding_id(&f, 1), "src/a.ts:3:Looks wrong:1");
+    fn finding_id_matches_the_shared_ui_fixture() {
+        // The one real cross-language check: this reads the same JSON file the
+        // TypeScript `findingId` test asserts against, so the Rust and TS id
+        // formats can't drift apart without a red test on one side. (A
+        // hardcoded literal here would be self-fulfilling — it can't see the
+        // TS side at all.)
+        let raw = include_str!("../../../testdata/review-finding-ids.json");
+        let doc: serde_json::Value = serde_json::from_str(raw).unwrap();
+        for case in doc["cases"].as_array().unwrap() {
+            let f = Finding {
+                path: case["path"].as_str().unwrap().to_string(),
+                line: case["line"].as_u64().unwrap() as u32,
+                severity: String::new(),
+                title: case["title"].as_str().unwrap().to_string(),
+                body: case["body"].as_str().unwrap().to_string(),
+            };
+            let occurrence = case["occurrence"].as_u64().unwrap() as usize;
+            assert_eq!(
+                finding_id(&f, occurrence),
+                case["id"].as_str().unwrap(),
+                "id mismatch for {case:?}"
+            );
+        }
     }
 
     #[test]

@@ -542,6 +542,12 @@ fn cmd_project(action: ProjectAction) -> Result<()> {
                 .filter(|w| w.project == name)
                 .map(|w| corral_core::agent_session::key(&w.project, &w.feature))
                 .collect();
+            // Prefix sweep too: `worktree::list()` only returns *registered*
+            // projects' worktrees, so a feature whose directory is already gone
+            // (or one re-added later under the same slug) would otherwise keep
+            // its session/note/title/review state. Same pair the GUI's
+            // `remove_project` clears — keep the two in step.
+            corral_core::worktree::clear_project_state(&name);
             corral_core::worktree::clear_worktree_state(&keys);
             corral_core::project_settings::unregister(&name)
                 .with_context(|| format!("removing project {name}"))?;

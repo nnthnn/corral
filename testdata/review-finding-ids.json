@@ -1,0 +1,9 @@
+{
+  "_comment": "Cross-language pin for review-finding ids: the Rust `finding_id` (crates/corral-core/src/review_findings.rs) and the TS `findingId` (src/lib/review.ts) must both produce exactly these strings. If one side's format drifts, dismissals silently stop applying.",
+  "cases": [
+    { "path": "src/a.ts", "line": 3, "title": "Looks wrong", "body": "", "occurrence": 0, "id": "src/a.ts:3:Looks wrong:0" },
+    { "path": "src/a.ts", "line": 3, "title": "Looks wrong", "body": "different", "occurrence": 1, "id": "src/a.ts:3:Looks wrong:1" },
+    { "path": "", "line": 0, "title": "File-level", "body": "", "occurrence": 0, "id": ":0:File-level:0" },
+    { "path": "a:b.ts", "line": 7, "title": "Colons: in: title", "body": "", "occurrence": 0, "id": "a:b.ts:7:Colons: in: title:0" }
+  ]
+}

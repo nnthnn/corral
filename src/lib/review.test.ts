@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import fixtureRaw from "../../testdata/review-finding-ids.json?raw";
 import type { SessionInfo } from "../session";
 import { useStore } from "../store";
 import type {
@@ -387,6 +388,85 @@ describe("askAgentToReview", () => {
     ).toBe("new");
   });
 
+  it("does not revert a dismissal when a stale read lands late", async () => {
+    // The motivating failure is subtler than "newer findings win": the stale
+    // pair carries the finding *and* the pre-review dismissal set, so a late
+    // resolve must not un-dismiss something the user just hid.
+    let releaseStale: () => void = () => {};
+    let call = 0;
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "worktree_review_findings") {
+        call++;
+        if (call === 1) {
+          await new Promise<void>((resolve) => {
+            releaseStale = resolve;
+          });
+          return [
+            { path: "a.ts", line: 1, severity: "note", title: "t", body: "" },
+          ];
+        }
+        return [];
+      }
+      if (cmd === "worktree_review_dismissed") {
+        // First (stale) read: nothing dismissed yet. Second: the user has
+        // dismissed it since.
+        return call === 1 ? [] : ["a.ts:1:t:0"];
+      }
+      return undefined;
+    });
+
+    const stale = refreshReviewFindings(wt);
+    // Let the newer refresh resolve.
+    await refreshReviewFindings(wt);
+    const dismissedNow = useStore
+      .getState()
+      .dismissedFindings.get("corral/hulling");
+    expect(dismissedNow?.has("a.ts:1:t:0")).toBe(true);
+
+    releaseStale();
+    await stale;
+    // The late, stale answer did not wipe the dismissal.
+    expect(
+      useStore
+        .getState()
+        .dismissedFindings.get("corral/hulling")
+        ?.has("a.ts:1:t:0"),
+    ).toBe(true);
+  });
+
+  it("keeps refreshes for two worktrees independent", async () => {
+    // The guard is per-worktree; a slow refresher for one must not suppress
+    // the other's answer.
+    const other: Worktree = { ...wt, project: "dotfiles", feature: "x" };
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args: unknown) => {
+      const a = args as { project: string };
+      if (cmd === "worktree_review_findings") {
+        return [
+          {
+            path: "a.ts",
+            line: 1,
+            severity: "note",
+            title: a.project,
+            body: "",
+          },
+        ];
+      }
+      return [];
+    });
+
+    await Promise.all([
+      refreshReviewFindings(wt),
+      refreshReviewFindings(other),
+    ]);
+
+    expect(
+      useStore.getState().reviewFindings.get("corral/hulling")?.[0]?.title,
+    ).toBe("corral");
+    expect(
+      useStore.getState().reviewFindings.get("dotfiles/x")?.[0]?.title,
+    ).toBe("dotfiles");
+  });
+
   it("hides a dismissed finding from the visible list", () => {
     const f: ReviewFinding = {
       path: "src/a.ts",
@@ -399,6 +479,22 @@ describe("askAgentToReview", () => {
     expect(visibleFindings([f], new Set([findingId(f)]))).toHaveLength(0);
     // findingCount agrees with visibleFindings.
     expect(findingCount([f], "src/a.ts", new Set([findingId(f)]))).toBe(0);
+  });
+
+  it("matches the shared cross-language id fixture", () => {
+    // Same JSON file the Rust `finding_id` test reads, so the two formats
+    // can't drift apart and silently break dismissal.
+    const doc = JSON.parse(fixtureRaw);
+    for (const c of doc.cases) {
+      const f: ReviewFinding = {
+        path: c.path,
+        line: c.line,
+        severity: "",
+        title: c.title,
+        body: c.body,
+      };
+      expect(findingId(f, c.occurrence)).toBe(c.id);
+    }
   });
 
   it("gives two same-titled findings on one line distinct ids, so one can be dismissed alone", () => {
@@ -430,7 +526,7 @@ describe("askAgentToReview", () => {
     };
     vi.mocked(invoke).mockRejectedValueOnce(new Error("nope"));
 
-    await dismissReviewFinding(wt, f, findingId(f));
+    await dismissReviewFinding(wt, findingId(f));
 
     // Reverted — the comment is still visible.
     expect(
