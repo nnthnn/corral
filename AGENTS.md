@@ -33,6 +33,17 @@ corral/
 │   │   ├── project.rs              # registered projects + per-project icon candidates
 │   │   ├── project_settings.rs     # per-project registry: provisioning rules, run command
 │   │   ├── worktree.rs             # list / create / rename / remove + find_by_feature
+│   │   ├── project_create.rs       # "New project": folder + `git init` + one empty commit
+│   │   ├── detect.rs               # manifest parsing (package.json scripts, pyproject) for Run targets
+│   │   ├── github.rs               # `gh` availability probe + per-repo capability (single probe)
+│   │   ├── issue.rs                # GitHub issue listing for the ticket picker (via `gh`)
+│   │   ├── linear.rs               # Linear API: search / recent issues (never finished ones)
+│   │   ├── review.rs               # review scope: base branch + changed files for a self-review
+│   │   ├── review_findings.rs      # findings published by `corral review` (keyed store)
+│   │   ├── diagnostics.rs          # `corral doctor` report (incl. tiling-WM classification)
+│   │   ├── paths.rs                # CORRAL_CONFIG_DIR / CORRAL_DATA_DIR resolution
+│   │   ├── shell_env.rs            # macOS: merge the login shell's env into the GUI process
+│   │   ├── secret.rs               # owner-only (0600) file holding the Linear API key
 │   │   ├── worktree_notes.rs       # per-worktree free-text sidebar note (untracked)
 │   │   ├── worktree_settings.rs    # per-worktree settings (human-readable title)
 │   │   ├── agent_session.rs        # worktree -> last agent session id, per harness, `--resume`
@@ -57,16 +68,18 @@ corral/
 │   │   ├── log_err.rs              # "log at warn, continue" ext trait
 │   │   └── error.rs
 │   └── corral-cli/                # `corral` binary (clap): new / list / open / done /
-│                                   #   rename / config / project add / awake / notify-hook
+│                                   #   rename / config / project add|remove / awake /
+│                                   #   review / doctor / notify-hook (+ `set` under config)
 │                                   #   (shipped as a Tauri externalBin sidecar)
 ├── scripts/                       # build/test helpers, e.g. stage-cli-sidecar.sh
 ├── src-tauri/                     # Tauri v2 app
 │   ├── src/lib.rs                  # bootstrap: command surface + window/localhost-plugin setup
 │   ├── src/commands/                # command surface, split by domain
 │   │   ├── worktrees.rs            # lifecycle + git-diff commands
+│   │   ├── worktree_lock.rs        # the inter-process flock serializing lifecycle work
 │   │   ├── projects.rs             # project list/registry commands
 │   │   ├── project_settings.rs     # per-project provisioning-rule commands
-│   │   ├── session.rs              # agent sessions in a PTY per worktree (Claude/OpenCode)
+│   │   ├── session.rs              # agent sessions in a PTY per worktree (Claude/OpenCode/Pi)
 │   │   ├── provision.rs            # one-shot post-create setup (e.g. `pnpm install`)
 │   │   ├── run.rs                  # long-lived "Run" command per worktree (Run tab)
 │   │   ├── run_detect.rs           # best-effort dev-command auto-detection
@@ -74,8 +87,13 @@ corral/
 │   │   │                           #   (else package.json scripts)
 │   │   ├── pty_process.rs          # shared one-shot-PTY core (used by provision + run)
 │   │   ├── settings.rs             # app-settings commands
+│   │   ├── linear.rs               # Linear search/recent/issue + API-key commands
+│   │   ├── issues.rs               # GitHub issue listing for the ticket picker
 │   │   ├── fonts.rs                # system monospaced families for the terminal font picker
-│   │   └── system.rs               # notify icon, clipboard paste, open editor/terminal
+│   │   └── system.rs               # notify icon, clipboard paste, open editor/terminal,
+│   │                               #   `window_chrome`, `memory_usage`, diagnostics copy
+│   ├── src/logging.rs              # tracing setup
+│   ├── src/files_cache.rs          # per-worktree cached `git ls-files`/`status` for the File tab
 │   ├── src/hook_listener.rs        # Unix-socket listener for Claude Code hook callbacks
 │   ├── src/opencode_events.rs      # opencode SSE stream -> session status (same sink as hooks)
 │   ├── src/browser_host.rs         # opencode's browser.* RPC -> embedded browser backend
@@ -87,7 +105,10 @@ corral/
 │   ├── src/watch.rs                # watches project worktree roots for external changes
 │   ├── src/worktree_watch.rs       # watches the currently-selected worktree for Changes pane
 │   ├── build.rs                   # tauri_build::try_build + AppManifest (see below)
-│   ├── capabilities/default.json  # ACL: core/opener/notification defaults (dev/local window)
+│   ├── capabilities/default.json  # ACL: plugin defaults + `allow-<command>` per command,
+│   │                               #   with a `remote.urls` wildcard for the localhost origin
+│   ├── bundle.conf.json           # `bundle.externalBin` (the CLI sidecar); merged only
+│   │                               #   by bundling commands, via `--config`
 │   └── tauri.conf.json            # productName "corral", id dev.corral.desktop
 └── src/ + index.html              # React 19 + Zustand + Tailwind v4 frontend (Vite)
     ├── App.tsx                     # 3-pane shell: Sidebar, MainPane, ChangesPane
@@ -106,9 +127,9 @@ corral/
   agent/run/provision output and worktree-watch/status changes via
   `session-output`, `session-exit`, `session-status`, `run-output`,
   `provision-output`, `worktree-watch`, `browser-preview`, and `browser-state`
-  events. The browser window is a separate local `browser.html` entry whose
-  chrome page (tab strip/address bar) is the only webview with browser
-  permissions; page webviews are remote and get no capability.
+  events. The browser window loads the separate local `browser.html` entry, and
+  its chrome page (tab strip/address bar) is the only webview with browser
+  permissions; page webviews load remote URLs and get no capability.
 
 ### Conventions
 
@@ -132,17 +153,20 @@ by intent — use these, not the `cargo`/`pnpm` commands underneath them:
 
 ```fish
 # verify
-just ci              # everything CI runs, sequentially: fmt-check + lint + check + frontend + test
+just ci              # everything CI runs except bundle-check: the steps below
 just check           # fastest compile signal: cargo check --workspace, no binary
 just fmt-check       # formatting + assist (cargo fmt --check + biome check), no writes
 just fmt             # same, writing the fixes
 just verify-fast     # fmt-check + lint + check — what the pre-push hook runs
-just lint            # cargo clippy -D warnings + biome lint + the ast-grep convention checks
+just lint            # clippy -D warnings + biome lint + the ast-grep convention checks
+                     #   (conventions, conventions-test, command-registrations)
 just test            # Rust (nextest, else cargo test) + vitest
 just frontend        # tsc type check + vite build
 just frontend-check  # frontend-only loop: biome + tsc/vite + vitest, no Rust compile
 just bundle-check    # the real sidecar stage/compile/package/verify path, debug profile
 just verify-bundle   # re-check artifacts already in a bundle dir
+just conventions     # ast-grep rules over the tree (+ conventions-test, conventions-check)
+just command-registrations  # each command in generate_handler!, build.rs, ACL
 
 # run
 just run             # build the frontend once, then run the desktop app
@@ -168,7 +192,8 @@ just icons           # regenerate app icons (needs ImageMagick 7)
 gate: `.github/workflows/ci.yml` runs its commands as three parallel jobs
 (`frontend`, `rust`, `bundle` — see Working agreements). `just bundle-check`
 is the `bundle` job. `just frontend-lint` is the frontend job's lint step, and
-`just ci` folds it into `fmt-check` + `lint`.
+`just ci` folds it into `fmt-check` + `lint`. `just ci` does **not** include
+`bundle-check`, so a change to the sidecar/bundling path needs both.
 
 > **Prefer `just run` over `pnpm tauri dev`.** A child process of the Vite dev
 > server leaves the terminal in the DEC line-drawing charset on exit, so typing
@@ -209,8 +234,9 @@ is the `bundle` job. `just frontend-lint` is the frontend job's lint step, and
 > window with "Operation was cancelled" that looks like a webview bug but is
 > actually just a dead `localhost:1420`. `just build`/`just build-release` add
 > `--features tauri/custom-protocol` for fast iteration on the real
-> production code path without the full bundler; `just bundle` runs the real
-> `pnpm tauri build` release artifact.
+> production code path without the full bundler (they also build the `corral`
+> CLI into the same profile dir); `just bundle` runs the real `pnpm tauri
+> build` release artifact.
 
 Bootstrap: `just install` (once — it's `pnpm install`; re-run only after
 `package.json`/`pnpm-lock.yaml` change), then `just install-hooks` (once per
@@ -221,7 +247,7 @@ too: pre-commit runs `just format` on the staged files, pre-push runs
 ## Releasing
 
 The version lives in **three files that must stay in sync** (all currently
-`0.2.0`), and nothing ties them together automatically — bump them via the
+`0.9.0`), and nothing ties them together automatically — bump them via the
 script, not by hand:
 
 - `Cargo.toml` → `[workspace.package].version` (feeds all three crates via
@@ -231,17 +257,21 @@ script, not by hand:
   footer's `vX.Y.Z` read via `@tauri-apps/api/app` `getVersion()`)
 
 `Cargo.lock` refreshes itself (the script runs `cargo metadata` for that, so
-`cargo build --locked` on the tag stays reproducible). The `"0.1.0"` strings
-in `App.test.tsx` / `Sidebar.test.tsx` are just `getVersion` mocks and don't
-need bumping.
+`cargo build --locked` on the tag stays reproducible) and is re-checked
+afterwards, so a failed refresh aborts before the commit rather than tagging a
+stale lockfile. The `"0.1.0"` strings in `App.test.tsx` / `Sidebar.test.tsx`
+are just `getVersion` mocks and don't need bumping.
 
 `scripts/bump-version.sh` runs from a Linux *or* macOS checkout, so it edits
 the files with `awk` instead of `sed -i`: BSD sed has no `-i` without a backup
 suffix (it reads the next argument — the script expression — as that suffix)
 and no GNU `0,/re/` address range, which made `just bump` fail on a Mac with
-`sed: invalid command code`. It re-reads all three files afterwards and aborts
-if any didn't change, so a future platform difference fails loudly instead of
-tagging the old version.
+`sed: invalid command code`. The `awk` helper replaces the *first* occurrence
+of the literal version string: in `Cargo.toml` that is
+`[workspace.package].version`, and in the two JSON files the indented
+`"version":` line. It re-reads all three files afterwards and aborts if any
+didn't change, so a future platform difference fails loudly instead of tagging
+the old version.
 
 Release flow:
 
@@ -260,6 +290,45 @@ the Linux bundles, and publishes them in one GitHub Release:
 The tag is re-verified against the Cargo.toml version before bundling. Use
 `--no-commit` / `--no-tag` on the script to stop short (e.g.
 `just bump patch --no-tag`).
+
+**CI does not run on a tag push.** `ci.yml` triggers on `push: branches:
+[main]` and `pull_request`, and `branches` doesn't match a tag ref — so
+pushing `HEAD` and the tag together produces two unrelated runs: CI on `main`
+and Release on the tag. That's deliberate (the tag always points at the bump
+commit, which CI just ran on `main`), and there's nothing to "fix": the
+`Release` run is the only thing that builds the release profile, so adding CI
+to tags would only re-run checks the commit already passed.
+
+**The `publish` job's `files:` glob has broken the release twice — don't
+re-derive it from guesswork.** With the single `linux-bundles` artifact,
+`download-artifact` extracts two levels down:
+`artifacts/{deb,rpm,appimage}/Corral_…` (the bundle's own subfolders, straight
+from the upload's `path:`), with no `linux-bundles/` component: the nesting
+under `path/<artifact name>/` only happens when there are *several* artifacts
+and `merge-multiple` is false. A shell/action glob `*` never descends, so a
+`files:` glob reaches those directories and stops. The history:
+
+- **v0.8.0** uploaded nothing and the step still *succeeded*: `files:
+  artifacts/*` matched the `deb/`/`rpm/`/`appimage/` directories, and
+  `fail_on_unmatched_files` defaulted to `false`; the release went out with no
+  Linux packages.
+- The fix that followed added `artifacts/*/*` (one level further, which does
+  reach the files) and `fail_on_unmatched_files: true`, but wrote down a
+  nesting rule (`artifacts/<artifact name>/…`) that the action doesn't use for
+  one artifact; the v0.8.0 tag itself predates that commit.
+- **v0.9.0** failed at `publish` with "Pattern 'artifacts/\*' does not match
+  any files" — the first entry matched only directories, and the new
+  fail-on-empty turned that into a hard failure.
+
+The fix is to stop globbing the download layout: a `Collect bundles` step
+`find`s every `.deb`/`.rpm`/`.AppImage` anywhere under `artifacts/` into a flat
+`packages/`, asserts each of those three formats is present (not an exact
+count, so an extra bundle doesn't break every later tag), and
+`action-gh-release` takes `packages/*`. Keep that shape — a `files:` glob that
+mirrors the artifact layout will drift again. If `publish` ever fails, check
+whether the `linux` job's artifact survived: the bundles are fine and `gh run
+download <run-id> -n linux-bundles` followed by `gh release create vX.Y.Z
+--generate-notes <files>` publishes them without a ~10-minute rebuild.
 
 **macOS is built by hand, not in the release workflow.** macOS runners are the
 one standard runner GitHub does *not* make free on a public repo (a 10×
@@ -317,18 +386,26 @@ window into a `let`, then apply the platform-only methods inside a
   `-D warnings` turns into a build failure — hence
   `#[cfg_attr(not(target_os = "macos"), allow(unused_mut))]` on the `let`.
 - **Check the vendored Tauri source before trusting a builder method to be
-  portable** (`~/.cargo/git/checkouts/tauri-patched-*/<rev>/crates/tauri/src/`):
-  `title_bar_style`, `hidden_title`, `app_theme`, `effects` and friends are
-  macOS-only there. `grep -B3 "fn <method>"` shows the `cfg` in one line.
+  portable.** The forks are pinned by git `rev` in `[patch.crates-io]`
+  (`Cargo.toml`, mirrored in `Cargo.lock`), *not* by tag name, so the checkout
+  directory has no tag in it: `~/.cargo/git/checkouts/tauri-patched-*/<rev>/`
+  (`d03f2db…` for `nnthnn/tauri-patched`, `477a0fd…` for
+  `nnthnn/wry-patched`); the stated basis of each fork (`tauri-v2.11.4`,
+  `wry-v0.55.1`) is in the `Cargo.toml` comment. To avoid depending on the git
+  cache at all, `cargo vendor` into a temp dir and grep there.
+  In that source, `title_bar_style`, `hidden_title`, `app_theme`, `effects`
+  and friends are macOS-only: `grep -B3 "fn <method>"` shows the `cfg` in
+  one line.
 
 That gap has also hidden real breaks: `corral-core` linked
 tokio only for Linux, so `secret::tests` failed to compile on macOS; and
-`settings::tests` once installed a mock with `keyring_core::set_default_store`,
-which the keyring backend never consulted, so the test silently used the real
-login Keychain. The lesson both times: **a test that assumes the host will
-behave a certain way needs to control it, not hope for it.** Today `secret` is
-plain file I/O against the config dir passed in, so a test's `tempfile::tempdir`
-*is* the whole store — no mock, no env var, nothing on the host to control.
+`settings::tests` once installed a mock with a `keyring_core` default store,
+which the backend never consulted, so the test silently used the real
+login Keychain (and blocked on a password prompt). The lesson both times:
+**a test that assumes the host will behave a certain way needs to control it,
+not hope for it.** Today `secret` is plain file I/O against the config dir
+passed in, so a test's `tempfile::tempdir` *is* the whole store — no mock, no
+env var, nothing on the host to control.
 
 `kill_opencode2_children`'s marker test is the second case, and the most
 instructive. It asks "can `ps -E` see a marker-bearing process?", which on
@@ -363,11 +440,13 @@ see: matching was a plain substring, so killing session `abc` also killed
   `linear_api_key`/`linear_api_key_set`, which exist so Settings can say
   whether a key is stored; the value itself only crosses that boundary through
   `secret`. `rs-credential-inline` reports any credential-shaped field outside
-  `Settings`; its four current hits are audited exceptions (opencode's
-  per-launch generated server password in `browser_host.rs` ×2 and
-  `corral-core/src/opencode.rs`, plus the `CORRAL_OC2_TOKEN` process marker in
-  `commands/session.rs`) and the rule's `SG-COVERS` count pins them, so a new
-  one fails `just lint`.
+  `Settings`; the `linear_api_key`/`linear_api_key_set` pair is the audited
+  exception there (the value never leaves `secret`, and `Settings` only says
+  whether one is stored). The rule's four current hits are all audited
+  exceptions — opencode's per-launch generated server password
+  (`browser_host.rs` ×2 and `corral-core/src/opencode.rs`) plus the
+  `CORRAL_OC2_TOKEN` field in `commands/session.rs` — and each rule's
+  `SG-COVERS` line pins its hit count, so a new one fails `just lint`.
 - **`create_project` (and anything else doing real work) must be `async` +
   `spawn_blocking`.** A non-`async` `#[tauri::command]` body runs inline on
   the GTK main thread (`create_ipc_handler` → `on_message` →
@@ -435,7 +514,10 @@ see: matching was a plain substring, so killing session `abc` also killed
   "fix" it with `pmOnFail: ignore` / `manage-package-manager-versions=false`,
   which only silences the check by making pnpm stop enforcing the pin.
 - **Every Tauri command must be registered** in `generate_handler![...]` in
-  `lib.rs` *and* usually needs an ACL permission in `capabilities/default.json`.
+  `lib.rs` *and* in the `AppManifest::commands` list in `build.rs` *and* needs
+  its `allow-<command>` permission in `capabilities/default.json`. Three
+  places, one source of truth — see the `check-command-registrations.sh` note
+  under the webkit2gtk workarounds below.
 - **`gh` availability is probed once, in `corral-core::github`.** Every GitHub
   feature is a `gh` subprocess, and a missing or signed-out `gh` used to be
   invisible: `read_pr` maps the failure onto `Ok(None)` (a "no pull requests
@@ -589,10 +671,17 @@ see: matching was a plain substring, so killing session `abc` also killed
     instead**, so `styles.css` gives `.main-head` the same left inset — don't
     "simplify" that away. In the full-window Settings view the sidebar is
     hidden outright and `.settings-header` takes the inset itself.
+  - The `--macos-lights-width` inset currently assumes the sidebar is *shown*:
+    collapsing it does not reserve that width in the grid, and nothing
+    re-pads the sidebar toggle in that row. Treat "lights over `MainHead`"
+    as untested rather than handled.
   - The row keeps `data-tauri-drag-region`; drags started on the lights
     themselves are the OS's.
   - Verifying this needs a real `just bundle` dmg: a loose `just run` binary
-    is not an `.app`, and `titleBarStyle` behavior can differ there.
+    is not an `.app`, and `titleBarStyle` behavior can differ there. (The
+    window loads from `tauri://localhost` on macOS either way — only Linux
+    uses the localhost plugin — so the chrome must not depend on the URL
+    origin.)
 - **`sysinfo` lists Linux threads as processes, so don't sum `processes()`
   blindly.** Every `/proc/<tid>` becomes its own `Process` whose `parent()` is
   the *thread group leader* and whose `memory()` is the **whole process's**
@@ -663,9 +752,10 @@ see: matching was a plain substring, so killing session `abc` also killed
   - Afterwards, `scripts/verify-bundled-cli.sh <bundle-dir>` extracts each
     package (`.app`, `.deb`, `.rpm`, `.AppImage`) and runs the packaged
     `corral`. `just bundle` / `just universal` / `just bundle-check` run it, and
-    so does the release workflow (`--require-all`). `just check` / `just lint` /
-    `just test` / `just build` need no `TAURI_CONFIG` override at all;
-    `build` / `build-release` still compile the CLI into the same profile dir so
+    so does the release workflow (`--require-all`). Everything that doesn't
+    bundle (`just check` / `just lint` / `just test` / `cargo build`) needs no
+    `--config` and no sidecar at all; `just build` / `just build-release`
+    still compile the CLI into the same profile dir so
     `bin::corral_cli_path` finds it as a sibling of a dev `corral-app`, and
     `stage-cli-sidecar.sh` exits immediately under `pnpm tauri dev`
     (`TAURI_ENV_DEBUG=true` with no sidecar in `TAURI_CONFIG`) so a dev run
@@ -677,33 +767,33 @@ see: matching was a plain substring, so killing session `abc` also killed
     `src-tauri/binaries/`: `tauri-build` would copy it next to a dev
     `corral-app`, where the sibling rule prefers it over a real CLI
     and every `corral` call exits 127 — and the bundler packages whatever is
-    staged there. Do **not** switch
-    this to `bundle.macos.files`: Tauri copies those under `Contents/` but does not add
-  them to its signing list, so a nested Mach-O stays unsigned and breaks
-  notarization/`codesign --verify`. `bin::corral_cli_path()` resolves the
-  executable as a sibling of `current_exe` (dev `target/debug/corral`, bundled
-  `Contents/MacOS/corral`, `/usr/bin/corral`), falling back to `$PATH`;
-  `start_session` bakes that absolute path into Claude hook commands (the hook
-  shell on macOS never has the bundle dir on `PATH`) — but only while Claude is
-  the harness; switching to OpenCode/Pi removes them again
-  (`hooks::HookCli::Remove`) — and prepends its directory
-  to the agent PTY's `PATH` so `corral rename/list/done/awake` work, plus
-  exports the same absolute path as `CORRAL_CLI`, which the onboarding prompt
-  (`onboarding::system_prompt`, fed `corral_cli_path()` by `start_session` and
-  `corral new`) names for every harness, on new sessions and resumed ones
-  alike. The prompt spells the path out because a bare `corral` is only
-  guaranteed by the PATH prepend, and an agent's shell can rebuild `PATH`
-  while sourcing its rc files — especially on macOS, where the CLI lives
-  inside the bundle (`Corral.app/Contents/MacOS/corral`) rather than in a
-  system directory.
-  **Sessions also get `CORRAL_CONFIG_DIR`/`CORRAL_DATA_DIR` from the app's own
-  resolved roots** (`start_session`), because `$CORRAL_CLI` is only half the
-  answer: the CLI writes to those dirs, and a `pnpm tauri dev` instance has
-  neither in its own environment, so its agents' `corral review`/`rename`
-  fell back to the *default* dirs — i.e. the live app's — silently. Exporting
-  the roots makes every launch mode (dev, `just run`, bundled) write to the
-  profile the app is actually using. And because `pnpm tauri dev` never built
-  the CLI (only `just build`/`just bundle` do), `beforeDevCommand` is now
+    staged there. Do **not** switch this to `bundle.macos.files`: Tauri copies
+    those under `Contents/` but does not add
+    them to its signing list, so a nested Mach-O stays unsigned and breaks
+    notarization/`codesign --verify`. `bin::corral_cli_path()` resolves the
+    executable as a sibling of `current_exe` (dev `target/debug/corral`, bundled
+    `Contents/MacOS/corral`, `/usr/bin/corral`), falling back to `$PATH`;
+    `start_session` bakes that absolute path into Claude hook commands (the hook
+    shell on macOS never has the bundle dir on `PATH`) — but only while Claude is
+    the harness; switching to OpenCode/Pi removes them again
+    (`hooks::HookCli::Remove`) — and prepends its directory
+    to the agent PTY's `PATH` so `corral rename/list/done/awake` work, plus
+    exports the same absolute path as `CORRAL_CLI`, which the onboarding prompt
+    (`onboarding::system_prompt`, fed `corral_cli_path()` by `start_session` and
+    `corral new`) names for every harness, on new sessions and resumed ones
+    alike. The prompt spells the path out because a bare `corral` is only
+    guaranteed by the PATH prepend, and an agent's shell can rebuild `PATH`
+    while sourcing its rc files — especially on macOS, where the CLI lives
+    inside the bundle (`Corral.app/Contents/MacOS/corral`) rather than in a
+    system directory.
+    **Sessions also get `CORRAL_CONFIG_DIR`/`CORRAL_DATA_DIR` from the app's own
+    resolved roots** (`start_session`), because `$CORRAL_CLI` is only half the
+    answer: the CLI writes to those dirs, and a `pnpm tauri dev` instance has
+    neither in its own environment, so its agents' `corral review`/`rename`
+    fell back to the *default* dirs — i.e. the live app's — silently. Exporting
+    the roots makes every launch mode (dev, `just run`, bundled) write to the
+    profile the app is actually using. And because `pnpm tauri dev` never built
+    the CLI (only `just build`/`just bundle` do), `beforeDevCommand` is now
   `scripts/dev-frontend.sh`, which builds `corral` beside `corral-app` before
   starting Vite — otherwise the sibling is a stale binary or, with none, the
   installed `/Applications/Corral.app` CLI.
@@ -747,14 +837,19 @@ see: matching was a plain substring, so killing session `abc` also killed
      serving never complete on this webkit2gtk (window stays stuck on
      `about:blank`) — real HTTP navigation works fine though (confirmed via
      the Vite dev server). Worked around by serving the bundled
-     frontend over `tauri-plugin-localhost` (a real `http://localhost:<port>`
-     origin) instead of the custom protocol, for non-dev builds only — see
-     the `#[cfg(not(dev))]` branch in `lib.rs::run()`.
-  - Serving over `http://localhost` makes the window a "remote" origin for
+     frontend over `tauri-plugin-localhost` (a real
+     `http://127.0.0.1:<port>` origin) instead of the custom protocol, for
+     Linux non-dev builds only — see `localhost_port()` and the
+     `#[cfg(target_os = "linux")]` `with_localhost_plugin` in `lib.rs` (the
+     non-Linux stub attaches nothing), and the `WebviewUrl::External`
+     selection in the window builder.
+  - Serving over `http://127.0.0.1` makes the window a "remote" origin for
     Tauri's ACL. `capabilities/default.json` covers both the local
     (custom-protocol/dev) and remote (localhost-plugin) cases with one file,
-    via a `"remote": {"urls": ["http://localhost:*"]}` wildcard — no runtime
-    capability code needed in `lib.rs`.
+    via a `"remote": {"urls": ["http://127.0.0.1:*"]}` wildcard — no runtime
+    capability code needed in `lib.rs`. The host is spelled `127.0.0.1`, not
+    `localhost`, on purpose: this system binds `localhost` to IPv6 `[::1]`
+    only, so the plugin and the ACL URL must agree on the IPv4 literal.
   - Adding an `AppManifest` in `build.rs` (needed to auto-generate
     `allow-<command>` permissions for corral's own `#[tauri::command]`s, since
     remote origins never get the implicit local-window command allowlist)
@@ -762,13 +857,16 @@ see: matching was a plain substring, so killing session `abc` also killed
     windows, including local/dev ones, which previously bypassed ACL entirely
     when the app had no manifest at all. So `capabilities/default.json` needs
     the same `allow-*` permissions too, even though dev windows are local.
-    **When adding a new `#[tauri::command]`,  update three places:**
+    **When adding a new `#[tauri::command]`, update three places:**
     `generate_handler![...]` in `lib.rs`, the `commands` list in `build.rs`,
     and `allow-<command>` in `capabilities/default.json` — otherwise it fails
     with "not allowed. Plugin not found" in *both* dev and bundled builds.
-    `scripts/check-command-registrations.sh` (`just command-registrations`,
-    part of `just lint`) now enforces that cross-file check, which Tauri itself
-    never does; it names every missing registration and the file it belongs in.
+    Each command also gets its own Rust file under `commands/` and a `mod`
+    line in `commands/mod.rs`, which are easy to forget and fail a different
+    way (path error). `scripts/check-command-registrations.sh`
+    (`just command-registrations`, part of `just lint`) enforces the
+    cross-file check, which Tauri itself never does; it names every missing
+    registration and the file it belongs in.
   - `devtools` Cargo feature is kept on permanently (not just for this
     debugging session) since bundled-build issues need Inspect Element to
     diagnose, and `right-click → Inspect` requires it compiled in ahead of time.
@@ -860,12 +958,17 @@ see: matching was a plain substring, so killing session `abc` also killed
     throws away the component's whole state — including things that aren't a
     draft: a native `<dialog>` open/modal transition, a scroll position a
     short-lived reopen should restore, or state that has to react to a store
-    change *while* the thing is closed. Three still gate internally today:
+    change *while* the thing is closed. What still gates internally today:
     `CommandPalette` (reruns its own reset per open), `LinearIssueDialog` (its
     render-phase reset also copes with a key being added while it's open), and
-    the four native-`<dialog>` modals (*Delete*, *Rename*, *RemoveProject*,
-    *ProjectSettings*), which are uncontrolled DOM shown through
-    `useDialogRef`. Don't add another without a stated reason.
+    the native-`<dialog>` modals shown through `useDialogRef` (*Delete*,
+    *Rename*, *RemoveProject*, *ProjectSettings*, *NewProject*) — those are
+    uncontrolled DOM, where the browser owns the open/modal transition.
+    `SettingsPanel` is the one that stays mounted for layout and leaves the
+    rest to `{settingsOpen && <SettingsForm key={openCount} />}`: the wrapper
+    owns the pane, the per-open `key` discards the draft, the same guarantee a
+    per-open mount gives. Don't add another internal gate without a stated
+    reason.
   - A panel wrapper may stay mounted to own layout and `hidden`; the rule
     applies to its contents.
 - **Always use `clsx` for `className`, never string concatenation.** Enforced
@@ -880,7 +983,8 @@ see: matching was a plain substring, so killing session `abc` also killed
   in `rules/`, configured by `sgconfig.yml`, run by `just conventions` /
   `conventions-test` / `conventions-check` and folded into `just lint`. Each
   rule encodes one gotcha above (no credential fields outside `secret`'s
-  store, no credentials in `Settings`, `xterm-fit` needs `content-box`) and
+  store, no credential field back in `Settings`, `xterm-fit` needs
+  `content-box`) and
   each guards a failure that is silent — the build is green and the bug is
   platform- or layout-specific.
   Two anti-vacuity checks matter as much as the rules: `conventions-test`
@@ -914,10 +1018,16 @@ see: matching was a plain substring, so killing session `abc` also killed
 
 ## Environment
 
-- Tauri **v2**; needs `webkit2gtk-4.1` + `libsoup-3.0` (present).
-- Desktop is **Hyprland (Wayland) + mako** (notification daemon), *not* XFCE as
-  the global `~/.claude/CLAUDE.md` says. `notify-send` works.
-- Package manager: **pnpm**. Shell: **fish**.
+- Tauri **v2**; needs `webkit2gtk-4.1` + `libsoup-3.0` on Linux (present). Corral
+  is developed on two machines: a **Linux** one (Hyprland/Wayland + mako) and a
+  **macOS** one (Apple Silicon). Two consequences for reading this file:
+  platform notes apply only on the platform they name — macOS-only gotchas
+  (notifications, icons, shell env, title bar) can only be tested on a Mac, and
+  Linux-only ones (the webkit2gtk workarounds, tiling-WM chrome, Hyprland's
+  `hyprctl`) only there and in CI — and a "works here, broken there" report is
+  normal, not a contradiction. The global `~/.claude/CLAUDE.md` says XFCE; that
+  is stale for the Linux machine.
+- Package manager: **pnpm**. Shell: **fish** (macOS) / bash scripts elsewhere.
 - **Rust compiles are cached across worktrees via `sccache`,** wired in at
   `~/.cargo/config.toml` (`rustc-wrapper = "sccache"`) — global/user-level, not
   repo-tracked, since it applies to every `cargo` invocation on this machine
@@ -933,15 +1043,17 @@ see: matching was a plain substring, so killing session `abc` also killed
   (`paru -S sccache`).
 - **Day-to-day build: use `just build`/`just run`, not `pnpm tauri build`.**
   `pnpm tauri build` (`just bundle`) is the full release bundler —
-  `.deb`/`.rpm`/`.AppImage` packaging, slow. `just build` compiles the
+  `.deb`/`.rpm`/`.AppImage` on Linux, `.app`/`.dmg` on macOS — and slow.
+  `just build` compiles the
   frontend once then does a real (non-cfg(dev)) debug `cargo build` without
   the bundler; `just check` is fastest when you just need compile signal, no
   binary. For a frontend-only change, `just frontend-check` is the quickest
   loop and `just ci` is still the gate — don't hand-assemble a subset out of
   `cargo …` / `pnpm exec …`.
 - **Focusing a specific window (e.g. to screenshot one of several running
-  corral instances) needs Hyprland's new Lua dispatch API** — all `hyprctl
-  dispatch` calls on this system must use it, not the legacy string syntax:
+  corral instances) needs Hyprland's new Lua dispatch API** — a Linux-machine
+  recipe: all `hyprctl dispatch` calls there must use it, not the legacy
+  string syntax:
   `hyprctl dispatch 'hl.dsp.focus({ window = "address:0x..." })'`. Get the
   address from `hyprctl clients -j`. Multiple corral windows/instances can be
   running at once (e.g. across worktrees) — always focus the intended one
@@ -1017,24 +1129,25 @@ see: matching was a plain substring, so killing session `abc` also killed
 Bugs, ideas, and follow-up work go in Linear (Dev team → "Corral" project),
 not in a repo file. As of the latest work, implemented:
 
+- **Bulk worktree delete serializes in the backend, not the UI.**
+  `remove_worktree` fires once per confirm while the delete dialog stays open
+  on the next row, so a bulk delete used to run N removals at once. Removals
+  now queue on one advisory, inter-process lock
+  (`commands/worktree_lock.rs`, held on `<data_root>/worktree-lifecycle.lock`
+  — the same `flock` the JSON stores use, so the CLI and a second window are
+  included), and create/rename take it too. Only the git/fs half runs under
+  it: `worktree::Removal::mutate` (alias drop, `git worktree remove`, local
+  `branch -d`). `Removal::finish` (the remote-branch push, opencode's session
+  sweep, the state stores) runs unlocked, so the queue drains at disk/ref
+  speed rather than network speed; a failed `mutate` calls `Removal::abort`,
+  restoring the slug alias so the row comes back reachable. Don't "fix" the
+  lock by holding it across `finish` or `git fetch`: that would make every
+  removal wait on a slow remote, which is the thing this exists to avoid.
 - **Worktree management** (GUI + CLI): create / rename / remove, per-project
   provisioning rules (files to copy, one-shot setup command run via the
   Provision panel/tab), and a git/file-system watcher so external changes
-  (e.g. a `corral rename` run from inside an agent's own PTY) show up live.
-  **Bulk deletes queue in the backend, not the UI.** `remove_worktree` fires
-  per confirm and the delete dialog stays open on the next row, so a bulk
-  delete is confirm-after-confirm while N removals run at once. They serialize
-  on one advisory, inter-process lock (`commands/worktree_lock.rs`, held on
-  `<data_root>/worktree-lifecycle.lock` — the same `flock` the JSON stores
-  use, so the CLI and a second window are included) covering create/rename
-  too. Only the git/fs half holds it: `worktree::Removal::mutate` (alias drop,
-  `git worktree remove`, local `branch -d`), while `Removal::finish` (the
-  remote-branch push, opencode's session sweep, the state stores) runs
-  unlocked, so the queue drains at disk/ref speed rather than network speed.
-  A failed `mutate` calls `Removal::abort`, restoring the slug alias, so the
-  row comes back reachable. Don't "fix" the lock by holding it across
-  `finish` or `git fetch`: that would make every removal wait on a slow
-  remote, which is the thing this exists to avoid.
+  (e.g. a `corral rename` run from inside an agent's own PTY) show up live,
+  with bulk deletes queued in the backend (see the item above).
 - **Project creation** (GUI + CLI): "New project" creates a folder, `git init`s
   it with one empty commit, registers it, and opens its first worktree — so the
   agent does all the scaffolding in a normal branch/worktree and every git
@@ -1070,11 +1183,18 @@ not in a repo file. As of the latest work, implemented:
   with Agent / Run / Setup / Diff / File / PR tabs; right-hand branch-diff
   Changes pane with click-to-view diffs. Keyboard-driven: `Ctrl+K` command
   palette, `Ctrl+1–9` worktrees, `Ctrl+Tab` tabs, `Ctrl+[`/`]` prev/next.
+- **macOS custom title bar** (see the Gotchas entry): a titled,
+  decorated window whose native title bar is transparent, so the real traffic
+  lights float over the sidebar's toolbar row instead of in a bar above the
+  app. The platform decision is made in Rust (`window_chrome`) and the
+  frontend only styles around it. Linux keeps whichever chrome
+  `should_decorate()` chooses (real decorations, or corral's close-only
+  controls under a tiling WM).
 - **Run panel**: a long-lived per-worktree "Run" command (e.g. `pnpm dev`)
   in its own tab, with best-effort auto-detection of the project's dev
-  command and one-click target chips: the justfile's public recipes when the
-  worktree has one, else the `package.json` scripts (lifecycle hooks
-  filtered), run through the detected package manager.
+  command (`corral-core::detect`) and one-click target chips: the justfile's
+  public recipes when the worktree has one, else the `package.json` scripts
+  (lifecycle hooks filtered), run through the detected package manager.
 - **Files**: a File tab with gitignore-aware tree browsing and image / SVG /
   Markdown previews.
 - **Git/PR integration**: fast-forward merge of a worktree's branch into its
