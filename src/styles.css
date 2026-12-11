@@ -706,6 +706,23 @@ body.has-macos-overlay .app {
 body.has-macos-overlay.sidebar-collapsed .app {
   grid-template-columns: 0 minmax(480px, 1fr) var(--changes-width, 24rem);
 }
+/* Every collapsed variant of the base rules above needs a macOS counterpart
+ * that carries the sidebar floor. A grid track's size comes only from
+ * `grid-template-columns`, so `body.changes-collapsed .changes { width: 0 }`
+ * does not shrink the track — without these two, collapsing the changes pane
+ * on macOS left a dead column of --changes-width instead of giving the space
+ * to the middle one.
+ *
+ * Add the `body.has-macos-overlay.<flags> .app` twin whenever you add a
+ * `body.<flags> .app` grid rule above. */
+body.has-macos-overlay.changes-collapsed .app {
+  grid-template-columns:
+    max(280px, var(--sidebar-width, 20rem)) minmax(480px, 1fr)
+    0;
+}
+body.has-macos-overlay.sidebar-collapsed.changes-collapsed .app {
+  grid-template-columns: 0 minmax(480px, 1fr) 0;
+}
 /* Settings hides `.sidebar`, so the full-page title starts at the window's
  * top edge and has to clear the lights itself. */
 body.has-macos-overlay.settings-full .settings-header {
