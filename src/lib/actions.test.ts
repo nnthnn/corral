@@ -460,6 +460,25 @@ describe("removeWorktree", () => {
     expect(useStore.getState().selectedId).toBeNull();
   });
 
+  // Dismissing the dialog is the helper's job, not its caller's, and it must
+  // not depend on this call actually owning the removal: a confirm on a row
+  // whose removal is already in flight returns early, and leaving
+  // `deleteTarget` set there is what made the button look dead.
+  it("dismisses the dialog even when the removal is already claimed", () => {
+    useStore.setState({
+      deleteTarget: wt,
+      worktrees: [wt],
+      removingIds: new Set(["corral/hulling"]),
+    });
+    void removeWorktree(wt, true);
+    expect(useStore.getState().deleteTarget).toBeNull();
+    // The first call owns the removal — no second backend request.
+    expect(invoke).not.toHaveBeenCalledWith(
+      "remove_worktree",
+      expect.anything(),
+    );
+  });
+
   it("leaves an unrelated selection alone", () => {
     vi.mocked(invoke).mockImplementationOnce(() => new Promise(() => {}));
     useStore.setState({

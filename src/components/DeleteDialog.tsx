@@ -37,7 +37,14 @@ export function DeleteDialog() {
   // `deleteTarget` clears, which `removeWorktree` does before anything else.
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!wt) return;
+    // Unreachable today — the store never holds a `deleteTarget` with no
+    // `wt` behind it — but Enter on the fallback branch below would otherwise
+    // leave an empty, clickable modal up with nothing to act on. Dismissing is
+    // the safe answer: a dialog that closes beats one that looks broken.
+    if (!wt) {
+      close();
+      return;
+    }
     void removeWorktree(wt, deleteBranch).catch((err) =>
       showError(`Couldn't clear it out: ${err}`),
     );

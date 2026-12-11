@@ -138,18 +138,27 @@ function focusAdjacentWorktree(id: string): string | null {
  * only errors before `git worktree remove` has removed the directory, and
  * restores the slug alias if it does; the branch/remote/session cleanup
  * afterwards is best-effort), so a failure also means nothing was removed —
- * the row and the list are already correct and need no re-read. */
+ * the row and the list are already correct and need no re-read.
+ *
+ * Dismissing the confirm dialog (`deleteTarget: null`) is part of that
+ * optimistic step, not the caller's job: it happens unconditionally, before
+ * the already-claimed guard below, so a confirm always closes the dialog even
+ * when another call owns this removal. Leaving that to `DeleteDialog` would
+ * split one confirm across two places and let the dialog read as dead again
+ * (see the guard's comment) — so a caller other than the dialog should not
+ * call this expecting `deleteTarget` to be left alone. */
 export async function removeWorktree(
   wt: Worktree,
   deleteBranch: boolean,
 ): Promise<void> {
   const id = wtId(wt);
-  // Close the dialog first, whichever branch this call takes. It must not
-  // depend on the removal starting: `deleteTarget` is what keeps the modal
-  // on screen, and the already-claimed guard below returns without ever
-  // clearing it, so a second click on a row whose removal is already in
-  // flight left the dialog open, dead, until something else closed it. The
-  // user reads that as the button not working.
+  // The confirm dialog is on screen only because `deleteTarget` names this
+  // worktree, so a confirmed removal dismisses it. This runs before the
+  // already-claimed guard below *on purpose*: that guard returns without
+  // doing anything, and if the dismissal lived after it, a second confirm on a
+  // row whose removal is already in flight would leave the dialog open and
+  // dead until something else closed it — the user reads that as the button
+  // not working (see the doc comment's note on this coupling).
   useStore.setState({ deleteTarget: null });
   // Already claimed by another call (a double submit, or two code paths
   // racing): the backend would plan the same worktree twice and the second
