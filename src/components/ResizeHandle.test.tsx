@@ -42,6 +42,26 @@ describe("ResizeHandle", () => {
     });
   });
 
+  it("saves a whole-pixel width from a fractional Retina drag", () => {
+    renderSidebarHandle();
+    const handle = screen.getByTestId("resize-handle-sidebar_width");
+
+    // clientX is fractional on a Retina display. A float width is `u32` in
+    // Rust, so `save_settings` used to reject the whole settings form
+    // ("invalid type: floating point, expected u32").
+    fireEvent.pointerDown(handle, { clientX: 100.5 });
+    fireEvent.pointerMove(window, { clientX: 195.76171875 });
+    fireEvent.pointerUp(window);
+
+    expect(useStore.getState().settings.sidebar_width).toBe(415);
+    const sent = vi
+      .mocked(invoke)
+      .mock.calls.find(([cmd]) => cmd === "save_settings")?.[1] as {
+      settings: { sidebar_width: number };
+    };
+    expect(Number.isInteger(sent.settings.sidebar_width)).toBe(true);
+  });
+
   it("does not call save_settings while dragging, only on pointer up", () => {
     renderSidebarHandle();
     const handle = screen.getByTestId("resize-handle-sidebar_width");

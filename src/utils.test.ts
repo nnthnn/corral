@@ -420,6 +420,15 @@ describe("clampWidth", () => {
   it("clamps to the maximum", () => {
     expect(clampWidth(900, 200, 500)).toBe(500);
   });
+
+  // A Retina drag's clientX is fractional, so `startWidth + delta` arrives as
+  // e.g. 395.26171875. Pane widths are `u32` in Rust, and sending a float made
+  // `save_settings` reject the *whole* settings form ("invalid type: floating
+  // point, expected u32").
+  it("rounds a fractional width to a whole pixel", () => {
+    expect(clampWidth(395.26171875, 200, 500)).toBe(395);
+    expect(clampWidth(395.5, 200, 500)).toBe(396);
+  });
 });
 
 describe("summarizeText", () => {
