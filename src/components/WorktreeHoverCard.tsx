@@ -251,7 +251,7 @@ export function WorktreeHoverCard({
             // the way to get the whole name — copying beats reading it off a
             // tooltip or selecting text inside a hover card that closes when
             // the pointer leaves.
-            className="min-w-0 flex-1 cursor-pointer truncate border-none bg-transparent p-0 text-left font-mono text-text hover:underline"
+            className="min-w-0 flex-1 cursor-pointer truncate border-none bg-transparent p-0 text-left font-mono text-text"
             title={`Copy ${wt.branch}`}
             aria-label={`Copy branch name ${wt.branch}`}
             onClick={(e) => {
