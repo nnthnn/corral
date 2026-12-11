@@ -54,8 +54,8 @@ fn should_decorate() -> bool {
 /// macOS keeps a *titled* window with its decorations: `NSWindow` only draws
 /// traffic lights for a titled window, and a `decorations(false)` one is
 /// borderless with no buttons at all (observed as styleMask 32780). The
-/// transparent, title-less appearance comes separately from
-/// [`macos_title_bar`] (overlay) and the builder's `hidden_title`.
+/// transparent, title-less appearance comes separately, from `macos_title_bar`
+/// (overlay) and the builder's `hidden_title`.
 #[cfg(target_os = "macos")]
 fn should_decorate() -> bool {
     true
@@ -69,10 +69,10 @@ fn should_decorate() -> bool {
     true
 }
 /// How much native window chrome macOS draws: `Overlay` makes the title bar
-/// transparent, hides its text and extends the webview under it, while the
-/// *real* traffic lights (and their standard hover/close/zoom behavior) float
-/// over the webview's top-left corner. The sidebar's header reserves their
-/// strip where its "Projects" label used to start.
+/// transparent and extends the webview under it, while the *real* traffic
+/// lights (and their standard hover/close/zoom behavior) float over the
+/// webview's top-left corner. The window's own name is hidden separately by
+/// `hidden_title`, which the builder sets alongside this.
 ///
 /// This only works on a **titled** window (`should_decorate()` is `true` on
 /// macOS): a `decorations(false)` window is borderless, and `NSWindow` draws
@@ -80,15 +80,10 @@ fn should_decorate() -> bool {
 /// with no buttons at all (styleMask 32780: closable/miniaturizable and
 /// titled all missing).
 ///
-/// `None` everywhere else, where the decorations argument already says it all.
+/// macOS-only, like the builder methods that consume it.
 #[cfg(target_os = "macos")]
-fn macos_title_bar() -> Option<tauri::TitleBarStyle> {
-    Some(tauri::TitleBarStyle::Overlay)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn macos_title_bar() -> Option<tauri::TitleBarStyle> {
-    None
+fn macos_title_bar() -> tauri::TitleBarStyle {
+    tauri::TitleBarStyle::Overlay
 }
 
 /// How the window's close affordance is provided, as the frontend sees it —
@@ -348,7 +343,11 @@ pub fn run() {
                 None => WebviewUrl::App(std::path::PathBuf::from("/")),
             };
 
-            WebviewWindowBuilder::new(app, "main", url)
+            // `mut` only on macOS: that's the only platform whose block below
+            // reassigns it, and `-D warnings` would otherwise fail the Linux
+            // build with `unused_mut`.
+            #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+            let mut builder = WebviewWindowBuilder::new(app, "main", url)
                 .title("Corral")
                 // Wide enough for the three panes at their defaults
                 // (320 + 480 + 384 = 1184), with a little slack: at 1100 the
@@ -363,18 +362,27 @@ pub fn run() {
                 // the traffic lights and toolbar), so keep this and that rule
                 // in step: 280 + 480 + 280 = 1040.
                 .min_inner_size(1040.0, 480.0)
-                .decorations(should_decorate())
-                // `Overlay` is what extends the webview under a transparent
-                // title bar (tao sets `fullsize_content_view`), so the lights
-                // float over the app instead of sitting in a bar above it.
-                // It needs a *titled* window: a `decorations(false)` window
-                // is borderless and `NSWindow` draws no buttons for it.
-                .title_bar_style(macos_title_bar().unwrap_or_default())
-                // `Overlay` alone doesn't hide the window's name — this does,
-                // so the bar reads as part of corral's own chrome. macOS-only:
-                // off elsewhere, and it would hide GTK's title text.
-                .hidden_title(cfg!(target_os = "macos"))
-                .build()?;
+                .decorations(should_decorate());
+
+            // macOS-only: `title_bar_style` and `hidden_title` are
+            // `#[cfg(target_os = "macos")]` on the builder, so calling them
+            // unconditionally doesn't compile on Linux (CI caught this) — a
+            // `cfg!` argument wouldn't help, the *method* is absent.
+            //
+            // `Overlay` extends the webview under a transparent title bar (tao
+            // sets `fullsize_content_view`), so the lights float over the app
+            // instead of sitting in a bar above it. It needs a *titled* window:
+            // a `decorations(false)` window is borderless and `NSWindow` draws
+            // no buttons for it. `hidden_title` hides the window's name, which
+            // `Overlay` alone leaves in place.
+            #[cfg(target_os = "macos")]
+            {
+                builder = builder
+                    .title_bar_style(macos_title_bar())
+                    .hidden_title(true);
+            }
+
+            builder.build()?;
 
             // Self-healing: a worktree removed out-of-band (not through
             // corral's own `worktree::remove`) leaves orphaned entries in the
@@ -460,26 +468,21 @@ mod tests {
         assert!(decorations_for_desktop(Some("SomeFutureDE")));
     }
 
-    /// On macOS the frame is the system's — a *titled* window, so `NSWindow`
-    /// draws its traffic lights — with an overlay title bar placing them over
-    /// the webview; elsewhere the platform default.
+    /// macOS is the one platform whose chrome differs from the default: a
+    /// *titled* window (so `NSWindow` draws its traffic lights) with an
+    /// overlay title bar placing them over the webview. Only this platform has
+    /// the chrome kinds to check; `decorations_decide_the_close_affordance`
+    /// below covers the decoration → kind mapping everywhere.
+    #[cfg(target_os = "macos")]
     #[test]
     fn window_chrome_is_macoss_own() {
-        #[cfg(target_os = "macos")]
-        {
-            // A borderless (decorations=false) window has no traffic lights.
-            assert!(should_decorate());
-            assert_eq!(macos_title_bar(), Some(tauri::TitleBarStyle::Overlay));
-            // The frontend must be told about the traffic lights, never the
-            // close-only fallback: guessing "undecorated ⇒ no controls" is
-            // exactly what made macOS show WindowControls' X.
-            assert_eq!(window_chrome_kind(), "macos");
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            assert!(macos_title_bar().is_none());
-            assert!(should_decorate());
-        }
+        // A borderless (decorations=false) window has no traffic lights.
+        assert!(should_decorate());
+        assert_eq!(macos_title_bar(), tauri::TitleBarStyle::Overlay);
+        // The frontend must be told about the traffic lights, never the
+        // close-only fallback: guessing "undecorated ⇒ no controls" is
+        // exactly what made macOS show WindowControls' X.
+        assert_eq!(window_chrome_kind(), "macos");
     }
 
     /// The mapping the frontend's `window_chrome` answer is built from — pure,

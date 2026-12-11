@@ -301,7 +301,27 @@ There is deliberately **no macOS job in `ci.yml`**: it would never run, and a
 green check that silently means "macOS was never compiled" is worse than none.
 `cfg(target_os = "macos")` code is therefore only compiled when someone builds
 on a Mac — keep that in mind when touching `caffeinate.rs` or `shell_env.rs`.
-That gap has already hidden real breaks: `corral-core` linked
+
+**The gap runs both ways, and the same absence of local signal hides each
+side.** CI compiles Linux, so a *Linux-only* break shows up there while a
+developer on a Mac sees green locally; and a **macOS-only API called from shared
+code** compiles perfectly on the Mac and fails CI. That second one bit the
+custom title bar (DEV-104): `WebviewWindowBuilder::title_bar_style` and
+`hidden_title` are `#[cfg(target_os = "macos")]` *methods*, so a chain like
+`.decorations(..).title_bar_style(..).hidden_title(..)` is valid only on macOS —
+and passing `cfg!(target_os = "macos")` as the *argument* doesn't help, because
+it's the method that's missing, not its parameter. The fix is to build the
+window into a `let`, then apply the platform-only methods inside a
+`#[cfg(target_os = "macos")]` block. Two follow-ons:
+- That makes `let mut builder` `mut`-unused on every other platform, which
+  `-D warnings` turns into a build failure — hence
+  `#[cfg_attr(not(target_os = "macos"), allow(unused_mut))]` on the `let`.
+- **Check the vendored Tauri source before trusting a builder method to be
+  portable** (`~/.cargo/git/checkouts/tauri-patched-*/<rev>/crates/tauri/src/`):
+  `title_bar_style`, `hidden_title`, `app_theme`, `effects` and friends are
+  macOS-only there. `grep -B3 "fn <method>"` shows the `cfg` in one line.
+
+That gap has also hidden real breaks: `corral-core` linked
 tokio only for Linux, so `secret::tests` failed to compile on macOS; and
 `settings::tests` once installed a mock with `keyring_core::set_default_store`,
 which the keyring backend never consulted, so the test silently used the real
