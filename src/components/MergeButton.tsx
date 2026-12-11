@@ -194,10 +194,17 @@ export function useMergeButtonContent(
   } else if (state.kind === "merge_pr") {
     if (mergingPr) {
       action = (
+        // `min-w-28` gives the loading state a floor instead of letting it
+        // be sized purely by its (short) label. Without it, the Changes
+        // column's crowded header — PR chip, note, Rebase, Review, this
+        // button — can squeeze it until webkit ellipsises the text *without*
+        // an ellipsis, which read as "Merging…" losing its tail. While a
+        // merge is in flight this is the only control that matters, so it
+        // keeps its width and takes the space from the note instead.
         <Button
           variant="primary"
           disabled
-          className="inline-flex items-center gap-1.5"
+          className="inline-flex items-center justify-center gap-1.5 min-w-28"
         >
           <Loader2 size={14} className="animate-spin" />
           Merging…
@@ -212,7 +219,13 @@ export function useMergeButtonContent(
     }
   } else if (state.kind === "merge") {
     action = merging ? (
-      <Button variant="primary" disabled>
+      // Same loading-state width as the PR arm above (see the comment there).
+      <Button
+        variant="primary"
+        disabled
+        className="inline-flex items-center justify-center gap-1.5 min-w-28"
+      >
+        <Loader2 size={14} className="animate-spin" />
         Merging…
       </Button>
     ) : (

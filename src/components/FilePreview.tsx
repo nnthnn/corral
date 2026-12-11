@@ -7,6 +7,7 @@ import {
   isSvgPath,
   svgDataUrl,
 } from "../lib/files";
+import { splitByMatches } from "../lib/find";
 import { highlightCode } from "../lib/highlight";
 import { currentWt, useStore } from "../store";
 import styles from "./FilePreview.module.css";
@@ -29,6 +30,24 @@ export function renderKindFor(path: string): "svg" | "markdown" | null {
   if (isSvgPath(path)) return "svg";
   if (isMarkdownPath(path)) return "markdown";
   return null;
+}
+
+/** Whether a preview body renders searchable *text* lines for this file, given
+ * the Preview/Source toggle — the same three-way choice `FilePreview` makes,
+ * so find-in-file can't count matches in source it isn't drawing.
+ *
+ * An image (raster or SVG in Preview) and rendered markdown have no line list;
+ * a `.md`/`.svg` flipped to Source does, and so does any other text file. A
+ * binary/too-large body has none either. `kind` is `fileContent?.kind`. */
+export function previewShowsText(
+  path: string,
+  showSource: boolean,
+  kind: string | undefined,
+): boolean {
+  if (kind !== "text") return false;
+  const renderKind = renderKindFor(path);
+  // SVG renders as an image, markdown as prose; both only have lines in Source.
+  return renderKind === null || showSource;
 }
 
 /** Pre-highlighted file HTML, rendered as one `.diff-line` block so newlines
@@ -96,8 +115,21 @@ export function ViewToggle({
 }
 
 /** `showSource` comes from the tab's header (`FileViewer`), which owns the
- * Preview/Source toggle so the file tab has exactly one header bar. */
-export function FilePreview({ showSource }: { showSource: boolean }) {
+ * Preview/Source toggle so the file tab has exactly one header bar.
+ * `findQuery` is the File tab's find term: source lines containing it render
+ * with `<mark>`s (and lose highlighting, like a matched diff row) so a
+ * search is visible in the preview body too. */
+export function FilePreview({
+  showSource,
+  findQuery = "",
+  activeFindLine = -1,
+}: {
+  showSource: boolean;
+  findQuery?: string;
+  /** Index of the find match currently stepped to, so its row reads as the
+   * active one (`find-current`) exactly as in the diff body. `-1` for none. */
+  activeFindLine?: number;
+}) {
   const wt = useStore(currentWt);
   const fileTab = useStore((s) => s.fileTab);
   const fileContent = useStore((s) => s.fileContent);
@@ -123,6 +155,14 @@ export function FilePreview({ showSource }: { showSource: boolean }) {
     if (text.split("\n").length > MAX_HIGHLIGHT_LINES) return null;
     return highlightCode(text, language);
   }, [text, path]);
+
+  // A find query drops the single-block highlighted render (marks can't be
+  // injected into hljs's escaped HTML without re-parsing it), so matched
+  // lines can be marked. See `FileViewer`'s note on the same trade-off.
+  const searching = findQuery.trim() !== "";
+  const lineMarks = searching
+    ? (text ?? "").split("\n").map((line) => splitByMatches(line, findQuery))
+    : null;
 
   return (
     <div className="file-preview-body flex flex-1 flex-col min-h-0">
@@ -159,12 +199,38 @@ export function FilePreview({ showSource }: { showSource: boolean }) {
             <span className="diff-loading">
               File too large to preview ({formatBytes(fileContent.size)}).
             </span>
+          ) : lineMarks !== null ? (
+            lineMarks.map((segs, i) => (
+              <span
+                // biome-ignore lint/suspicious/noArrayIndexKey: whole list is replaced wholesale on every new file load, never reordered.
+                key={i}
+                className={clsx(
+                  "diff-line",
+                  i === activeFindLine && "find-current",
+                )}
+                data-find-line={i}
+              >
+                {segs.some((s) => s.match)
+                  ? segs.map((s, j) =>
+                      s.match ? (
+                        // biome-ignore lint/suspicious/noArrayIndexKey: positional segments, replaced wholesale on every query change.
+                        <mark key={j} className="find-hit">
+                          {s.text}
+                        </mark>
+                      ) : (
+                        // biome-ignore lint/suspicious/noArrayIndexKey: see above.
+                        <span key={j}>{s.text}</span>
+                      ),
+                    )
+                  : text?.split("\n")[i] || " "}
+              </span>
+            ))
           ) : highlighted !== null ? (
             <HighlightedText html={highlighted} />
           ) : (
             fileContent.text.split("\n").map((line, i) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: whole list is replaced wholesale on every new file load, never reordered.
-              <span key={i} className="diff-line">
+              <span key={i} className="diff-line" data-find-line={i}>
                 {line || " "}
               </span>
             ))

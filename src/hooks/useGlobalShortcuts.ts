@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { closeTab, selectWorktree } from "../lib/actions";
+import { findOwnsEscape } from "../lib/find";
 import { toggleSetting } from "../lib/settings";
 import { useStore, visibleWorktreeIds, worktreeTabIds } from "../store";
 
@@ -115,6 +116,9 @@ function handleShortcut(e: KeyboardEvent): void {
 /** Escape closes Settings if it's open, else closes the active non-Agent tab. */
 function handleEscape(e: KeyboardEvent): void {
   if (e.key !== "Escape") return;
+  // The File tab's find bar owns Escape while it's open — it closes itself
+  // (see `claimFindEscape`), so this must not also close the tab behind it.
+  if (findOwnsEscape()) return;
   const s = useStore.getState();
   // Native <dialog> modals close themselves via their own `cancel` handler;
   // they don't stop propagation, so bail here or Escape would also tear down
