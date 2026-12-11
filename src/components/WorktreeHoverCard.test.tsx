@@ -180,8 +180,8 @@ describe("WorktreeHoverCard", () => {
     const branch = screen.getByRole("button", {
       name: "Copy branch name feat/a-very-long-and-entirely-unreadable-branch-name",
     });
-    // One line by design now (the card's reference block), and clicking it
-    // copies the full name — the `Tooltip` names the action.
+    // One line by design now (the card's reference block); clicking it copies
+    // the full name. No tooltip — the pointer cursor is the cue.
     expect(branch).toHaveClass("truncate");
   });
 

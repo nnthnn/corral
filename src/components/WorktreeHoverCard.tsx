@@ -246,23 +246,22 @@ export function WorktreeHoverCard({
         <div className="flex items-center gap-2">
           <GitBranch size={13} className="flex-none text-muted" />
           {/* The row is a fixed width and a long branch clips, so clicking is
-              the way to get the whole name out. `Tooltip`, not a native
-              `title` — WebKit's title waits ~1s, can't be themed, and renders
-              in the OS layer, often behind the card it belongs to. */}
-          <Tooltip label={`Copy branch name ${wt.branch}`}>
-            <button
-              type="button"
-              className="min-w-0 flex-1 cursor-pointer truncate border-none bg-transparent p-0 text-left font-mono text-text"
-              aria-label={`Copy branch name ${wt.branch}`}
-              onClick={(e) => {
-                // The card sits inside the row, which selects on click.
-                e.stopPropagation();
-                void copyBranch(wt.branch);
-              }}
-            >
-              {wt.branch}
-            </button>
-          </Tooltip>
+              the way to get the whole name out. No tooltip: the card is itself
+              a hover panel, and a second layer floating over it for the one
+              control that already says what it does on click is noise. The
+              pointer cursor is the cue. */}
+          <button
+            type="button"
+            className="min-w-0 flex-1 cursor-pointer truncate border-none bg-transparent p-0 text-left font-mono text-text"
+            aria-label={`Copy branch name ${wt.branch}`}
+            onClick={(e) => {
+              // The card sits inside the row, which selects on click.
+              e.stopPropagation();
+              void copyBranch(wt.branch);
+            }}
+          >
+            {wt.branch}
+          </button>
           {hasDelta && (
             <Tooltip
               label={
