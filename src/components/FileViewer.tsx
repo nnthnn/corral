@@ -2,6 +2,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import clsx from "clsx";
 import { ArrowDown, ArrowUp, EyeOff, MessageSquare, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { openDiff } from "../lib/diff";
 import { type DiffLineKind, languageForPath, splitDiff } from "../lib/diffView";
 import { highlightCode } from "../lib/highlight";
 import {
@@ -170,11 +171,14 @@ function severityTone(severity: string): {
   }
 }
 
-/** The center File tab: one tab, two bodies. A file with text changes gets
- * the unified diff; everything else (images, unversioned files, brand-new
- * untracked files) gets the preview — so `j`/`k` walks the Changes list end
- * to end without the tab changing identity. Which body a path gets is decided
- * up front by `openFileView` in `lib/diff.ts`. */
+/** The center File tab: one tab, two bodies. A file opened from the Changes
+ * list that has text changes gets the unified diff; a file clicked in the
+ * Files tree always gets the preview, even when it is modified — that click
+ * asked for the contents, not the changes. Everything else too (images,
+ * brand-new untracked files) gets the preview, so `j`/`k` walks the Changes
+ * list end to end without the tab changing identity. Which body a path gets is
+ * decided up front by the opener — `openFileView` in `lib/diff.ts` for the
+ * Changes list, `openFile(…, "preview")` in `lib/files.ts` for the tree. */
 export function FileViewer() {
   const fileTab = useStore((s) => s.fileTab);
   const diffContent = useStore((s) => s.diffContent);
@@ -281,9 +285,15 @@ export function FileViewer() {
   const preview = fileContent !== null;
   // The badge and the jump controls describe *inline* comments, which only a
   // diff body draws. A preview (markdown, an SVG, an image, a plain file) has
-  // no comment rows, so showing "💬 N" there would promise jumps that go
-  // nowhere.
-  const shownFindingCount = preview ? 0 : fileFindingCount;
+  // no comment rows, so it can't offer "💬 N" with jump buttons — they'd
+  // promise jumps that go nowhere. But a file opened from the *tree* (which
+  // always previews) or by `browser.preview` can still be one the reviewer
+  // commented on, and hiding the count there would make those comments
+  // findable only by locating the same file in the Changes list. So a preview
+  // keeps the count and swaps the jump controls for "Show diff" (see below).
+  const previewHasFindings = preview && fileFindingCount > 0;
+  const shownFindingCount =
+    preview && !previewHasFindings ? 0 : fileFindingCount;
 
   const language = useMemo(() => languageForPath(path), [path]);
 
@@ -370,29 +380,42 @@ export function FileViewer() {
           {path}
         </p>
         <FileCommentBadge count={shownFindingCount} />
-        {shownFindingCount > 0 && (
-          <>
-            <Tooltip label="Previous comment">
-              <Button
-                variant="ghost"
-                square
-                aria-label="Previous comment"
-                onClick={() => jumpTo(-1)}
-              >
-                <ArrowUp size={13} />
-              </Button>
-            </Tooltip>
-            <Tooltip label="Next comment">
-              <Button
-                variant="ghost"
-                square
-                aria-label="Next comment"
-                onClick={() => jumpTo(1)}
-              >
-                <ArrowDown size={13} />
-              </Button>
-            </Tooltip>
-          </>
+        {previewHasFindings ? (
+          <Tooltip label="Show the diff with review comments">
+            <Button
+              variant="ghost"
+              className="mr-1 px-2 py-1 text-label"
+              aria-label="Show diff with review comments"
+              onClick={() => wt && openDiff(wt, path)}
+            >
+              Show diff
+            </Button>
+          </Tooltip>
+        ) : (
+          shownFindingCount > 0 && (
+            <>
+              <Tooltip label="Previous comment">
+                <Button
+                  variant="ghost"
+                  square
+                  aria-label="Previous comment"
+                  onClick={() => jumpTo(-1)}
+                >
+                  <ArrowUp size={13} />
+                </Button>
+              </Tooltip>
+              <Tooltip label="Next comment">
+                <Button
+                  variant="ghost"
+                  square
+                  aria-label="Next comment"
+                  onClick={() => jumpTo(1)}
+                >
+                  <ArrowDown size={13} />
+                </Button>
+              </Tooltip>
+            </>
+          )
         )}
         <div className="diff-tools flex items-center gap-1 pr-2">
           {!preview && (

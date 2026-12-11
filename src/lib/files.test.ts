@@ -9,8 +9,13 @@ import {
   openFile,
   svgDataUrl,
 } from "./files";
+import { refreshReviewFindings } from "./review";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+// `loadFileView` refreshes review findings once per open (it feeds the file
+// tab's comment count). Their own test covers the read; keeping it out of this
+// suite stops it from consuming this suite's `invoke` queue.
+vi.mock("./review", () => ({ refreshReviewFindings: vi.fn() }));
 
 const wt: Worktree = {
   project: "corral",
@@ -109,6 +114,14 @@ describe("openFile", () => {
       text: "hi",
     });
     expect(useStore.getState().fileError).toBeNull();
+  });
+
+  it("refreshes review findings when opening any body, including a preview", async () => {
+    // The preview header shows a comment count, and the Files tree only ever
+    // opens previews — so a preview open must refresh or that count goes stale.
+    vi.mocked(invoke).mockResolvedValueOnce({ kind: "text", text: "hi" });
+    await openFile(wt, "README.md", "preview");
+    expect(refreshReviewFindings).toHaveBeenCalledWith(wt);
   });
 
   it("records an error string on failure", async () => {

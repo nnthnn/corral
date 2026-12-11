@@ -16,8 +16,7 @@ import {
   FolderSymlink,
   type LucideIcon,
 } from "lucide-react";
-import { openFileView } from "../lib/diff";
-import { dirKey, loadDir } from "../lib/files";
+import { dirKey, loadDir, openFile } from "../lib/files";
 import { currentWt, useStore } from "../store";
 import type { FileEntry, GitState, Worktree } from "../types";
 import styles from "./FileTree.module.css";
@@ -129,7 +128,11 @@ function Row({
   function handleActivate() {
     if (entry.is_symlink) return;
     if (!entry.is_dir) {
-      openFileView(wt, entry.path);
+      // The tree is "show me this file", not "show me what changed in it":
+      // clicking here always lands the preview body. Diffs belong to the
+      // Changes list, which knows the file has changes and opens them via
+      // `openFileView` in `lib/diff.ts`.
+      openFile(wt, entry.path, "preview");
       return;
     }
     const expandedDirs = new Set(useStore.getState().expandedDirs);

@@ -7,6 +7,9 @@ import { FileTree } from "./FileTree";
 import styles from "./FileTree.module.css";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+// Opening a file now refreshes review findings for every body, so a tree click
+// would consume this suite's `invoke` queue with its two reads.
+vi.mock("../lib/review", () => ({ refreshReviewFindings: vi.fn() }));
 
 const wt: Worktree = {
   project: "corral",
@@ -178,6 +181,44 @@ describe("FileTree", () => {
     );
   });
 
+  it("opens a clicked file's contents, not its diff, even when modified", async () => {
+    useStore.setState({
+      fileTree: new Map([
+        [
+          "corral/hulling:",
+          [
+            {
+              name: "main.rs",
+              path: "src/main.rs",
+              is_dir: false,
+              is_symlink: false,
+              git_state: "tracked",
+            },
+          ],
+        ],
+      ]),
+      // A modified tracked file: this click must still land the contents, not
+      // a diff, however the worktree's changes look.
+      changes: {
+        base: "main",
+        files: [{ path: "src/main.rs", status: "modified" }],
+      } as never,
+    });
+    vi.mocked(invoke).mockResolvedValueOnce({
+      kind: "text",
+      text: "fn main() {}",
+    });
+    render(<FileTree />);
+    fireEvent.click(screen.getByText("main.rs"));
+    await vi.waitFor(() => {
+      expect(useStore.getState().fileContent).toEqual({
+        kind: "text",
+        text: "fn main() {}",
+      });
+    });
+    expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
+  });
+
   it("fetches a directory's listing on first expand", () => {
     useStore.setState({
       fileTree: new Map([
@@ -284,11 +325,8 @@ describe("FileTree", () => {
     expect(screen.queryByText("main.rs")).not.toBeInTheDocument();
   });
 
-  it("opens a file diff tab on click, since only the fetch knows what to show", async () => {
+  it("opens the contents of a file that isn't in the Changes list", async () => {
     useStore.setState({
-      // "Not in the changes list" isn't proof there's no diff (an unbased
-      // branch diffs against HEAD), so the tree opens the diff body and
-      // `file_diff` decides — see `viewFor`.
       changes: { base: "main", files: [] },
       fileTree: new Map([
         [
@@ -305,17 +343,22 @@ describe("FileTree", () => {
         ],
       ]),
     });
-    vi.mocked(invoke).mockImplementation((async (cmd: string) =>
-      cmd === "is_image_file" ? false : "a diff") as never);
+    vi.mocked(invoke).mockImplementation((async () => ({
+      kind: "text",
+      text: "# hi",
+    })) as never);
     render(<FileTree />);
     fireEvent.click(screen.getByText("README.md"));
     await vi.waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("file_diff", {
+      expect(invoke).toHaveBeenCalledWith("read_worktree_file", {
         project: "corral",
         feature: "hulling",
         path: "README.md",
       }),
     );
+    // Never a diff: the tree is a file browser, and only the Changes list
+    // opens diffs.
+    expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
     expect(useStore.getState().fileTab).toEqual({ path: "README.md" });
     expect(useStore.getState().activeTab).toBe("file");
   });

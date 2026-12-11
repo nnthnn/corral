@@ -7,6 +7,12 @@ import type { Worktree } from "../types";
 import { FileViewer } from "./FileViewer";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+// `openDiff` refreshes findings alongside its fetch; the mock is what keeps
+// that read out of this suite's `invoke` queue.
+vi.mock("../lib/review", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/review")>()),
+  refreshReviewFindings: vi.fn(),
+}));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
   writeText: vi.fn().mockResolvedValue(undefined),
 }));
@@ -128,12 +134,29 @@ describe("FileViewer", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("shows no comment badge over a preview body (comments are diff-only)", () => {
-    // A markdown/plain preview renders no comment rows, so a badge and jump
-    // buttons there would promise jumps that go nowhere.
+  it("shows no comment affordance over a preview with no findings", () => {
     useStore.setState({
       fileTab: { path: "README.md" },
       selectedId: "corral/hulling",
+      fileContent: { kind: "text", text: "# hi" },
+      reviewFindings: new Map([["corral/hulling", []]]),
+    });
+    render(<FileViewer />);
+    expect(screen.queryByLabelText(/review comment/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Show diff with review comments" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows a preview's comment count with a way to open the diff", async () => {
+    // A preview renders no comment rows, so jump buttons there would promise
+    // jumps that go nowhere. But the comments still exist — a file opened from
+    // the Files tree always previews — so the count stays, and the way to read
+    // them is an explicit "Show diff" instead of prev/next.
+    useStore.setState({
+      fileTab: { path: "README.md" },
+      selectedId: "corral/hulling",
+      worktrees: [wt],
       fileContent: { kind: "text", text: "# hi" },
       reviewFindings: new Map([
         [
@@ -150,11 +173,22 @@ describe("FileViewer", () => {
         ],
       ]),
     });
+    vi.mocked(invoke).mockImplementation(
+      (async () => "--- a/README.md\n+++ b/README.md\n") as never,
+    );
     render(<FileViewer />);
-    expect(screen.queryByLabelText(/review comment/)).not.toBeInTheDocument();
+    expect(
+      screen.getByLabelText("1 review comment on this file"),
+    ).toBeVisible();
     expect(
       screen.queryByRole("button", { name: "Next comment" }),
     ).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show diff with review comments" }),
+    );
+    await vi.waitFor(() => {
+      expect(useStore.getState().diffContent).toContain("+++ b/README.md");
+    });
   });
 
   it("shows jump-to-comment controls when the file has findings", () => {

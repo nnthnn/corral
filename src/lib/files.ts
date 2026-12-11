@@ -117,12 +117,16 @@ export async function loadFileView(
     const s = useStore.getState();
     return s.selectedId === id && s.fileTab === fileTab;
   };
-  // Review comments are decoration on the *diff*: fetch them alongside it (and
-  // only for a diff body) so a review published while this worktree stayed
-  // selected — the common flow: click Review, the agent reports — shows up
-  // without needing a re-selection. Fire-and-forget; the badge and inline
-  // rows appear when the read lands.
-  if (body !== "preview") void refreshReviewFindings(wt);
+  // Review comments are decoration on the *diff*, but the file header shows
+  // their count on a preview too (with a "Show diff" affordance), and the tree
+  // now opens previews only. So refresh for every body, not just a diff: a
+  // review published while this worktree stayed selected — the common flow:
+  // click Review, the agent reports — then shows up in the preview header, the
+  // Changes rows and the Diff view without a re-selection. Fire-and-forget
+  // (`refreshReviewFindings` sequences concurrent calls per worktree); the
+  // badge or inline rows appear when the read lands. The extra two reads for a
+  // plain preview are what keep the count from going stale there.
+  void refreshReviewFindings(wt);
   const image = body === "auto" && (await isImageFile(path));
   if (!isStillActive()) return;
   const resolvedBody =
