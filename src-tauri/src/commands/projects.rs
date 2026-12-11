@@ -158,9 +158,11 @@ pub async fn remove_project(
         // Under the lifecycle lock (`worktree_lock`), like the git half of a
         // `remove_worktree`: these are bulk "forget these worktrees' persisted
         // state" writes, and they must not race a concurrent create/rename of
-        // the same project. The keys are already known (from the list above),
-        // so there's no git work here — just a short lock hold. The prefix
-        // sweep runs under the same lock for the same reason.
+        // the same project. Five short store writes — no git work — so this is
+        // a brief hold. `clear_project_state` sweeps by prefix, which also
+        // catches features whose directories are already gone; the explicit
+        // `keys` clear is now a subset of that, kept as a belt-and-braces
+        // pass so the two stay in step if the key shape ever changes.
         let _lock = crate::commands::worktree_lock::hold();
         corral_core::worktree::clear_project_state(&sweep);
         corral_core::worktree::clear_worktree_state(&keys);

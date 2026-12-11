@@ -548,6 +548,8 @@ fn cmd_project(action: ProjectAction) -> Result<()> {
             // its session/note/title/review state. Same pair the GUI's
             // `remove_project` clears — keep the two in step.
             corral_core::worktree::clear_project_state(&name);
+            // Redundant with the prefix sweep above (a subset of it), kept to
+            // mirror the GUI's `remove_project` exactly; harmless double clear.
             corral_core::worktree::clear_worktree_state(&keys);
             corral_core::project_settings::unregister(&name)
                 .with_context(|| format!("removing project {name}"))?;

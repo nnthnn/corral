@@ -1,6 +1,7 @@
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { wtId } from "../utils";
+import { refreshReviewFindings } from "./review";
 import { invoke } from "./tauri";
 import { showError } from "./toasts";
 
@@ -116,6 +117,12 @@ export async function loadFileView(
     const s = useStore.getState();
     return s.selectedId === id && s.fileTab === fileTab;
   };
+  // Review comments are decoration on the *diff*: fetch them alongside it (and
+  // only for a diff body) so a review published while this worktree stayed
+  // selected — the common flow: click Review, the agent reports — shows up
+  // without needing a re-selection. Fire-and-forget; the badge and inline
+  // rows appear when the read lands.
+  if (body !== "preview") void refreshReviewFindings(wt);
   const image = body === "auto" && (await isImageFile(path));
   if (!isStillActive()) return;
   const resolvedBody =

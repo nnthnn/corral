@@ -5,6 +5,9 @@ import type { Worktree } from "../types";
 import { openDiff, openFileView } from "./diff";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+// Review comments are beside the point here (and would consume this suite's
+// `invoke` mock queue); their own test covers the refresh.
+vi.mock("./review", () => ({ refreshReviewFindings: vi.fn() }));
 
 const wt: Worktree = {
   project: "corral",

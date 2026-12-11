@@ -497,6 +497,12 @@ describe("askAgentToReview", () => {
     }
   });
 
+  it("tolerates a malformed findings value instead of throwing in render", () => {
+    // A store entry that isn't an array must not crash the Diff view / badges.
+    expect(findingIds(undefined as unknown as ReviewFinding[])).toEqual([]);
+    expect(findingIds({} as unknown as ReviewFinding[])).toEqual([]);
+  });
+
   it("gives two same-titled findings on one line distinct ids, so one can be dismissed alone", () => {
     // The store allows repeated path:line; without an occurrence index, both
     // shared an id and one dismiss hid both.

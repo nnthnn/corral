@@ -509,12 +509,19 @@ describe("FileViewer", () => {
       });
     }
 
-    it("j advances the flashed comment without changing files", () => {
+    it("j moves the jump cursor to the first comment", async () => {
       selectWithComments();
-      render(<FileViewer />);
+      const { container } = render(<FileViewer />);
+      // Nothing is flashed before the first jump.
+      expect(container.querySelector(".diff-finding.flash")).toBeNull();
       fireEvent.keyDown(window, { key: "j" });
-      // No file_diff: j no longer navigates files.
-      expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
+      // The jump lands on (and flashes) the first comment's row — proving the
+      // handler actually does something, not just that it doesn't load a file.
+      await vi.waitFor(() => {
+        const flashed = container.querySelector(".diff-finding.flash");
+        expect(flashed).not.toBeNull();
+        expect(flashed?.textContent).toContain("one");
+      });
     });
 
     it("leaves the arrow keys to the diff body's own scrolling", () => {

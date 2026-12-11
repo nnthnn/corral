@@ -106,8 +106,9 @@ export interface AppState {
   /** Code-review findings per worktree (keyed like `wtId`), as the reviewing
    * agent published them (`corral review`) — rendered inline in the Diff
    * view. Absent means "not loaded yet"; an empty list means "loaded, none".
-   * Refreshed by `refreshReviewFindings` when a diff opens and when the
-   * worktree selection changes. */
+   * Refreshed by `refreshReviewFindings` on worktree selection, on opening a
+   * diff, and when a session settles (the agent has probably just
+   * published). */
   reviewFindings: Map<string, ReviewFinding[]>;
   /** Finding ids the user dismissed per worktree (keyed like `wtId`), so a
    * hand-waved comment stays out of the Diff view on later visits. The

@@ -1029,8 +1029,9 @@ not in a repo file. As of the latest work, implemented:
   Prev/next comment buttons in the File tab header scroll-and-flash the next
   visible comment. The per-file badges (File tab header + Changes rows) count
   only visible findings. It's read-only by design
-  (publishing pipes JSON to the CLI on stdin, nothing on disk) — style/lint is
-  explicitly out of scope.
+  (the agent's only writes are publishing: JSON piped to `corral review` on
+  stdin, or a per-worktree `--file` it chooses) — style/lint is explicitly out
+  of scope.
   The sub-agent hand-off is per harness (`subagentInstructions`): Claude Code →
   `Task`/`general-purpose`, OpenCode → `Task`/`general`, Pi →
   `corral awake -- sh -c 'pi -p'` into a report file (its only non-interactive

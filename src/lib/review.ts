@@ -399,7 +399,7 @@ export function findingIds(
   findings: ReviewFinding[] | undefined,
 ): { finding: ReviewFinding; id: string }[] {
   const seen = new Map<string, number>();
-  return (findings ?? []).map((finding) => {
+  return (Array.isArray(findings) ? findings : []).map((finding) => {
     const base = `${finding.path}:${finding.line}:${finding.title}`;
     const occurrence = seen.get(base) ?? 0;
     seen.set(base, occurrence + 1);
