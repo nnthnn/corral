@@ -604,3 +604,80 @@ describe("FileViewer", () => {
     });
   });
 });
+
+describe("FileViewer find-in-file (DEV-83)", () => {
+  function openWithDiff(content: string) {
+    useStore.setState({
+      activeTab: "file",
+      fileTab: { path: "src/main.rs" },
+      diffContent: content,
+    });
+    return render(<FileViewer />);
+  }
+
+  function pressCmdF() {
+    fireEvent.keyDown(window, { key: "f", metaKey: true });
+  }
+
+  it("opens on Cmd/Ctrl+F and types a query, highlighting matches", () => {
+    openWithDiff("+alpha beta\n-gamma alpha\n+delta");
+    expect(screen.queryByLabelText("Find in file")).not.toBeInTheDocument();
+
+    pressCmdF();
+    const input = screen.getByLabelText("Find in file");
+    fireEvent.change(input, { target: { value: "alpha" } });
+
+    // Two matching lines, and the count reads 1-based.
+    expect(screen.getByText("1 of 2")).toBeInTheDocument();
+    const marks = document.querySelectorAll("mark.find-hit");
+    expect(marks.length).toBe(2);
+    expect(marks[0].textContent).toBe("alpha");
+  });
+
+  it("steps through matches with Enter and wraps", () => {
+    openWithDiff("+one\n+one\n+one");
+    pressCmdF();
+    const input = screen.getByLabelText("Find in file");
+    fireEvent.change(input, { target: { value: "one" } });
+    expect(screen.getByText("1 of 3")).toBeInTheDocument();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByText("2 of 3")).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    expect(screen.getByText("1 of 3")).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    // Shift+Enter from the first wraps to the last.
+    expect(screen.getByText("3 of 3")).toBeInTheDocument();
+  });
+
+  it("reports No results and marks nothing for a miss", () => {
+    openWithDiff("+alpha");
+    pressCmdF();
+    fireEvent.change(screen.getByLabelText("Find in file"), {
+      target: { value: "zzz" },
+    });
+    expect(screen.getByText("No results")).toBeInTheDocument();
+    expect(document.querySelectorAll("mark.find-hit").length).toBe(0);
+  });
+
+  it("Escape closes the bar without closing the File tab", () => {
+    openWithDiff("+alpha");
+    pressCmdF();
+    const input = screen.getByLabelText("Find in file");
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByLabelText("Find in file")).not.toBeInTheDocument();
+    // The tab is still on File — the app-wide Escape would have closed it.
+    expect(useStore.getState().activeTab).toBe("file");
+  });
+
+  it("does nothing on Cmd+F while another tab is active", () => {
+    useStore.setState({
+      activeTab: "agent",
+      fileTab: { path: "src/main.rs" },
+      diffContent: "+alpha",
+    });
+    render(<FileViewer />);
+    pressCmdF();
+    expect(screen.queryByLabelText("Find in file")).not.toBeInTheDocument();
+  });
+});

@@ -476,6 +476,25 @@
   .diff-row {
     @apply block;
   }
+
+  /* Find-in-file (DEV-83). A matched run reads as a highlight on the code
+   * color rather than replacing it — the add/del line tint shows through, so
+   * a hit in a deletion still reads as a deletion. The active match's whole
+   * row gets a stronger fill so "3 of 12" has a visible anchor when the query
+   * is common enough that marks are everywhere. */
+  .find-hit {
+    background: color-mix(in srgb, var(--color-warning) 45%, transparent);
+    color: inherit;
+    border-radius: 2px;
+  }
+  .diff-row.find-current .find-hit {
+    background: var(--color-warning);
+    color: var(--color-bg);
+  }
+  .find-bar-input:focus-visible {
+    outline: none;
+  }
+
   .diff-finding {
     @apply block whitespace-normal border-l-2;
     font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
