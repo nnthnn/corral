@@ -25,6 +25,11 @@ export interface OpenChoice {
   command: string;
 }
 
+/** DOM id for one menu item. Namespaced by group, because a terminal and an
+ * editor can share a `key`. */
+const itemId = (kind: "editor" | "terminal", key: string) =>
+  `open-with-${kind}-${key}`;
+
 export interface OpenChoiceGroup {
   label: string;
   kind: "editor" | "terminal";
@@ -140,6 +145,9 @@ export function OpenWithMenu({
       {open && (
         <FloatingPortal>
           <div
+            // Same role `useRole` applies at runtime, declared here so the
+            // `aria-activedescendant` below is a child of a menu.
+            role="menu"
             ref={(node) => {
               refs.setFloating(node);
               menuRef.current = node;
@@ -170,6 +178,14 @@ export function OpenWithMenu({
             })}
             style={floatingStyles}
             tabIndex={-1}
+            // The arrow keys move the *highlight*, not DOM focus, so the menu
+            // has to say which item that is or a screen reader reads none of
+            // it. Ids are namespaced by kind: two groups can share a key.
+            aria-activedescendant={
+              flat[active]
+                ? itemId(flat[active].kind, flat[active].choice.key)
+                : undefined
+            }
             className="open-with-menu z-[100] min-w-52 rounded-md border border-border bg-surface-2 p-1 shadow-[0_4px_16px_rgba(0,0,0,0.45)]"
           >
             {groups.map((group) => (
@@ -187,6 +203,7 @@ export function OpenWithMenu({
                       key={choice.key}
                       type="button"
                       role="menuitem"
+                      id={itemId(group.kind, choice.key)}
                       // Omitted (not `false`) when unselected —
                       // `aria-current="false"` still renders as an attribute.
                       aria-current={isSelected ? "true" : undefined}

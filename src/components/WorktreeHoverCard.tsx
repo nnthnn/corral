@@ -35,10 +35,6 @@ const REVIEW_DECISION_LABEL: Record<string, string> = {
   REVIEW_REQUIRED: "Review required",
 };
 
-/** Longest PR description excerpt shown under the title. Two-ish sentences
- * normally fit; this is the backstop for a wall of text. */
-const PR_BODY_MAX_LEN = 220;
-
 interface WorktreeHoverCardProps {
   wt: Worktree;
   anchorRect: DOMRect;
@@ -65,6 +61,13 @@ export function WorktreeHoverCard({
   );
   const summary = rawSummary ? summarizeText(rawSummary) : null;
   const prByWtId = useStore((st) => st.prByWtId);
+  // A poll-only answer (`source: "poll"`, no live record yet) is shown at face
+  // value — number, state and verdict — deliberately: `prDetailsMissing`'s
+  // documented rule is that a worktree known only from the poll *does* have a
+  // PR, worth showing before the live status fetch lands. The poll's `pr_state`
+  // is branch-checked in the backend now (see `CachedPr::branch`), which is what
+  // makes "which PR is this?" safe to answer from it. Only the title/body need
+  // details, so a poll-only PR shows none until the read answers.
   const { info: prInfo, details } = resolvePr(wt, prByWtId);
   const justMerged = useStore((st) => st.justMergedIds.has(wtId(wt)));
   const mergeComplete = isMergeComplete(wt.status, prInfo, justMerged);
@@ -130,9 +133,7 @@ export function WorktreeHoverCard({
   // title, and three paragraphs of context is a page, not a hover card.
   // The first *prose* paragraph, not the first line: a description opening
   // with "## Summary" used to render as the literal word "Summary".
-  const prBlurb = details?.body
-    ? firstProseParagraph(details.body, PR_BODY_MAX_LEN)
-    : null;
+  const prBlurb = details?.body ? firstProseParagraph(details.body) : null;
   const blurb = prBlurb || s?.last_commit_message || summary;
 
   return (

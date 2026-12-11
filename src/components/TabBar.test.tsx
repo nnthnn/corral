@@ -92,7 +92,7 @@ describe("TabBar", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows the GitHub notice with no worktree selected, and no controls", () => {
+  it("renders nothing at all when no worktree is selected, even with no usable gh", () => {
     useStore.setState({
       github: {
         project: "corral",
@@ -106,9 +106,11 @@ describe("TabBar", () => {
       },
     });
     const { container } = render(<TabBar />);
-    // The notice needs a worktree to describe; with none selected the bar is
-    // empty rather than a strip of buttons acting on nothing.
+    // The notice needs a worktree to describe, and the pinned agent controls
+    // need a session to act on, so with none selected the bar is absent rather
+    // than a strip of controls acting on nothing.
     expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByText("GitHub CLI not found")).not.toBeInTheDocument();
   });
 
   it("switches the active tab on click", () => {

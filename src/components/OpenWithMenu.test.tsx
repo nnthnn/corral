@@ -104,6 +104,67 @@ describe("OpenWithMenu", () => {
     expect(items[1]).toHaveAttribute("aria-current", "true");
   });
 
+  it("moves focus into the menu when it opens, so the arrow keys work", () => {
+    // The arrow/Home/End/Enter handlers live on the floating div, and they only
+    // fire if focus actually lands there. The rAF-based focus could silently
+    // no-op against an unmounted portal, leaving every key press on the caret.
+    render(<OpenWithMenu groups={groups} current={zed} onPick={() => {}} />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose app to open in" }),
+    );
+    const menu = screen.getByRole("menu");
+    return vi.waitFor(() => expect(document.activeElement).toBe(menu));
+  });
+
+  it("moves the highlight with the arrow keys and picks with Enter", async () => {
+    const onPick = vi.fn();
+    render(<OpenWithMenu groups={groups} current={zed} onPick={onPick} />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose app to open in" }),
+    );
+    const menu = screen.getByRole("menu");
+    await vi.waitFor(() => expect(document.activeElement).toBe(menu));
+
+    // Opens on the current pick (Zed, index 0); Down once selects VS Code.
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    fireEvent.keyDown(menu, { key: "Enter" });
+
+    expect(onPick).toHaveBeenCalledWith(groups[0].choices[1]);
+  });
+
+  it("closes on Escape without picking", async () => {
+    const onPick = vi.fn();
+    render(<OpenWithMenu groups={groups} current={zed} onPick={onPick} />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose app to open in" }),
+    );
+    const menu = screen.getByRole("menu");
+    await vi.waitFor(() => expect(document.activeElement).toBe(menu));
+    fireEvent.keyDown(menu, { key: "Escape" });
+    expect(onPick).not.toHaveBeenCalled();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("names the highlighted item to assistive tech while arrows move", async () => {
+    // The highlight is visual only — DOM focus stays on the menu — so
+    // `aria-activedescendant` is the only way a screen reader follows it.
+    render(<OpenWithMenu groups={groups} current={zed} onPick={() => {}} />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose app to open in" }),
+    );
+    const menu = screen.getByRole("menu");
+    await vi.waitFor(() => expect(document.activeElement).toBe(menu));
+
+    const activeId = menu.getAttribute("aria-activedescendant");
+    expect(activeId).toBeTruthy();
+    expect(document.getElementById(activeId!)).toHaveTextContent("Zed");
+
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(
+      document.getElementById(menu.getAttribute("aria-activedescendant")!),
+    ).toHaveTextContent("VS Code");
+  });
+
   it("renders nothing with no current choice", () => {
     const { container } = render(
       <OpenWithMenu groups={groups} current={null} onPick={() => {}} />,
