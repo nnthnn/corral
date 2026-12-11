@@ -54,7 +54,10 @@ describe("PrStatusBadge", () => {
       <PrStatusBadge info={info({ state: "open" })} />,
     );
     const chip = container.firstElementChild as HTMLElement;
-    expect(chip).toHaveClass("h-5", "text-[11px]", "border-current");
+    expect(chip).toHaveClass("h-5", "text-[11px]", "border");
+    // Not `border-current`: at full strength the state colour drew a heavy
+    // saturated ring. The tint comes from the stylesheet's low-alpha mix.
+    expect(chip).not.toHaveClass("border-current");
     expect(chip).toHaveClass("rounded-[3px]");
     expect(chip).not.toHaveClass("rounded-full");
     expect(chip).not.toHaveClass("text-sub");

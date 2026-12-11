@@ -323,25 +323,36 @@
     @apply absolute top-2 right-2 z-10 bg-surface;
   }
 
-  /* A label, not a button: the state's colour is carried by the text and a
-     hairline (`border-current`), with only the faintest fill. Filled pills read
-     as interactive and outweighed the muted PR number beside them. */
+  /* A label, not a button: the state lives in the text's colour, with a faint
+     matching ring and almost no fill. The ring is `currentColor` at low alpha
+     rather than a solid `border-current` — at full strength a 1px ring of the
+     decorative purple read as a heavy outline on a HiDPI display, which is
+     louder than the label it surrounds. */
+  /* Tailwind's `border` utility sets `border-color: currentColor` by default,
+     so this has to out-rank that plain class rather than merely follow it. */
+  .pr-status-badge.pr-status-badge {
+    border-color: color-mix(in srgb, currentColor 30%, transparent);
+  }
   .pr-status-badge.draft,
   .pr-status-badge.none {
     color: var(--color-muted);
-    background-color: rgba(237, 232, 224, 0.04);
+    background-color: rgb(237 232 224 / 3%);
   }
   .pr-status-badge.open {
     color: var(--color-success);
-    background-color: rgba(143, 174, 109, 0.08);
+    background-color: color-mix(in srgb, var(--color-success) 7%, transparent);
   }
   .pr-status-badge.merged {
     color: var(--color-decorative);
-    background-color: rgba(178, 133, 168, 0.08);
+    background-color: color-mix(
+      in srgb,
+      var(--color-decorative) 7%,
+      transparent
+    );
   }
   .pr-status-badge.closed {
     color: var(--color-danger);
-    background-color: rgba(196, 72, 58, 0.08);
+    background-color: color-mix(in srgb, var(--color-danger) 7%, transparent);
   }
 
   .terminals.drag-over {

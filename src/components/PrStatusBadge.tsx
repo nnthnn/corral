@@ -75,12 +75,14 @@ export function PrStatusBadge({
         // sitting too low against it. A small upward nudge corrects it
         // without touching the heading's own line-height.
         //
-        // 12px, ~20px tall, squared corners and a hairline in the state's
-        // colour — a *label*, not a pill. The earlier rounded-full chip with a
-        // tinted fill and no border read as a button sitting next to the PR
-        // number; outlines at this size carry the state without asking to be
-        // clicked.
-        "inline-flex h-5 shrink-0 -translate-y-px items-center gap-1 rounded-[3px] border border-current px-1.5 text-[11px] font-medium leading-none",
+        // 12px, ~20px tall, squared corners and a hairline — a *label*, not a
+        // pill. The border is **muted, not `border-current`**: at full opacity
+        // the state colour (especially merged's decorative purple) drew a
+        // saturated 1px ring that, on a HiDPI display, read as a heavy
+        // outline. The tint comes from the CSS rule's `rgb(currentColor / x)`
+        // instead, so the ring is a faint echo of the text rather than a
+        // second statement of it.
+        "inline-flex h-5 shrink-0 -translate-y-px items-center gap-1 rounded-[3px] border px-1.5 text-[11px] font-medium leading-none",
         className,
       )}
     >
