@@ -88,7 +88,10 @@ pub fn resolve_worktree_from_path(path: &Path) -> Result<(String, String)> {
 
 /// [`resolve_worktree_from_path`] with an explicit worktrees root, so the
 /// path-parsing logic is testable without touching `$HOME`.
-fn resolve_worktree_from_path_under(root: &Path, path: &Path) -> Result<(String, String)> {
+pub(crate) fn resolve_worktree_from_path_under(
+    root: &Path,
+    path: &Path,
+) -> Result<(String, String)> {
     let not_found = || Error::WorktreeNotFound(path.display().to_string());
 
     let root = std::fs::canonicalize(root).map_err(|_| not_found())?;

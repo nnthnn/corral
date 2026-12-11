@@ -375,6 +375,33 @@
     border-color: var(--color-primary);
   }
 
+  /* The Changes row swaps its add/remove stats for per-row actions (copy,
+   * discard) on hover. Those actions are ghost buttons, and a ghost button's
+   * own hover is `bg-surface-2` — exactly the row's `hover:bg-surface-2`, so
+   * the tint vanished against it. Give the buttons an explicit *stronger*
+   * hover that reads on top of the row. */
+  .change-slot .btn.ghost:hover {
+    background: color-mix(in srgb, var(--color-text) 14%, transparent);
+    filter: none;
+  }
+  /* The discards are destructive: keep the red tint (and icon). This has to
+   * beat the generic rule above, and matches both the copy split-button's
+   * `ghost` and the discard's own `ghost danger`. */
+  .change-slot .btn.ghost.danger:hover {
+    background: rgba(196, 72, 58, 0.16);
+    color: var(--color-danger);
+  }
+  /* Hovering either half of the copy split button lights the whole pill, so
+   * it reads as one control rather than two loose icons. The halves stay
+   * transparent on hover here: otherwise the hovered half would get the
+   * generic `.change-slot .btn.ghost:hover` tint *and* this pill tint stacked
+   * (≈28% instead of 14%), reading as a brighter hot-spot on one half. */
+  .copy-path:has(.btn:hover) {
+    background: color-mix(in srgb, var(--color-text) 14%, transparent);
+  }
+  .copy-path .btn.ghost:hover {
+    background: transparent;
+  }
   .change-sync.uncommitted {
     @apply text-muted;
   }

@@ -1,9 +1,7 @@
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import clsx from "clsx";
 import {
   AlertTriangle,
-  Copy,
   ExternalLink,
   MessageSquare,
   ScanSearch,
@@ -21,6 +19,7 @@ import type { ChangedFile, PrInfo, Worktree } from "../types";
 import { isMergeComplete, wtId } from "../utils";
 import { Button } from "./Button";
 import { ChangeStat, SyncIcon } from "./ChangeStatusBadges";
+import { CopyPathMenu } from "./CopyPathMenu";
 import { FileTree } from "./FileTree";
 import { useMergeButtonContent } from "./MergeButton";
 import { PathLabel } from "./PathLabel";
@@ -401,7 +400,14 @@ export function ChangesPane() {
                       </span>
                     ) : (
                       <>
-                        <span className="col-start-1 row-start-1 flex items-center gap-1 whitespace-nowrap transition-opacity duration-100 group-hover:opacity-0">
+                        {/* Stat layer. `invisible` (not a fading opacity) so it
+                            is fully gone — layout, paint and hit-testing — the
+                            moment the actions show; two stacked layers that
+                            both still paint is what made the sync icon and the
+                            discard icon collide. `group-focus-within` keeps a
+                            keyboard user's tab into this row from showing no
+                            actions at all. */}
+                        <span className="change-stat-layer col-start-1 row-start-1 flex items-center gap-1 whitespace-nowrap group-hover:invisible group-focus-within:invisible">
                           <span className="change-stat flex flex-none gap-1.5 whitespace-nowrap font-mono text-label">
                             <ChangeStat file={f} />
                           </span>
@@ -417,36 +423,24 @@ export function ChangesPane() {
                             <SyncIcon state={f.sync_state} dirty={f.dirty} />
                           )}
                         </span>
-                        <span className="col-start-1 row-start-1 flex items-center gap-0.5 opacity-0 pointer-events-none transition-opacity duration-100 group-hover:opacity-100 group-hover:pointer-events-auto">
-                          <Tooltip label={`Copy path: ${f.path}`}>
-                            <Button
-                              variant="ghost"
-                              square
-                              className="size-5 text-muted"
-                              aria-label={`Copy path: ${f.path}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                writeText(f.path).catch((err) =>
-                                  showError(`Wouldn't copy the path: ${err}`),
-                                );
-                              }}
-                            >
-                              <Copy size={11} />
-                            </Button>
-                          </Tooltip>
+                        {/* Action layer, the mirror of the stat layer above:
+                            readable space, not a hover overlay. */}
+                        <span className="change-action-layer col-start-1 row-start-1 flex items-center gap-1 invisible group-hover:visible group-focus-within:visible">
+                          <CopyPathMenu wt={wt} path={f.path} />
                           {!merged && f.dirty && (
                             <Tooltip label={`Discard changes: ${f.path}`}>
                               <Button
-                                variant="ghost"
+                                variant="ghost-danger"
                                 square
-                                className="size-5 text-muted hover:text-danger"
+                                className="size-6"
                                 aria-label={`Discard changes: ${f.path}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  e.preventDefault();
                                   setRevertPath(f.path);
                                 }}
                               >
-                                <Undo2 size={11} />
+                                <Undo2 size={13} />
                               </Button>
                             </Tooltip>
                           )}
