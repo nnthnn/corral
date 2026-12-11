@@ -32,8 +32,17 @@ pub struct CachedPr {
     /// a branch cut from the same merge-base as a long-merged PR passes it, and
     /// `apply_result` deliberately keeps the last value when `gh` errors, so the
     /// stale entry can survive the removal, the re-creation, and every failed
-    /// re-poll. `PrPollCache::get` refuses a mismatch, which turns "wrong PR
-    /// shown as this worktree's" into "no PR known yet".
+    /// re-poll. `PrPollCache::get_for_branch` refuses a mismatch, which turns
+    /// "wrong PR shown as this worktree's" into "no PR known yet".
+    ///
+    /// What this does *not* cover: re-creating a worktree with the same
+    /// `feature`, which always gets the same `feat/<feature>` branch name. That
+    /// case is left to `retain_live` (which drops the entry on the next tick
+    /// while the worktree is gone) and to the backend's `same_lineage` check
+    /// (which rejects a PR whose head isn't on this branch's history). Both
+    /// are best-effort, so a re-creation during a window where `gh` keeps
+    /// failing can still show the old PR; closing that needs an identity the
+    /// name doesn't carry, not another name comparison.
     pub branch: String,
     pub checks: Option<ChecksSummary>,
 }

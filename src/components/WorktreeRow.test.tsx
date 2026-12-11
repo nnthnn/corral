@@ -461,7 +461,7 @@ describe("WorktreeRow", () => {
     // assertion below would run before the update flushes. `fireEvent`
     // wraps in `act()` for us and exercises the same focus event handler.
     fireEvent.focus(screen.getByRole("button", { name: "churning" }));
-    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+    expect(screen.getByRole("group")).toBeInTheDocument();
   });
 
   it("does not select the row when clicking inside the hover card", () => {

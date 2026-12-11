@@ -111,7 +111,7 @@ describe("WorktreeHoverCard", () => {
         onMouseLeave={vi.fn()}
       />,
     );
-    const card = screen.getByRole("tooltip");
+    const card = screen.getByRole("group");
     // jsdom resolves `rem` against its default root size, so this comes back
     // as px (26 × 16).
     expect(card).toHaveStyle({ width: "416px" });
@@ -185,6 +185,27 @@ describe("WorktreeHoverCard", () => {
     expect(branch).toHaveClass("truncate");
   });
 
+  it("is not announced as a tooltip, so its controls stay focusable", () => {
+    // Regression: `role="tooltip"` makes browsers strip interactivity from
+    // descendants, which put the branch copy button out of reach of the
+    // keyboard — and jsdom would never notice.
+    const { container } = render(
+      <WorktreeHoverCard
+        wt={wt()}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    const card = screen.getByRole("group");
+    expect(card).not.toHaveAttribute("role", "tooltip");
+    expect(container.querySelector('[role="tooltip"]')).toBeNull();
+    const copy = screen.getByRole("button", {
+      name: "Copy branch name feat/churning",
+    });
+    expect(card).toContainElement(copy);
+  });
+
   it("doesn't take the row's pointer cursor", () => {
     // Regression: the card is a DOM child of a `cursor-pointer` row, so plain
     // text in it used to show a hand.
@@ -196,7 +217,7 @@ describe("WorktreeHoverCard", () => {
         onMouseLeave={vi.fn()}
       />,
     );
-    expect(screen.getByRole("tooltip")).toHaveClass("cursor-default");
+    expect(screen.getByRole("group")).toHaveClass("cursor-default");
   });
 
   it("hides the base-conflict warning once the worktree is merged", () => {

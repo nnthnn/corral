@@ -165,6 +165,18 @@ describe("OpenWithMenu", () => {
     ).toHaveTextContent("VS Code");
   });
 
+  it("keeps the items out of the Tab order, so Tab leaves the menu", () => {
+    // The menu itself is the Tab stop and tracks the highlight with
+    // `aria-activedescendant`; a menu of Tab stops would fight the arrows.
+    render(<OpenWithMenu groups={groups} current={zed} onPick={() => {}} />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose app to open in" }),
+    );
+    for (const item of screen.getAllByRole("menuitem")) {
+      expect(item).toHaveAttribute("tabIndex", "-1");
+    }
+  });
+
   it("renders nothing with no current choice", () => {
     const { container } = render(
       <OpenWithMenu groups={groups} current={null} onPick={() => {}} />,

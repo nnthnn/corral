@@ -151,9 +151,17 @@ export function WorktreeHoverCard({
   const blurb = prBlurb || s?.last_commit_message || summary;
 
   return (
+    // `role="group"`, not `tooltip`: this card contains an input, buttons and
+    // a link, and a tooltip must not — browsers strip interactivity from
+    // descendants of `role="tooltip"`, which left the branch-name copy button
+    // unreachable by keyboard. `group` keeps the card a labelled region (via
+    // `aria-label`) without promising it is a passive hint.
     // biome-ignore lint/a11y/useKeyWithClickEvents: onClick only stops propagation to the trigger row's onClick, not an interactive action
+    // biome-ignore lint/a11y/useSemanticElements: a fieldset would be the semantic `group`, but it is a form control container — this is a labelled panel of mixed content
     <div
-      role="tooltip"
+      role="group"
+      aria-label={`${worktreeTitle(wt)} details`}
+      onClick={(e) => e.stopPropagation()}
       // `cursor-default` matters: the card is a DOM child of the row, which is
       // `cursor-pointer` for clicking — so without it, hovering the card body
       // showed a hand over plain text. Interactive children opt back in.
@@ -172,7 +180,6 @@ export function WorktreeHoverCard({
         width: "26rem",
         maxWidth: "calc(100vw - 2rem)",
       }}
-      onClick={(e) => e.stopPropagation()}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
     >

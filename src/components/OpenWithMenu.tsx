@@ -203,12 +203,26 @@ export function OpenWithMenu({
                       key={choice.key}
                       type="button"
                       role="menuitem"
+                      // Not a Tab stop: the menu is one focusable element that
+                      // tracks the highlight with `aria-activedescendant`, and
+                      // Tab should leave the menu rather than walk its items.
+                      // A mouse click still focuses the item, so a mutated
+                      // click closes the menu on pick.
+                      tabIndex={-1}
                       id={itemId(group.kind, choice.key)}
                       // Omitted (not `false`) when unselected —
                       // `aria-current="false"` still renders as an attribute.
                       aria-current={isSelected ? "true" : undefined}
                       onMouseEnter={() => setActive(index)}
-                      onClick={() => choose(choice)}
+                      onClick={() => {
+                        choose(choice);
+                        // Focus is still on the item that just unmounted
+                        // with the menu; hand it back to the caret so the
+                        // next Tab continues from a real element.
+                        if (refs.domReference.current instanceof HTMLElement) {
+                          refs.domReference.current.focus();
+                        }
+                      }}
                       className={clsx(
                         "open-with-item flex w-full items-center justify-between gap-3 rounded-sm px-2 py-1 text-left text-label",
                         index === active
