@@ -8,13 +8,21 @@ import {
 } from "lucide-react";
 import type { PrInfo } from "../types";
 
-/** A PR's state as a word, for the badge. */
+/** A PR's state as a word, for the badge.
+ *
+ * Lowercase on purpose: the badge is a small *label* in a dense header, not a
+ * sentence and not a button. Title case ("No PR yet") read as prose next to
+ * the muted PR number beside it, so the whole chip shipped louder than the
+ * information it carried.
+ *
+ * `none` deliberately drops the "yet" — beside `#61` in a header, the short
+ * form is all that fits before the chip starts competing with the number. */
 export const PR_STATUS_LABEL: Record<PrStateKey, string> = {
-  draft: "Draft",
-  open: "Open",
-  merged: "Merged",
-  closed: "Closed",
-  none: "No PR yet",
+  draft: "draft",
+  open: "open",
+  merged: "merged",
+  closed: "closed",
+  none: "no PR",
 };
 
 const STATUS_ICON = {
@@ -67,9 +75,12 @@ export function PrStatusBadge({
         // sitting too low against it. A small upward nudge corrects it
         // without touching the heading's own line-height.
         //
-        // 12px text in a ~22px pill: at `text-sub` it was the heaviest thing
-        // in a hover card's header, louder than the PR title below it.
-        "inline-flex h-[22px] shrink-0 -translate-y-px items-center gap-1 rounded-full px-2 text-[12px] font-medium leading-none",
+        // 12px, ~20px tall, squared corners and a hairline in the state's
+        // colour — a *label*, not a pill. The earlier rounded-full chip with a
+        // tinted fill and no border read as a button sitting next to the PR
+        // number; outlines at this size carry the state without asking to be
+        // clicked.
+        "inline-flex h-5 shrink-0 -translate-y-px items-center gap-1 rounded-[3px] border border-current px-1.5 text-[11px] font-medium leading-none",
         className,
       )}
     >

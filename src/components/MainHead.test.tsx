@@ -287,16 +287,19 @@ describe("MainHead PR state badge (DEV-29)", () => {
     return render(<MainHead />);
   }
 
-  it("shows a Merged badge beside the branch name", () => {
+  it("shows a merged badge beside the branch name", () => {
     const { container } = selectWith(pr("merged"));
-    expect(container.querySelector(".pr-status-badge.merged")).not.toBeNull();
-    expect(screen.getByText("Merged")).toBeInTheDocument();
+    const badge = container.querySelector(".pr-status-badge.merged");
+    expect(badge).not.toBeNull();
+    // Lowercase: the badge is a label, not prose (see PR_STATUS_LABEL).
+    expect(badge).toHaveTextContent("merged");
   });
 
-  it("shows Draft, not Open, for a draft PR", () => {
+  it("shows draft, not open, for a draft PR", () => {
     const { container } = selectWith(pr("open", true));
-    expect(container.querySelector(".pr-status-badge.draft")).not.toBeNull();
-    expect(screen.getByText("Draft")).toBeInTheDocument();
+    const badge = container.querySelector(".pr-status-badge.draft");
+    expect(badge).not.toBeNull();
+    expect(badge).toHaveTextContent("draft");
   });
 
   it("renders no badge for a worktree without a PR", () => {

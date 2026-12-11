@@ -22,21 +22,21 @@ describe("prStateKey", () => {
 
 describe("PrStatusBadge", () => {
   it.each([
-    [{ is_draft: true }, "Draft"],
-    [{ state: "open" }, "Open"],
-    [{ state: "merged" }, "Merged"],
-    [{ state: "closed" }, "Closed"],
+    [{ is_draft: true }, "draft"],
+    [{ state: "open" }, "open"],
+    [{ state: "merged" }, "merged"],
+    [{ state: "closed" }, "closed"],
   ] as const)("renders %o as %s", (over, label) => {
     const { container } = render(<PrStatusBadge info={info(over)} />);
     expect(container.textContent).toBe(label);
   });
 
-  it("renders a muted 'No PR yet' chip when given no PR at all", () => {
+  it("renders a muted 'no PR' label when given no PR at all", () => {
     // Not a GitHub state, but the same chip shape — so a card can say the
     // question has no answer yet rather than showing nothing where a state
     // would be.
     const { container } = render(<PrStatusBadge info={null} />);
-    expect(container.textContent).toBe("No PR yet");
+    expect(container.textContent).toBe("no PR");
     expect(container.firstElementChild).toHaveClass("pr-status-badge", "none");
   });
 
@@ -47,16 +47,17 @@ describe("PrStatusBadge", () => {
     expect(container.querySelector(".lucide-git-branch-plus")).not.toBeNull();
   });
 
-  it("is a compact 12px pill with no border", () => {
-    // It sits beside a PR title in the hover card; at `text-sub` with a ring
-    // it was the heaviest thing in that header.
+  it("is a small outlined label, not a filled pill", () => {
+    // It sits beside the PR number in a dense header. A rounded, filled chip
+    // read as a button there; the state belongs in the text and a hairline.
     const { container } = render(
       <PrStatusBadge info={info({ state: "open" })} />,
     );
-    const pill = container.firstElementChild as HTMLElement;
-    expect(pill).toHaveClass("h-[22px]", "text-[12px]");
-    expect(pill).not.toHaveClass("text-sub");
-    expect(pill).not.toHaveClass("border");
+    const chip = container.firstElementChild as HTMLElement;
+    expect(chip).toHaveClass("h-5", "text-[11px]", "border-current");
+    expect(chip).toHaveClass("rounded-[3px]");
+    expect(chip).not.toHaveClass("rounded-full");
+    expect(chip).not.toHaveClass("text-sub");
   });
 
   it("carries the state as a class for the shared colour rules", () => {

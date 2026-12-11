@@ -164,7 +164,7 @@ export function WorktreeHoverCard({
     >
       {/* Header: the PR (state pill + number) when there is one, otherwise
           the worktree's git state; the last-activity time closes the row. */}
-      <div className="flex items-center gap-2 text-sub leading-none">
+      <div className="flex items-center gap-2 text-[12px] leading-none">
         <PrStatusBadge info={prInfo} />
         {prInfo ? (
           <>
@@ -210,12 +210,17 @@ export function WorktreeHoverCard({
         // branch keeps "conflicting" with the base it already landed in. The
         // card only ever offers Remove at that point, and the rebase advice is
         // unactionable noise.
-        <div className="flex items-center gap-2 rounded-md bg-danger/10 px-3 py-2 text-sub">
-          <AlertTriangle size={14} className="flex-none text-danger" />
-          <span className="font-semibold text-danger">
-            Conflicts with{baseLabel ? ` ${baseLabel}` : " the base branch"}
+        // Outlined rather than filled, matching the badge treatment: a tinted
+        // block at this size reads as a clickable call to action, and the
+        // action it names is the Rebase button just below.
+        <div className="flex items-center gap-2 rounded-[3px] border border-danger/50 px-2.5 py-1.5 text-sub">
+          <AlertTriangle size={13} className="flex-none text-danger" />
+          <span>
+            <span className="font-semibold text-danger">
+              {`Conflicts with ${baseLabel ?? "the base branch"}.`}
+            </span>{" "}
+            <span className="text-muted">Rebase to resolve.</span>
           </span>
-          <span className="text-muted">· rebase to resolve</span>
         </div>
       )}
       {/* The facts block: branch + line delta, and where the worktree lives.
@@ -223,7 +228,7 @@ export function WorktreeHoverCard({
           as reference rather than prose. */}
       {/* 12px, not body size: the branch previously truncated this early
           because the glyphs themselves were large. */}
-      <div className="flex flex-col gap-1.5 rounded-md bg-bg/60 px-3 py-2 font-mono text-[12px]">
+      <div className="flex flex-col gap-1.5 rounded-[3px] bg-bg/60 px-3 py-2 font-mono text-[12px]">
         <div className="flex items-center gap-2">
           <GitBranch size={13} className="flex-none text-muted" />
           <span className="min-w-0 flex-1 truncate text-text" title={wt.branch}>

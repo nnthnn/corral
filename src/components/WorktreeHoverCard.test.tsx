@@ -220,9 +220,32 @@ describe("WorktreeHoverCard", () => {
         onMouseLeave={vi.fn()}
       />,
     );
+    // No `store.changes` here, so the base's name isn't known and the copy
+    // falls back rather than inventing one.
     expect(
-      screen.getByText(/Conflicts with the base branch/),
+      screen.getByText("Conflicts with the base branch."),
     ).toBeInTheDocument();
+    expect(screen.getByText("Rebase to resolve.")).toBeInTheDocument();
+  });
+
+  it("names the base branch in the conflict warning when it's known", () => {
+    const target = wt({
+      status: status({ conflicts_with_base: true, has_remote: true }),
+    });
+    useStore.setState({
+      worktrees: [target],
+      selectedId: "corral/churning",
+      changes: { base: "main", files: [] },
+    });
+    render(
+      <WorktreeHoverCard
+        wt={target}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Conflicts with main.")).toBeInTheDocument();
   });
 
   it("shows the line counts once", () => {
@@ -314,7 +337,7 @@ describe("WorktreeHoverCard", () => {
         onMouseLeave={vi.fn()}
       />,
     );
-    expect(screen.getByText("Open")).toBeInTheDocument();
+    expect(screen.getByText("open")).toBeInTheDocument();
     expect(screen.getByText("Approved")).toBeInTheDocument();
     const title = screen.getByText("Fix Clipped Merging Label");
     const numberLink = screen.getByRole("button", { name: /#60/ });
@@ -407,7 +430,7 @@ describe("WorktreeHoverCard", () => {
         onMouseLeave={vi.fn()}
       />,
     );
-    expect(screen.getByText("Merged")).toBeInTheDocument();
+    expect(screen.getByText("merged")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /#61/ })).toBeInTheDocument();
     // The facts block's short name — the headline is also "churning", hence
     // the selector.
@@ -628,9 +651,9 @@ describe("WorktreeHoverCard", () => {
     );
     // Headline + action note, split across elements by design.
     expect(
-      screen.getByText("Conflicts with the base branch"),
+      screen.getByText("Conflicts with the base branch."),
     ).toBeInTheDocument();
-    expect(screen.getByText("· rebase to resolve")).toBeInTheDocument();
+    expect(screen.getByText("Rebase to resolve.")).toBeInTheDocument();
   });
 
   it("doesn't show the conflict warning when the branch wouldn't conflict", () => {

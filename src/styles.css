@@ -323,27 +323,25 @@
     @apply absolute top-2 right-2 z-10 bg-surface;
   }
 
-  .pr-status-badge {
-    /* No border: the tinted fill alone carries the state, and a hairline ring
-       on a 22px pill is most of its visual weight. */
-    @apply border-0;
-  }
+  /* A label, not a button: the state's colour is carried by the text and a
+     hairline (`border-current`), with only the faintest fill. Filled pills read
+     as interactive and outweighed the muted PR number beside them. */
   .pr-status-badge.draft,
   .pr-status-badge.none {
     color: var(--color-muted);
-    background-color: rgba(237, 232, 224, 0.07);
+    background-color: rgba(237, 232, 224, 0.04);
   }
   .pr-status-badge.open {
     color: var(--color-success);
-    background-color: rgba(143, 174, 109, 0.14);
+    background-color: rgba(143, 174, 109, 0.08);
   }
   .pr-status-badge.merged {
     color: var(--color-decorative);
-    background-color: rgba(178, 133, 168, 0.14);
+    background-color: rgba(178, 133, 168, 0.08);
   }
   .pr-status-badge.closed {
     color: var(--color-danger);
-    background-color: rgba(196, 72, 58, 0.14);
+    background-color: rgba(196, 72, 58, 0.08);
   }
 
   .terminals.drag-over {
