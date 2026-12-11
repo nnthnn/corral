@@ -621,6 +621,17 @@ see: matching was a plain substring, so killing session `abc` also killed
   while sourcing its rc files — especially on macOS, where the CLI lives
   inside the bundle (`Corral.app/Contents/MacOS/corral`) rather than in a
   system directory.
+  **Sessions also get `CORRAL_CONFIG_DIR`/`CORRAL_DATA_DIR` from the app's own
+  resolved roots** (`start_session`), because `$CORRAL_CLI` is only half the
+  answer: the CLI writes to those dirs, and a `pnpm tauri dev` instance has
+  neither in its own environment, so its agents' `corral review`/`rename`
+  fell back to the *default* dirs — i.e. the live app's — silently. Exporting
+  the roots makes every launch mode (dev, `just run`, bundled) write to the
+  profile the app is actually using. And because `pnpm tauri dev` never built
+  the CLI (only `just build`/`just bundle` do), `beforeDevCommand` is now
+  `scripts/dev-frontend.sh`, which builds `corral` beside `corral-app` before
+  starting Vite — otherwise the sibling is a stale binary or, with none, the
+  installed `/Applications/Corral.app` CLI.
   `bin::hook_cli_path()` returns `None` inside an AppImage, whose mount path
   changes every launch, and `merge_hooks` replaces a stale managed entry rather
   than accumulating another.
@@ -993,6 +1004,38 @@ not in a repo file. As of the latest work, implemented:
   Markdown previews.
 - **Git/PR integration**: fast-forward merge of a worktree's branch into its
   base, and push + open/update a GitHub PR via `gh`, with live CI checks.
+- **Self code review**: the Changes header's ghost "Review" button hands the
+  active (or a freshly started) agent a review of the branch, run in a
+  sub-agent so the read-everything pass stays out of the main conversation
+  (`src/lib/review.ts::askAgentToReview`). The scope — base branch plus every
+  changed file with line counts — comes from `review_scope` (Rust,
+  `corral-core::review`, the same `git::branch_changes` scan the pane shows), so
+  the agent never has to infer the base. The prompt is scale-aware
+  (`reviewInstructionsMarkdown`): a small branch gets one careful pass; a large
+  one gets triage → deep review → verify, with an explicit "skipped ≠ passed"
+  rule and a suggested-hotspot list (schema/scaffolding, then new/big files).
+  It also names tests that can't fail, and asks the reviewer to run the repo's
+  own checks (or say why it couldn't). Findings are published to the Diff view
+  as inline annotations: the agent writes a JSON array and calls
+  `"$CORRAL_CLI" review --file <path>` (CLI subcommand → `corral-core::review_findings`,
+  a keyed store like `worktree_notes` at `review_findings.json`), and
+  `FileViewer` renders each as a `blocking`/`fix`/`question`/`note` row under
+  its `file:line`; a finding on a line the diff doesn't render, or a
+  file-level one, leads the file instead of vanishing. Each comment row has
+  "Add to chat" (submits to that worktree's own agent) and a dismiss (X) that
+  hides it via a separate `review_dismissed.json` store keyed by
+  `path:line:title:<occurrence>` — hiding filters, it never deletes, and a re-publish
+  (`corral review`) clears the dismissals so a fresh review shows everything.
+  Prev/next comment buttons in the File tab header scroll-and-flash the next
+  visible comment. The per-file badges (File tab header + Changes rows) count
+  only visible findings. It's read-only by design
+  (the agent's only writes are publishing: JSON piped to `corral review` on
+  stdin, or a per-worktree `--file` it chooses) — style/lint is explicitly out
+  of scope.
+  The sub-agent hand-off is per harness (`subagentInstructions`): Claude Code →
+  `Task`/`general-purpose`, OpenCode → `Task`/`general`, Pi →
+  `corral awake -- sh -c 'pi -p'` into a report file (its only non-interactive
+  mode).
 - **Ticket picker (Linear or GitHub) + attachments**: the header's ticket
   button (also in the command palette) opens a picker on recently-updated
   tickets and attaches the chosen ticket's body to the active session — written

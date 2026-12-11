@@ -976,6 +976,11 @@ pub fn clear_worktree_state(keys: &[String]) {
         ("session ids", agent_session::remove_keys(keys)),
         ("notes", crate::worktree_notes::remove_keys(keys)),
         ("titles", crate::worktree_settings::remove_keys(keys)),
+        ("review findings", crate::review_findings::remove_keys(keys)),
+        (
+            "dismissed review findings",
+            crate::review_findings::remove_dismissed_keys(keys),
+        ),
     ];
     for (what, result) in cleared {
         if let Err(e) = result {
@@ -983,6 +988,45 @@ pub fn clear_worktree_state(keys: &[String]) {
                 "clear_worktree_state: failed to clear {what} for {} worktree(s): {e}",
                 keys.len()
             );
+        }
+    }
+}
+
+/// Drop every per-worktree entry belonging to `project` from all the stores
+/// [`clear_worktree_state`] covers, in one locked write each. The sibling of
+/// [`clear_worktree_state`] for *project* removal: that function needs the
+/// worktree keys up front, but `worktree::list()` only sees *registered*
+/// projects — so a project whose worktree directories are already gone (or
+/// that is re-added under the same name) left its entries behind, and a new
+/// feature reusing an old slug inherited them. Keying by the `"<project>/"`
+/// prefix reaches every entry regardless of what's on disk.
+///
+/// Must run *before* the project is unregistered. Best-effort per store, like
+/// [`clear_worktree_state`].
+///
+/// Callers should hold `commands::worktree_lock` around this *and*
+/// [`clear_worktree_state`], the way `remove_worktree` guards its git half.
+/// That lock is **not re-entrant** (a second `hold()` from another thread in
+/// the same process blocks), and nothing called under it re-takes it today —
+/// so don't nest it, and don't add a `hold()` inside a store write.
+pub fn clear_project_state(project: &str) {
+    let prefix = format!("{project}/");
+    let cleared = [
+        ("session ids", agent_session::remove_prefix(&prefix)),
+        ("notes", crate::worktree_notes::remove_prefix(&prefix)),
+        ("titles", crate::worktree_settings::remove_prefix(&prefix)),
+        (
+            "review findings",
+            crate::review_findings::remove_prefix(&prefix),
+        ),
+        (
+            "dismissed review findings",
+            crate::review_findings::remove_dismissed_prefix(&prefix),
+        ),
+    ];
+    for (what, result) in cleared {
+        if let Err(e) = result {
+            tracing::warn!("clear_project_state: failed to clear {what} for {project}: {e}");
         }
     }
 }
@@ -996,12 +1040,14 @@ pub fn clear_worktree_state(keys: &[String]) {
 /// prunes, rather than each running its own independent `list()` (dir walk
 /// + a `git status` spawn per worktree). Returns `(sessions_pruned,
 /// notes_pruned, titles_pruned)`.
-pub fn prune_orphaned_state() -> Result<(usize, usize, usize)> {
+pub fn prune_orphaned_state() -> Result<(usize, usize, usize, usize, usize)> {
     let live_keys = live_session_keys(&list()?);
     Ok((
         agent_session::retain_keys(&live_keys)?,
         crate::worktree_notes::retain_keys(&live_keys)?,
         crate::worktree_settings::retain_keys(&live_keys)?,
+        crate::review_findings::retain_keys(&live_keys)?,
+        crate::review_findings::retain_dismissed_keys(&live_keys)?,
     ))
 }
 

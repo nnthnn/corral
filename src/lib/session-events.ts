@@ -2,6 +2,7 @@ import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { loadChanges, scheduleChangesRefresh } from "./changes";
 import { maybeNotifyWaiting, notifyExit } from "./notifications";
+import { refreshReviewFindings } from "./review";
 import { invoke } from "./tauri";
 import { fetchPrStatus } from "./worktrees";
 
@@ -51,6 +52,17 @@ export function onSessionStatus(
 
   if (waiting) {
     const latest = useStore.getState();
+    // A review's findings are published by the agent mid-run (`corral
+    // review`), which writes to the data dir — no filesystem event, and no
+    // selection change. The session settling (working → waiting) is the
+    // reliable "it probably published by now" edge, so reload then. Cheap: a
+    // keyed-store read, and it's fire-and-forget.
+    if (sess && !sess.waiting) {
+      const reviewWt = latest.worktrees.find(
+        (worktree) => `${worktree.project}/${worktree.feature}` === id,
+      );
+      if (reviewWt) void refreshReviewFindings(reviewWt);
+    }
     const preparation = latest.preparingPr.get(id);
     // Only evaluate completion on a real working -> waiting edge. Repeated
     // idle notifications must not count as additional clarification turns.

@@ -117,6 +117,23 @@ enum Commands {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+    /// Publish code-review findings for the worktree containing the current
+    /// directory, so the Corral app renders them inline in the Diff view —
+    /// the local equivalent of PR review comments. Reads a JSON array of
+    /// `{ path, line, severity, title, body }` from `--file`, or from stdin
+    /// when omitted. Passing an empty array clears any previous findings.
+    Review {
+        /// Worktree to attach findings to; defaults to the one containing
+        /// `cwd`.
+        #[arg(long)]
+        feature: Option<String>,
+        /// Disambiguate when the same feature exists in multiple projects.
+        #[arg(long)]
+        project: Option<String>,
+        /// Path to the findings JSON. Reads stdin when omitted.
+        #[arg(long)]
+        file: Option<std::path::PathBuf>,
+    },
     /// Print a read-only snapshot of the machine as corral sees it — resolved
     /// agent/git/gh executables, desktop + WebKit versions, config/data
     /// health, and a list of anything that looks wrong. Meant to be pasted
@@ -221,6 +238,11 @@ fn main() -> Result<()> {
         Commands::Config { action } => cmd_config(action),
         Commands::Project { action } => cmd_project(action),
         Commands::Awake { why, command } => awake::run(&why, &command),
+        Commands::Review {
+            feature,
+            project,
+            file,
+        } => cmd_review(feature.as_deref(), project.as_deref(), file.as_deref()),
         Commands::Doctor { json, markdown } => cmd_doctor(json, markdown),
         Commands::NotifyHook { event } => {
             cmd_notify_hook(&event);
@@ -381,6 +403,66 @@ fn cmd_rename(new_name: &str, feature: Option<&str>, project: Option<&str>) -> R
     Ok(())
 }
 
+fn cmd_review(
+    feature: Option<&str>,
+    project: Option<&str>,
+    file: Option<&std::path::Path>,
+) -> Result<()> {
+    // Same resolution as `rename`: explicit `--feature` wins, else the
+    // worktree containing the cwd — which is how the reviewer agent, running
+    // inside its own worktree, publishes without arguments.
+    let wt = match feature {
+        Some(f) => resolve(f, project)?,
+        None => {
+            let cwd = std::env::current_dir().context("getting current directory")?;
+            let (project, feature) = corral_core::config::resolve_worktree_from_path(&cwd)
+                .context("not inside a corral-managed worktree (pass --feature explicitly)")?;
+            worktree::list()?
+                .into_iter()
+                .find(|w| w.project == project && w.feature == feature)
+                .with_context(|| format!("no worktree {project}/{feature}"))?
+        }
+    };
+    let json = match file {
+        Some(path) => std::fs::read_to_string(path)
+            .with_context(|| format!("reading findings from {}", path.display()))?,
+        None => {
+            use std::io::Read;
+            let mut s = String::new();
+            std::io::stdin()
+                .read_to_string(&mut s)
+                .context("reading findings from stdin")?;
+            s
+        }
+    };
+    // Accept the bare array the agent is asked to write; tolerate an object
+    // wrapping it (`{ "findings": [...] }`) so a hand-written file that
+    // mirrors the store's shape also works.
+    let value: serde_json::Value =
+        serde_json::from_str(&json).context("findings are not valid JSON")?;
+    let array = value.get("findings").cloned().unwrap_or(value);
+    let findings: Vec<corral_core::review_findings::Finding> =
+        serde_json::from_value(array).context("findings are not in the expected shape")?;
+    let count = findings.len();
+    let key = corral_core::agent_session::key(&wt.project, &wt.feature);
+    corral_core::review_findings::set(&key, findings)
+        .with_context(|| format!("saving findings for {}", label(&wt)))?;
+    // A fresh review starts with everything visible: dismissing is a
+    // per-finding UI action, not a permanent filter.
+    corral_core::review_findings::undismiss_all(&key)
+        .with_context(|| format!("clearing dismissals for {}", label(&wt)))?;
+    if count == 0 {
+        println!("cleared review findings for {}", label(&wt));
+    } else {
+        println!(
+            "saved {count} review finding{} for {}",
+            if count == 1 { "" } else { "s" },
+            label(&wt)
+        );
+    }
+    Ok(())
+}
+
 fn cmd_doctor(json: bool, markdown: bool) -> Result<()> {
     let report = corral_core::diagnostics::collect(VERSION, "corral");
     if json {
@@ -460,6 +542,14 @@ fn cmd_project(action: ProjectAction) -> Result<()> {
                 .filter(|w| w.project == name)
                 .map(|w| corral_core::agent_session::key(&w.project, &w.feature))
                 .collect();
+            // Prefix sweep too: `worktree::list()` only returns *registered*
+            // projects' worktrees, so a feature whose directory is already gone
+            // (or one re-added later under the same slug) would otherwise keep
+            // its session/note/title/review state. Same pair the GUI's
+            // `remove_project` clears — keep the two in step.
+            corral_core::worktree::clear_project_state(&name);
+            // Redundant with the prefix sweep above (a subset of it), kept to
+            // mirror the GUI's `remove_project` exactly; harmless double clear.
             corral_core::worktree::clear_worktree_state(&keys);
             corral_core::project_settings::unregister(&name)
                 .with_context(|| format!("removing project {name}"))?;

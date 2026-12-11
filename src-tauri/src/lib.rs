@@ -194,7 +194,11 @@ pub fn run() {
             commands::projects::remove_project,
             commands::worktrees::list_worktrees,
             commands::worktrees::set_worktree_note,
+            commands::worktrees::worktree_review_findings,
+            commands::worktrees::worktree_review_dismissed,
+            commands::worktrees::dismiss_review_finding,
             commands::worktrees::branch_changes,
+            commands::worktrees::review_scope,
             commands::worktrees::file_diff,
             commands::worktrees::is_image_file,
             commands::worktrees::revert_file,
@@ -289,12 +293,14 @@ pub fn run() {
             // corral's own `worktree::remove`) leaves orphaned entries in the
             // session store and note store — sweep those out once per launch.
             match corral_core::worktree::prune_orphaned_state() {
-                Ok((0, 0, 0)) => {}
-                Ok((sessions, notes, titles)) => {
+                Ok((0, 0, 0, 0, 0)) => {}
+                Ok((sessions, notes, titles, reviews, dismissed)) => {
                     tracing::info!(
                         "pruned {sessions} orphaned session-store entries, \
                          {notes} orphaned worktree-note entries, \
-                         {titles} orphaned worktree-title entries"
+                         {titles} orphaned worktree-title entries, \
+                         {reviews} orphaned review-finding entries, \
+                         {dismissed} orphaned review-dismissal entries"
                     );
                 }
                 Err(e) => tracing::warn!("failed to prune orphaned state: {e}"),

@@ -17,6 +17,8 @@ import type {
   ProjectSettings,
   PrRead,
   RebaseResult,
+  ReviewFinding,
+  ReviewScope,
   RunTargets,
   Settings,
   Worktree,
@@ -33,6 +35,22 @@ interface CommandMap {
   branch_changes: {
     args: { project: string; feature: string };
     result: BranchChanges;
+  };
+  review_scope: {
+    args: { project: string; feature: string };
+    result: ReviewScope;
+  };
+  worktree_review_findings: {
+    args: { project: string; feature: string };
+    result: ReviewFinding[];
+  };
+  worktree_review_dismissed: {
+    args: { project: string; feature: string };
+    result: string[];
+  };
+  dismiss_review_finding: {
+    args: { project: string; feature: string; id: string };
+    result: undefined;
   };
   file_diff: {
     args: { project: string; feature: string; path: string };

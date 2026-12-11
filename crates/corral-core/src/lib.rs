@@ -33,6 +33,8 @@ pub mod process;
 pub mod project;
 pub mod project_create;
 pub mod project_settings;
+pub mod review;
+pub mod review_findings;
 pub mod secret;
 pub mod settings;
 pub mod shell_env;

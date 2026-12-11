@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionInfo } from "../session";
 import { useStore } from "../store";
 import type { PrInfo, Worktree } from "../types";
+import { refreshReviewFindings } from "./review";
 import {
   onSessionExit,
   onSessionOutput,
@@ -10,6 +11,9 @@ import {
 } from "./session-events";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+// The settle-time review refresh adds invokes that would perturb the call
+// counts these tests assert on; its own test covers it.
+vi.mock("./review", () => ({ refreshReviewFindings: vi.fn() }));
 vi.mock("@tauri-apps/plugin-notification", () => ({
   isPermissionGranted: vi.fn(),
   requestPermission: vi.fn(),
@@ -96,6 +100,21 @@ describe("onSessionOutput", () => {
 });
 
 describe("onSessionStatus", () => {
+  it("reloads review findings when a session settles (working -> waiting)", () => {
+    // Publishing happens mid-run with no filesystem event and no selection
+    // change; the settle edge is what makes a just-finished review appear.
+    useStore.setState({
+      worktrees: [wt],
+      sessions: new Map([["corral/hulling", session({ waiting: false })]]),
+    });
+    vi.mocked(refreshReviewFindings).mockClear();
+    onSessionStatus("corral/hulling", true);
+    expect(refreshReviewFindings).toHaveBeenCalledTimes(1);
+    // A repeated idle notification (already waiting) is not another review.
+    onSessionStatus("corral/hulling", true);
+    expect(refreshReviewFindings).toHaveBeenCalledTimes(1);
+  });
+
   it("updates the session's waiting flag", () => {
     useStore.setState({
       sessions: new Map([["corral/hulling", session({ waiting: true })]]),

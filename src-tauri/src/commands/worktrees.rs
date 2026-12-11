@@ -51,6 +51,34 @@ pub fn set_worktree_note(project: String, feature: String, note: String) -> Resu
         .str_err()
 }
 
+/// The code-review findings the agent published for this worktree, rendered
+/// inline in the Diff view. Read on every diff open, so it's a cheap store
+/// read rather than a git scan.
+#[tauri::command]
+pub fn worktree_review_findings(
+    project: String,
+    feature: String,
+) -> Result<Vec<corral_core::review_findings::Finding>, String> {
+    corral_core::review_findings::get(&corral_core::agent_session::key(&project, &feature))
+        .str_err()
+}
+
+/// Finding ids the user has dismissed for this worktree — filtered out of the
+/// Diff view but kept in the store, so dismissing is reversible and a
+/// re-publish doesn't resurrect anything.
+#[tauri::command]
+pub fn worktree_review_dismissed(project: String, feature: String) -> Result<Vec<String>, String> {
+    corral_core::review_findings::dismissed(&corral_core::agent_session::key(&project, &feature))
+        .str_err()
+}
+
+/// Dismiss one finding by its `finding_id` (`path:line:title:occurrence`).
+#[tauri::command]
+pub fn dismiss_review_finding(project: String, feature: String, id: String) -> Result<(), String> {
+    corral_core::review_findings::dismiss(&corral_core::agent_session::key(&project, &feature), &id)
+        .str_err()
+}
+
 #[tauri::command]
 pub fn branch_changes(
     project: String,
@@ -58,6 +86,27 @@ pub fn branch_changes(
 ) -> Result<corral_core::git::BranchChanges, String> {
     let path = resolve(&project, &feature)?;
     corral_core::git::branch_changes(&path).str_err()
+}
+
+/// What a code review of this worktree covers: the branch the diff is taken
+/// against and every file that's part of it, with line counts — the same
+/// `branch_changes` scan the Changes pane renders, reshaped for the review
+/// prompt. A self-review shouldn't have to infer the base branch or re-run
+/// `git diff --stat` before it can start, and the file list (with sizes) is
+/// what tells an agent where to spend its attention on a big branch.
+///
+/// `async` + `spawn_blocking` for the same reason as `list_worktrees`:
+/// `branch_changes` shells out to `git` several times per call, which must not
+/// run inline on the GTK main thread.
+#[tauri::command]
+pub async fn review_scope(
+    project: String,
+    feature: String,
+) -> Result<corral_core::review::ReviewScope, String> {
+    let wt = resolve(&project, &feature)?;
+    tauri::async_runtime::spawn_blocking(move || corral_core::review::scope(&wt).str_err())
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Whether the Changes pane should preview `path` as an image rather than

@@ -8,6 +8,7 @@ import type {
   FileEntry,
   GithubCapability,
   ProvisionState,
+  ReviewFinding,
   RunState,
   Settings,
   Worktree,
@@ -102,6 +103,18 @@ export interface AppState {
   diffContent: string | null;
   /** Set instead of `diffContent` when `file_diff` fails. */
   diffError: string | null;
+  /** Code-review findings per worktree (keyed like `wtId`), as the reviewing
+   * agent published them (`corral review`) — rendered inline in the Diff
+   * view. Absent means "not loaded yet"; an empty list means "loaded, none".
+   * Refreshed by `refreshReviewFindings` on worktree selection, on opening a
+   * diff, and when a session settles (the agent has probably just
+   * published). */
+  reviewFindings: Map<string, ReviewFinding[]>;
+  /** Finding ids the user dismissed per worktree (keyed like `wtId`), so a
+   * hand-waved comment stays out of the Diff view on later visits. The
+   * findings themselves stay in `reviewFindings` — dismissing filters, it
+   * doesn't delete. Loaded beside the findings, cleared by a fresh review. */
+  dismissedFindings: Map<string, Set<string>>;
   /** Which mode the right-hand panel (`ChangesPane`) is showing — the git
    * Changes list, or the Files tree. Independent of `activeTab`, which
    * governs the center-pane tab strip. */
@@ -220,6 +233,10 @@ export interface AppState {
    * newer tasks from stale async cleanup; kind and progress fields determine
    * whether a wait means clarification or actual completion. */
   preparingPr: Map<string, PrPreparation>;
+  /** Worktrees with a self-review prompt being assembled and sent — the
+   * double-click guard for the Changes header's Code review action, same
+   * shape as `mergingPrIds`. */
+  reviewingIds: Set<string>;
   /** Live CI check-run status for a worktree's open PR, keyed like `wtId`.
    * Populated by `fetchPrChecks` in `lib/checks.ts`; polled while any check
    * is pending by `usePrChecksPolling` (only for the active/focused
@@ -306,6 +323,8 @@ export const useStore = create<AppState>(() => ({
   fileTab: null,
   diffContent: null,
   diffError: null,
+  reviewFindings: new Map(),
+  dismissedFindings: new Map(),
   changesPanelTab: "changes",
   fileTree: new Map(),
   expandedDirs: new Set(),
@@ -332,6 +351,7 @@ export const useStore = create<AppState>(() => ({
   prDetailsRefreshing: new Set(),
   prDetailsParked: new Set(),
   preparingPr: new Map(),
+  reviewingIds: new Set(),
   checksByWtId: new Map(),
   fetchedChecksIds: new Set(),
   mergingPrIds: new Set(),

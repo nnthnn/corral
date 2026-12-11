@@ -1,9 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
-import type { ChangedFile, Worktree } from "../types";
+import type { Worktree } from "../types";
 import { FileViewer } from "./FileViewer";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -55,6 +55,315 @@ describe("FileViewer", () => {
     });
     render(<FileViewer />);
     expect(screen.getByText("not found")).toHaveClass("err");
+  });
+
+  it("badges the open file with its review-comment count", () => {
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      selectedId: "corral/hulling",
+      diffContent: "@@ -1,1 +1,1 @@\n+changed",
+      reviewFindings: new Map([
+        [
+          "corral/hulling",
+          [
+            {
+              path: "src/main.rs",
+              line: 1,
+              severity: "should-fix",
+              title: "a",
+              body: "",
+            },
+            {
+              path: "src/main.rs",
+              line: 1,
+              severity: "fixed",
+              title: "b",
+              body: "",
+            },
+            { path: "other.ts", line: 1, severity: "", title: "c", body: "" },
+          ],
+        ],
+      ]),
+    });
+    render(<FileViewer />);
+    // Two on this file (both on line 1), not the third from another file.
+    expect(
+      screen.getByLabelText("2 review comments on this file"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows no comment badge when the file has no findings", () => {
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      selectedId: "corral/hulling",
+      diffContent: "@@ -1,1 +1,1 @@\n+changed",
+      reviewFindings: new Map([["corral/hulling", []]]),
+    });
+    render(<FileViewer />);
+    expect(screen.queryByLabelText(/review comment/)).not.toBeInTheDocument();
+  });
+
+  it("hides a dismissed finding and drops the jump controls with it", () => {
+    const finding = {
+      path: "src/main.rs",
+      line: 1,
+      severity: "should-fix" as const,
+      title: "Off by one",
+      body: "",
+    };
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      selectedId: "corral/hulling",
+      diffContent: "@@ -1,1 +1,1 @@\n+changed",
+      reviewFindings: new Map([["corral/hulling", [finding]]]),
+      dismissedFindings: new Map([
+        ["corral/hulling", new Set(["src/main.rs:1:Off by one:0"])],
+      ]),
+    });
+    const { container } = render(<FileViewer />);
+    expect(container.querySelector(".diff-finding")).toBeNull();
+    // Badge and jump buttons are gone: nothing left to jump to.
+    expect(
+      screen.queryByRole("button", { name: "Next comment" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows no comment badge over a preview body (comments are diff-only)", () => {
+    // A markdown/plain preview renders no comment rows, so a badge and jump
+    // buttons there would promise jumps that go nowhere.
+    useStore.setState({
+      fileTab: { path: "README.md" },
+      selectedId: "corral/hulling",
+      fileContent: { kind: "text", text: "# hi" },
+      reviewFindings: new Map([
+        [
+          "corral/hulling",
+          [
+            {
+              path: "README.md",
+              line: 1,
+              severity: "should-fix",
+              title: "t",
+              body: "",
+            },
+          ],
+        ],
+      ]),
+    });
+    render(<FileViewer />);
+    expect(screen.queryByLabelText(/review comment/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Next comment" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows jump-to-comment controls when the file has findings", () => {
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      selectedId: "corral/hulling",
+      diffContent: "@@ -1,2 +1,2 @@\n context\n+added line",
+      reviewFindings: new Map([
+        [
+          "corral/hulling",
+          [
+            {
+              path: "src/main.rs",
+              line: 2,
+              severity: "should-fix",
+              title: "t",
+              body: "",
+            },
+          ],
+        ],
+      ]),
+    });
+    render(<FileViewer />);
+    expect(
+      screen.getByRole("button", { name: "Previous comment" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Next comment" }),
+    ).toBeInTheDocument();
+  });
+
+  it("offers Add to chat and dismiss on a comment", () => {
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      selectedId: "corral/hulling",
+      diffContent: "@@ -1,1 +1,1 @@\n+added",
+      reviewFindings: new Map([
+        [
+          "corral/hulling",
+          [
+            {
+              path: "src/main.rs",
+              line: 1,
+              severity: "should-fix",
+              title: "t",
+              body: "",
+            },
+          ],
+        ],
+      ]),
+    });
+    render(<FileViewer />);
+    expect(
+      screen.getByRole("button", { name: "Add to chat" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Dismiss comment" }),
+    ).toBeInTheDocument();
+  });
+
+  it("dismisses the exact row clicked, not its same-titled sibling", async () => {
+    // Two findings, same line and title, different bodies. Clicking the
+    // second's dismiss must hide the second — the occurrence id has to follow
+    // the row, not a shared location.
+    useStore.setState({
+      worktrees: [wt],
+      fileTab: { path: "src/main.rs" },
+      selectedId: "corral/hulling",
+      diffContent: "@@ -1,1 +1,1 @@\n+x",
+      reviewFindings: new Map([
+        [
+          "corral/hulling",
+          [
+            {
+              path: "src/main.rs",
+              line: 1,
+              severity: "should-fix",
+              title: "T",
+              body: "first",
+            },
+            {
+              path: "src/main.rs",
+              line: 1,
+              severity: "should-fix",
+              title: "T",
+              body: "second",
+            },
+          ],
+        ],
+      ]),
+    });
+    const { container } = render(<FileViewer />);
+    const rows = container.querySelectorAll(".diff-finding");
+    expect(rows).toHaveLength(2);
+    const ids = [...rows].map((r) => r.getAttribute("data-finding-id"));
+    expect(new Set(ids).size).toBe(2);
+    // Clicking the second row's dismiss records the second id — proving the
+    // row carries the id it dismisses (the pre-fix bug dismissed the first).
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
+    const dismissButtons = screen.getAllByRole("button", {
+      name: "Dismiss comment",
+    });
+    expect(dismissButtons).toHaveLength(2);
+    act(() => {
+      fireEvent.click(dismissButtons[1]);
+    });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("dismiss_review_finding", {
+        project: "corral",
+        feature: "hulling",
+        id: ids[1],
+      }),
+    );
+  });
+
+  it("orders file-level findings by severity, not title", () => {
+    // Orphan (line 0) findings with no diff row: a blocking one must not be
+    // buried under an alphabetically-earlier note.
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      selectedId: "corral/hulling",
+      diffContent: "@@ -1,1 +1,1 @@\n+x",
+      reviewFindings: new Map([
+        [
+          "corral/hulling",
+          [
+            {
+              path: "src/main.rs",
+              line: 0,
+              severity: "note",
+              title: "Aaa note",
+              body: "",
+            },
+            {
+              path: "src/main.rs",
+              line: 0,
+              severity: "blocking",
+              title: "Zzz blocking",
+              body: "",
+            },
+          ],
+        ],
+      ]),
+    });
+    const { container } = render(<FileViewer />);
+    const orphanRows = container.querySelectorAll(
+      ".diff-findings-orphans .diff-finding",
+    );
+    expect(orphanRows).toHaveLength(2);
+    // Blocking first despite sorting last alphabetically.
+    expect(orphanRows[0].textContent).toContain("Zzz blocking");
+  });
+
+  it("renders a published finding inline under its line", () => {
+    // A hunk starting at new-side line 1, with the finding on line 2.
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      selectedId: "corral/hulling",
+      diffContent: "@@ -1,2 +1,2 @@\n context\n+added line",
+      reviewFindings: new Map([
+        [
+          "corral/hulling",
+          [
+            {
+              path: "src/main.rs",
+              line: 2,
+              severity: "should-fix",
+              title: "Off by one",
+              body: "This skips the last element.",
+            },
+          ],
+        ],
+      ]),
+    });
+    const { container } = render(<FileViewer />);
+    const finding = container.querySelector(".diff-finding.fix");
+    expect(finding).not.toBeNull();
+    expect(finding?.textContent).toContain("Off by one");
+    expect(finding?.textContent).toContain("skips the last element");
+    // It sits under the added line (new-side line 2), not the file top.
+    const rows = container.querySelectorAll(".diff-row");
+    const lastRow = rows[rows.length - 1];
+    expect(lastRow?.textContent).toContain("added line");
+    expect(lastRow?.querySelector(".diff-finding")).not.toBeNull();
+  });
+
+  it("shows findings for a line the diff doesn't render instead of dropping them", () => {
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      selectedId: "corral/hulling",
+      diffContent: "@@ -1,1 +1,1 @@\n+changed",
+      reviewFindings: new Map([
+        [
+          "corral/hulling",
+          [
+            {
+              path: "src/main.rs",
+              line: 99,
+              severity: "blocking",
+              title: "Elsewhere",
+              body: "",
+            },
+          ],
+        ],
+      ]),
+    });
+    const { container } = render(<FileViewer />);
+    const orphans = container.querySelector(".diff-findings-orphans");
+    expect(orphans?.textContent).toContain("Elsewhere");
   });
 
   it("renders at the configured diff_font_size", () => {
@@ -109,21 +418,30 @@ describe("FileViewer", () => {
     expect(screen.getByText("No changed lines to show.")).toBeInTheDocument();
   });
 
-  it("hides the prev/next arrows when the file isn't a Changes-list file", () => {
+  it("has no file prev/next buttons — the Changes list is the navigation", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
-      fileTab: { path: "README.md" },
-      fileContent: { kind: "text", text: "hi" },
-      changes: { base: "main", files: [] },
+      fileTab: { path: "src/main.rs" },
+      diffContent: "@@ -1,1 +1,1 @@\n+changed",
+      changes: {
+        base: "main",
+        files: [
+          {
+            path: "src/main.rs",
+            status: "modified",
+            old_path: null,
+            staged: false,
+            sync_state: "uncommitted",
+            dirty: true,
+            added: 1,
+            removed: 0,
+          },
+        ],
+      },
     });
     render(<FileViewer />);
-    expect(
-      screen.queryByRole("button", { name: "Next changed file (j / ↓)" }),
-    ).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Previous changed file (k / ↑)" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: /changed file/ })).toBeNull();
   });
 
   it("numbers each diff line and copies path:line on click", () => {
@@ -157,90 +475,92 @@ describe("FileViewer", () => {
     expect(writeText).toHaveBeenCalledWith("src/main.rs:1");
   });
 
-  describe("file navigation", () => {
-    const files: ChangedFile[] = [
-      {
-        path: "a.rs",
-        status: "modified",
-        old_path: null,
-        staged: false,
-        sync_state: "uncommitted",
-        dirty: true,
-        added: 1,
-        removed: 0,
-      },
-      {
-        path: "b.rs",
-        status: "modified",
-        old_path: null,
-        staged: false,
-        sync_state: "uncommitted",
-        dirty: true,
-        added: 1,
-        removed: 0,
-      },
-      {
-        path: "c.rs",
-        status: "modified",
-        old_path: null,
-        staged: false,
-        sync_state: "uncommitted",
-        dirty: true,
-        added: 1,
-        removed: 0,
-      },
-    ];
-
-    function select(diffPath = "b.rs") {
-      // Resolve `file_diff` so a successful nav updates diffContent to a
-      // string (matching the real backend) rather than `undefined`, and
-      // answer `is_image_file` (asked first by `openDiff`) with "not an image".
-      vi.mocked(invoke).mockImplementation((async (cmd: string) =>
-        cmd === "is_image_file" ? false : "diff") as never);
+  describe("comment navigation", () => {
+    // j/k step between this file's review comments, not between files —
+    // file-to-file navigation is clicking a row in the Changes pane.
+    function selectWithComments() {
       useStore.setState({
         worktrees: [wt],
         selectedId: "corral/hulling",
         activeTab: "file",
-        fileTab: { path: diffPath },
-        changes: { base: "main", files: [...files] },
+        fileTab: { path: "src/main.rs" },
+        diffContent: "@@ -1,4 +1,4 @@\n a\n+b\n c\n+d",
+        reviewFindings: new Map([
+          [
+            "corral/hulling",
+            [
+              {
+                path: "src/main.rs",
+                line: 2,
+                severity: "should-fix",
+                title: "one",
+                body: "",
+              },
+              {
+                path: "src/main.rs",
+                line: 4,
+                severity: "question",
+                title: "two",
+                body: "",
+              },
+            ],
+          ],
+        ]),
       });
     }
 
-    it("steps to the next file on j", async () => {
-      select();
-      render(<FileViewer />);
+    it("j moves the jump cursor to the first comment", async () => {
+      selectWithComments();
+      const { container } = render(<FileViewer />);
+      // Nothing is flashed before the first jump.
+      expect(container.querySelector(".diff-finding.flash")).toBeNull();
       fireEvent.keyDown(window, { key: "j" });
-      await vi.waitFor(() =>
-        expect(invoke).toHaveBeenCalledWith("file_diff", {
-          project: "corral",
-          feature: "hulling",
-          path: "c.rs",
-        }),
-      );
+      // The jump lands on (and flashes) the first comment's row — proving the
+      // handler actually does something, not just that it doesn't load a file.
+      await vi.waitFor(() => {
+        const flashed = container.querySelector(".diff-finding.flash");
+        expect(flashed).not.toBeNull();
+        expect(flashed?.textContent).toContain("one");
+      });
     });
 
-    it("steps to the previous file on k", async () => {
-      select();
+    it("leaves the arrow keys to the diff body's own scrolling", () => {
+      // Binding ↓/↑ to comment jumps stole normal scrolling from any file
+      // with a comment. Only j/k step comments now — proved by the event not
+      // being default-prevented. (Asserting merely "no file_diff" would pass
+      // with the old binding too, since jumping never loaded a file.)
+      selectWithComments();
       render(<FileViewer />);
-      fireEvent.keyDown(window, { key: "k" });
-      await vi.waitFor(() =>
-        expect(invoke).toHaveBeenCalledWith("file_diff", {
-          project: "corral",
-          feature: "hulling",
-          path: "a.rs",
-        }),
-      );
+      const down = new KeyboardEvent("keydown", {
+        key: "ArrowDown",
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(down);
+      const up = new KeyboardEvent("keydown", {
+        key: "ArrowUp",
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(up);
+      expect(down.defaultPrevented).toBe(false);
+      expect(up.defaultPrevented).toBe(false);
     });
 
-    it("does not wrap past the ends", () => {
-      select("c.rs");
+    it("prevents default on j/k so the diff doesn't also scroll", () => {
+      selectWithComments();
       render(<FileViewer />);
-      fireEvent.keyDown(window, { key: "j" });
-      expect(invoke).not.toHaveBeenCalled();
+      const j = new KeyboardEvent("keydown", {
+        key: "j",
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(j);
+      expect(j.defaultPrevented).toBe(true);
     });
 
     it("ignores j/k typed into an input", () => {
-      select();
+      selectWithComments();
       render(<FileViewer />);
       const input = document.createElement("input");
       document.body.appendChild(input);

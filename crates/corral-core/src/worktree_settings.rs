@@ -83,6 +83,12 @@ pub fn remove_keys(keys: &[String]) -> Result<()> {
     store()?.remove_keys(keys)
 }
 
+/// Drop any stored entry whose key starts with `prefix` — whole-project
+/// teardown, see `worktree::clear_project_state`. Returns how many.
+pub fn remove_prefix(prefix: &str) -> Result<usize> {
+    store()?.remove_prefix(prefix)
+}
+
 /// Drop any stored entry whose key isn't in `live` (e.g. a worktree removed
 /// out-of-band, bypassing [`crate::worktree::remove`], which would
 /// otherwise have cleared its own entry). Returns the number of entries
