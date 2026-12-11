@@ -37,7 +37,12 @@ pub async fn list_worktrees(
     });
     for wt in &mut worktrees {
         let id = corral_core::agent_session::key(&wt.project, &wt.feature);
-        if let Some(cached) = pr_cache.get(&id) {
+        // Branch-checked: the poll cache is keyed `project/feature`, and a
+        // re-created worktree can reuse that name on a different branch. See
+        // `CachedPr::branch` — attaching the old PR here is how a card ends up
+        // headlining someone else's PR.
+        let branch = wt.status.as_ref().map(|s| s.branch.as_str());
+        if let Some(cached) = branch.and_then(|b| pr_cache.get_for_branch(&id, b)) {
             wt.pr_state = Some(cached.info);
             wt.pr_checks = cached.checks;
         }
