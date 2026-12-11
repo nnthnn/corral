@@ -2,8 +2,10 @@ import type { Worktree } from "../types";
 import { loadFileView } from "./files";
 
 /** Opens `path` in the center File tab and loads whichever body it gets.
- * This is the single entry point for both the Changes list and the Files
- * tree — they differ only in which right-hand panel highlights the row. */
+ * This is the entry point for the *Changes* list: a file with text changes
+ * gets its diff, an image or untracked file gets its preview. The Files tree
+ * deliberately does not go through here — it wants contents, not changes, and
+ * calls `openFile(wt, path, "preview")` from `lib/files.ts` instead. */
 export function openFileView(wt: Worktree, path: string): Promise<void> {
   return loadFileView(wt, path, "auto");
 }
