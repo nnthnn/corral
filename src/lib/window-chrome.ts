@@ -1,7 +1,10 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { invoke } from "./tauri";
 
 /**
- * Which close affordance corral has to draw itself.
+ * Which window-chrome arrangement corral is in — answered by the backend
+ * (`window_chrome`), because it's a compile-time fact there
+ * (`lib.rs::window_chrome_kind`) and only a guess from inside the webview.
  *
  * - `"none"`: the OS drew real decorations (Linux desktops that aren't tiling
  *   WMs, Windows), so it has its own close button.
@@ -9,9 +12,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
  *   lights, floating over the webview's top-left corner, so corral's own
  *   chrome just has to stay out of their way (`styles.css`'s
  *   `has-macos-overlay` rules) and nothing else.
- * - `"close-only"`: no decorations and no traffic lights (known tiling WMs —
- *   see `lib.rs`'s `should_decorate()`), so `WindowControls` draws the one
- *   button that has to exist.
+ * - `"close-only"`: no decorations and no traffic lights (known tiling WMs),
+ *   so `WindowControls` draws the one button that has to exist.
  */
 export type WindowChromeKind = "none" | "macos" | "close-only";
 
@@ -19,25 +21,22 @@ export type WindowChromeKind = "none" | "macos" | "close-only";
  * Resolves which window chrome arrangement corral is in (see
  * [`WindowChromeKind`]).
  *
- * Failing toward `"close-only"` is deliberate — a redundant button next to
- * real OS decorations is a much smaller problem than a window with no way to
- * close it at all.
+ * This used to be inferred from `isDecorated()` plus a `matchMedia` probe for
+ * Darwin, and this system's WebKit answers `(-webkit-touch-callout: none)` as
+ * `false` — so macOS looked like a decoration-less tiling WM and drew its own
+ * X over an (empty) overlay title bar. The backend knows the platform for
+ * certain; ask it instead.
+ *
+ * Failing toward `"close-only"` is deliberate — a redundant button is a much
+ * smaller problem than a window with no way to close it at all.
  */
 export async function windowChromeKind(): Promise<WindowChromeKind> {
-  let decorated: boolean;
   try {
-    decorated = await getCurrentWindow().isDecorated();
+    const kind = await invoke("window_chrome");
+    return kind === "macos" || kind === "none" ? kind : "close-only";
   } catch {
     return "close-only";
   }
-  if (decorated) return "none";
-  // WebKit's Darwin UA forces *dark* mode at pixel-ratio >= 2, so
-  // `prefers-color-scheme` would make this a Retina/display-scaling check,
-  // not an OS check. The touch-callout feature is Darwin-only and always on.
-  return typeof matchMedia === "function" &&
-    matchMedia("(-webkit-touch-callout: none)").matches
-    ? "macos"
-    : "close-only";
 }
 
 /**

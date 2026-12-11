@@ -29,7 +29,6 @@ export function toggleSidebar(): void {
 export function Sidebar() {
   const attentionOnly = useStore((s) => s.attentionOnly);
   const sidebarCollapsed = useStore((s) => s.settings.sidebar_collapsed);
-  const macosOverlay = useStore((s) => s.macosOverlayTitleBar);
   const runningCount = useStore(runningSessionCount);
   // Kept local (not bound straight to `store.filterText`) so the visible box
   // preserves whatever case/whitespace you typed — only the stored filter
@@ -61,20 +60,14 @@ export function Sidebar() {
   return (
     <aside className="sidebar relative overflow-hidden flex flex-col border-r border-border bg-surface min-h-0">
       {/* macOS's overlay title bar puts the traffic lights over this column,
-          so the header just gives them their row: the sidebar reads like the
-          browser/palette side the lights are built to sit over, and the
-          window still drags by the same strip (under the lights the OS
-          handles it, the rest is `data-tauri-drag-region`). */}
-      {macosOverlay && (
-        <div className="sidebar-titlebar shrink-0 h-7" data-tauri-drag-region />
-      )}
+          in the header row itself — they take the space the label used to
+          occupy, and the toolbar is right-aligned past them. The row stays a
+          window drag strip (`data-tauri-drag-region`); under the lights the
+          OS handles it. */}
       <div
-        className="sidebar-projects flex items-center justify-between py-2 px-2 border-b border-border"
+        className="sidebar-projects flex items-center justify-end py-2 px-2 border-b border-border"
         data-tauri-drag-region
       >
-        <span className="text-label uppercase tracking-[0.6px] text-muted pl-1">
-          Projects
-        </span>
         <div className="flex gap-1">
           <Tooltip label="Command palette (Ctrl/Cmd K)">
             <Button

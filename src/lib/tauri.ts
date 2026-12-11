@@ -210,6 +210,15 @@ interface CommandMap {
     result: undefined;
   };
   home_dir: { args: undefined; result: string | null };
+  /** Which close affordance the platform provides — `"none"` (real
+   * decorations), `"macos"` (overlay title bar, real traffic lights) or
+   * `"close-only"` (undecorated, `WindowControls` draws it). Decided in Rust
+   * because the platform is a compile-time fact there; see
+   * `lib.rs::window_chrome_kind`. */
+  window_chrome: {
+    args: undefined;
+    result: "none" | "macos" | "close-only";
+  };
   memory_usage: { args: undefined; result: number | null };
   /** The backend's platform defaults for the editor/terminal commands, so the
    * settings form can persist them verbatim instead of hardcoding a
