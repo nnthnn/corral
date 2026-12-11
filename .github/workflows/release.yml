@@ -149,41 +149,54 @@ jobs:
     needs: [prepare, linux]
     runs-on: ubuntu-latest
     steps:
-      # `download-artifact` places the packages in a layout that depends on how
-      # many artifacts it found, so don't rely on it — collect them instead.
+      # Collect the packages into one flat directory first, so the release
+      # step's `files:` glob never has to know where the download put them.
       #
-      # An *artifact* is one per `upload-artifact` step, so this job sees
-      # exactly one, `linux-bundles`. It extracts into `path/<artifact name>/`,
-      # and `merge-multiple` changes nothing for a single artifact (it only
-      # decides where *several* land). The uploaded files kept their own
-      # `deb/`, `rpm/`, `appimage/` subdirectories, so the packages are three
-      # levels down: `artifacts/linux-bundles/deb/Corral_…`.
+      # `download-artifact` nests each artifact under `path/<artifact name>/`
+      # only when there is more than one artifact and `merge-multiple` is
+      # false. This job sees exactly one (`linux-bundles`, one per
+      # `upload-artifact` step), so the packages land two levels down:
+      # `artifacts/{deb,rpm,appimage}/Corral_…` — the bundle's own subfolders,
+      # straight from the upload's `path:`.
       #
-      # The globs used to be `artifacts/*` + `artifacts/*/*`, written for a
-      # flat layout, so with `fail_on_unmatched_files: true` the v0.9.0
-      # publish step failed on "Pattern 'artifacts/*' does not match any
-      # files." — every file was a level deeper than that. (v0.8.0 had the
-      # same problem the other way round: it uploaded nothing and passed,
-      # because `fail_on_unmatched_files` was still false then.) A step
-      # between the download and the release puts every package in one flat
-      # directory, so the `files:` glob can't drift with the artifact layout.
+      # The v0.9.0 `publish` step failed on "Pattern 'artifacts/*' does not
+      # match any files." The globs here were `artifacts/*` +
+      # `artifacts/*/*`, and the depth wasn't the problem — a shell/action glob
+      # `*` never descends, so `artifacts/*/*` stopped at the `deb/`, `rpm/`
+      # and `appimage/` *directories*. `artifacts/*/*/*` would have matched, but
+      # it would be a second copy of the download layout to keep in sync;
+      # v0.8.0 shipped with no Linux packages for the same class of reason (its
+      # `files: artifacts/*` matched only the directories, and
+      # `fail_on_unmatched_files` was false, so it passed). Collecting with
+      # `find` removes that coupling.
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
 
+      # `find` rather than a glob because it recurses no matter how deeply the
+      # action nests things. The `linux` job already guarantees one of each
+      # format (`verify-bundled-cli.sh --require-all`, plus the upload's
+      # `if-no-files-found: error`), so this assertion is a backstop that
+      # catches a download or copy that dropped one — it can't fire on a
+      # healthy run. It checks for *presence*, not an exact count: a fourth
+      # Linux format later should not break every tag until this line is
+      # edited.
       - name: Collect bundles
         run: |
           mkdir -p packages
-          find artifacts -type f \
-            \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) \
+          find artifacts -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) \
             -exec cp -v {} packages/ \;
-          found="$(find packages -maxdepth 1 -type f | wc -l | tr -d ' ')"
-          echo "Collected $found package(s):"
-          ls -l packages
-          # Fail here, naming what was expected, rather than proceeding to a
-          # release step that would only fail with a glob error.
-          if [[ "$found" -ne 3 ]]; then
-            echo "error: expected 3 Linux bundles (.deb, .rpm, .AppImage), found $found" >&2
+          echo "Collected package(s):"
+          ls -1 packages
+          missing=()
+          for ext in .deb .rpm .AppImage; do
+            found="$(find packages -maxdepth 1 -type f -name "*$ext" | wc -l | tr -d ' ')"
+            if [[ "$found" -eq 0 ]]; then
+              missing+=("$ext")
+            fi
+          done
+          if [[ ${#missing[@]} -ne 0 ]]; then
+            echo "error: no ${missing[*]} in artifacts/ (expected one of each of .deb, .rpm, .AppImage)" >&2
             exit 1
           fi
 

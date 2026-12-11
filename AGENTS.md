@@ -299,33 +299,36 @@ commit, which CI just ran on `main`), and there's nothing to "fix": the
 `Release` run is the only thing that builds the release profile, so adding CI
 to tags would only re-run checks the commit already passed.
 
-**The `publish` job's `files:` glob has broken the release twice, in opposite
-ways — don't re-derive it from guesswork.** `download-artifact` puts each
-artifact under `path/<artifact name>/`, and the uploaded files keep their own
-`deb/`, `rpm/`, `appimage/` subdirectories (the upload's `path:` is rooted at
-`target/release/bundle`), so with the one `linux-bundles` artifact the
-packages land three levels down: `artifacts/linux-bundles/deb/Corral_…`.
-`merge-multiple` does not change that for a single artifact — it only decides
-where *several* land. The history:
+**The `publish` job's `files:` glob has broken the release twice — don't
+re-derive it from guesswork.** With the single `linux-bundles` artifact,
+`download-artifact` extracts two levels down:
+`artifacts/{deb,rpm,appimage}/Corral_…` (the bundle's own subfolders, straight
+from the upload's `path:`), with no `linux-bundles/` component: the nesting
+under `path/<artifact name>/` only happens when there are *several* artifacts
+and `merge-multiple` is false. A shell/action glob `*` never descends, so a
+`files:` glob reaches those directories and stops. The history:
 
-- **v0.8.0** uploaded nothing and the step still *succeeded*, because
+- **v0.8.0** uploaded nothing and the step still *succeeded*: `files:
+  artifacts/*` matched the `deb/`/`rpm/`/`appimage/` directories, and
   `fail_on_unmatched_files` defaulted to `false`; the release went out with no
   Linux packages.
-- The fix that followed added `artifacts/*/*` and `fail_on_unmatched_files:
-  true`, but on a wrong premise (a two-level `artifacts/{deb,rpm,appimage}/`
-  layout, which was never what the action produced) and the v0.8.0 tag didn't
-  even contain it.
+- The fix that followed added `artifacts/*/*` (one level further, which does
+  reach the files) and `fail_on_unmatched_files: true`, but wrote down a
+  nesting rule (`artifacts/<artifact name>/…`) that the action doesn't use for
+  one artifact; the v0.8.0 tag itself predates that commit.
 - **v0.9.0** failed at `publish` with "Pattern 'artifacts/\*' does not match
-  any files", because every package was a level deeper than the globs reached.
+  any files" — the first entry matched only directories, and the new
+  fail-on-empty turned that into a hard failure.
 
 The fix is to stop globbing the download layout: a `Collect bundles` step
 `find`s every `.deb`/`.rpm`/`.AppImage` anywhere under `artifacts/` into a flat
-`packages/`, asserts there are exactly 3, and `action-gh-release` takes
-`packages/*`. Keep that shape — a `files:` glob that mirrors the artifact
-layout will drift again. If `publish` ever fails, check whether the `linux`
-job's artifact survived: the bundles are fine and `gh run download <run-id> -n
-linux-bundles` followed by `gh release create vX.Y.Z --generate-notes
-<files>` publishes them without a ~10-minute rebuild.
+`packages/`, asserts each of those three formats is present (not an exact
+count, so an extra bundle doesn't break every later tag), and
+`action-gh-release` takes `packages/*`. Keep that shape — a `files:` glob that
+mirrors the artifact layout will drift again. If `publish` ever fails, check
+whether the `linux` job's artifact survived: the bundles are fine and `gh run
+download <run-id> -n linux-bundles` followed by `gh release create vX.Y.Z
+--generate-notes <files>` publishes them without a ~10-minute rebuild.
 
 **macOS is built by hand, not in the release workflow.** macOS runners are the
 one standard runner GitHub does *not* make free on a public repo (a 10×
