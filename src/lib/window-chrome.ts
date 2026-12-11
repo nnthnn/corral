@@ -29,9 +29,14 @@ export type WindowChromeKind = "none" | "macos" | "close-only";
  *
  * `null` rather than a guessed kind: an unanswered question leaves both
  * `needsCustomChrome` and `macosOverlayTitleBar` false, so corral draws nothing
- * extra and the layout stays neutral. Guessing `"close-only"` — as this used to
- * — meant a transient failure on macOS put the X over the traffic lights and
- * dropped the lights' insets, which is the bug this branch exists to fix.
+ * extra and the layout stays neutral. That's the right trade on macOS, where
+ * guessing `"close-only"` puts the X over the traffic lights and drops their
+ * insets (the bug this branch fixes). It is a *worse* trade on a Linux tiling
+ * WM, where `"close-only"` is the true answer and `null` means no corral-drawn
+ * close button at all — the WM's own bindings still close the window, and the
+ * failure is logged, so it stays diagnosable rather than silent. This only
+ * happens if the backend can't answer, which is the same process hosting the
+ * window.
  */
 export async function windowChromeKind(): Promise<WindowChromeKind | null> {
   try {

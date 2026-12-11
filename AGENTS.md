@@ -555,9 +555,14 @@ see: matching was a plain substring, so killing session `abc` also killed
     `items-center` puts the buttons on the lights' line, and floor the sidebar
     at 280px via `max(280px, …)` in the grid — the lights span ~102px and the
     toolbar needs ~172px, so narrower panes clipped the rightmost buttons
-    (the drag handle's own floor is 200px). The inset distance lives in one
-    `--macos-lights-width` custom property; it and the row height are measured
+    (the drag handle's own floor is 200px). It and the row height are measured
     on macOS 26, so re-measure if the OS moves the lights.
+  - **`--macos-lights-width` has exactly three consumers, and anything that can
+    sit under the top-left corner needs a fourth.** Today: `.sidebar-projects`
+    (row height, above), `.main-head` (sidebar collapsed) and `.settings-header`
+    (full-window Settings) — the last two via `padding-left`. A flow child of a
+    padded box is pushed by it, so `SidebarToggle` (MainHead's first child) is
+    cleared by the `.main-head` padding; no per-child rule is needed.
   - **With the sidebar collapsed the lights sit over `MainHead`'s header
     instead**, so `styles.css` gives `.main-head` the same left inset — don't
     "simplify" that away. In the full-window Settings view the sidebar is

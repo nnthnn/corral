@@ -16,7 +16,18 @@ import { useStore } from "./store";
  * the backend's filesystem-watch event, and do the initial worktree load.
  * Called once from `main.tsx`, after the initial React render. */
 export async function bootstrap(): Promise<void> {
+  // Asked first and not awaited: the answer drives the window's top-left
+  // layout (macOS's traffic-light insets), so waiting behind `loadSettings`
+  // let the window paint neutral and then reflow once settings arrived.
+  // `windowChromeKind` never rejects — it resolves `null` on any failure.
+  const chromeKind = windowChromeKind();
   await loadSettings();
+  chromeKind.then((kind) =>
+    useStore.setState({
+      needsCustomChrome: kind === "close-only",
+      macosOverlayTitleBar: kind === "macos",
+    }),
+  );
   initNotifications();
   invoke("home_dir")
     .then((homeDir) => useStore.setState({ homeDir: homeDir ?? undefined }))

@@ -53,19 +53,21 @@ fn should_decorate() -> bool {
 
 /// macOS keeps a *titled* window with its decorations: `NSWindow` only draws
 /// traffic lights for a titled window, and a `decorations(false)` one is
-/// borderless with no buttons at all. The overlay title bar is separate — see
-/// [`macos_title_bar`], which makes the title bar transparent, hides its text
-/// and lets the webview extend under it.
+/// borderless with no buttons at all (observed as styleMask 32780). The
+/// transparent, title-less appearance comes separately from
+/// [`macos_title_bar`] (overlay) and the builder's `hidden_title`.
 #[cfg(target_os = "macos")]
 fn should_decorate() -> bool {
     true
 }
 
+/// Windows is untested (corral assumes a Unix process model) and keeps Tauri's
+/// default decorated window, so the OS supplies the close button — same answer
+/// as a decorated Linux desktop. `window_chrome_kind` reports that as `"none"`.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn should_decorate() -> bool {
     true
 }
-
 /// How much native window chrome macOS draws: `Overlay` makes the title bar
 /// transparent, hides its text and extends the webview under it, while the
 /// *real* traffic lights (and their standard hover/close/zoom behavior) float
@@ -115,9 +117,10 @@ fn window_chrome_kind() -> &'static str {
     chrome_kind_for_decorations(should_decorate())
 }
 
-/// The non-macOS half of [`window_chrome_kind`], pure so the mapping can be
-/// tested on every platform (macOS has no CI): decorations granted ⇒ the OS
-/// owns the close button; withheld ⇒ a tiling WM, so corral draws it.
+/// The platform-agnostic half of [`window_chrome_kind`], matching a decoration
+/// decision to the frontend's chrome kind. Pure, so the mapping is testable on
+/// every platform (macOS has no CI): decorations granted ⇒ the OS owns the
+/// close button; withheld ⇒ a tiling WM, so corral draws it.
 fn chrome_kind_for_decorations(decorated: bool) -> &'static str {
     if decorated { "none" } else { "close-only" }
 }
@@ -351,7 +354,10 @@ pub fn run() {
                 // Must stay >= the app grid's hard floor (256px sidebar +
                 // 480px min middle column + 280px changes pane = 1016px in
                 // src/styles.css's `.app` rule), or the window can shrink
-                // past what the layout can render and clip content.
+                // past what the layout can render and clip content. macOS
+                // floors the sidebar at 280px instead of 256 (it has to clear
+                // the traffic lights and toolbar), so keep this and that rule
+                // in step: 280 + 480 + 280 = 1040.
                 .min_inner_size(1040.0, 480.0)
                 .decorations(should_decorate())
                 // `Overlay` is what extends the webview under a transparent
