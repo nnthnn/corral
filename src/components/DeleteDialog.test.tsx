@@ -156,6 +156,24 @@ describe("DeleteDialog", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  // The dead-button bug: a row whose removal is already in flight stays in the
+  // sidebar for the collapse window, so its dialog can be reopened and its
+  // Remove clicked again. That second confirm hits `removeWorktree`'s
+  // already-claimed guard — which must still dismiss the dialog, or the click
+  // does visibly nothing until the first removal happens to finish.
+  it("closes on a re-confirm of a worktree already being removed", () => {
+    useStore.setState({
+      deleteTarget: wt,
+      worktrees: [wt],
+      removingIds: new Set(["corral/hulling"]),
+    });
+    render(<DeleteDialog />);
+    fireEvent.click(screen.getByText("Remove"));
+    expect(useStore.getState().deleteTarget).toBeNull();
+    // The first call owns the removal; this one must not fire a second one.
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("surfaces a failed removal as a toast once the row has come back", async () => {
     useStore.setState({ deleteTarget: wt, worktrees: [wt] });
     vi.mocked(invoke).mockImplementation(async (cmd) => {
