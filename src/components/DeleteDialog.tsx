@@ -17,7 +17,6 @@ export function DeleteDialog() {
   const deleteBranchDefault = useStore((s) => s.settings.delete_branch_default);
   const [wt, setWt] = useState<Worktree | null>(null);
   const [deleteBranch, setDeleteBranch] = useState(deleteBranchDefault);
-  const [removing, setRemoving] = useState(false);
   const open = target !== null;
   const ref = useDialogRef(open);
 
@@ -31,16 +30,17 @@ export function DeleteDialog() {
   // dialog closes immediately, and the delete itself finishes in the
   // background (see `removeWorktree`). A failure slides the row back in and
   // surfaces as a toast, so nothing here waits on the backend.
+  //
+  // No re-entrancy guard here: `removeWorktree` already dedupes on
+  // `removingIds`, and a submit that closes nothing is exactly the
+  // dead-button bug this replaced. The dialog closes as soon as
+  // `deleteTarget` clears, which `removeWorktree` does before anything else.
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    // Guards a double submit that lands before React re-renders `wt` to null;
-    // `removeWorktree` clears `deleteTarget` synchronously, which closes the
-    // dialog.
-    if (!wt || removing) return;
-    setRemoving(true);
-    void removeWorktree(wt, deleteBranch)
-      .catch((err) => showError(`Couldn't clear it out: ${err}`))
-      .finally(() => setRemoving(false));
+    if (!wt) return;
+    void removeWorktree(wt, deleteBranch).catch((err) =>
+      showError(`Couldn't clear it out: ${err}`),
+    );
   }
 
   if (!wt) return <dialog ref={ref} onClose={close} />;

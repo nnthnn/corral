@@ -144,11 +144,19 @@ export async function removeWorktree(
   deleteBranch: boolean,
 ): Promise<void> {
   const id = wtId(wt);
+  // Close the dialog first, whichever branch this call takes. It must not
+  // depend on the removal starting: `deleteTarget` is what keeps the modal
+  // on screen, and the already-claimed guard below returns without ever
+  // clearing it, so a second click on a row whose removal is already in
+  // flight left the dialog open, dead, until something else closed it. The
+  // user reads that as the button not working.
+  useStore.setState({ deleteTarget: null });
   // Already claimed by another call (a double submit, or two code paths
   // racing): the backend would plan the same worktree twice and the second
-  // one would fail with "not found".
+  // one would fail with "not found". The first call owns the removal and
+  // its outcome — success toast or failure resurrection — so this one just
+  // stops here.
   if (useStore.getState().removingIds.has(id)) return;
-  useStore.setState({ deleteTarget: null });
   // Where the removal is about to send the user. If it fails, this is the one
   // they were moved to — not a choice of their own — so focus may go back.
   const focusMovedTo = focusAdjacentWorktree(id);

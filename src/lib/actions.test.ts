@@ -472,6 +472,50 @@ describe("removeWorktree", () => {
     expect(useStore.getState().reselectFlash).toBe(false);
   });
 
+  // The reported repro: delete A, focus moves to B, then delete B while A's
+  // removal is *still in flight*. B is a different id, so the already-claimed
+  // guard is not what stops it — this pins that the second removal actually
+  // reaches the backend and clears the dialog.
+  it("removes the next worktree while the previous removal is still in flight", async () => {
+    const pending: Array<() => void> = [];
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "remove_worktree") {
+        return new Promise<void>((resolve) => pending.push(resolve));
+      }
+      return Promise.resolve({ base: null, files: [] });
+    });
+    const other: Worktree = { ...wt, feature: "churning" };
+    useStore.setState({
+      deleteTarget: wt,
+      worktrees: [wt, other],
+      selectedId: "corral/hulling",
+      projects: ["corral"],
+    });
+    vi.useFakeTimers();
+    try {
+      void removeWorktree(wt, true);
+      // Focus moved to B, and A's backend call has not answered yet.
+      expect(useStore.getState().selectedId).toBe("corral/churning");
+      expect(pending).toHaveLength(1);
+
+      useStore.setState({ deleteTarget: other });
+      void removeWorktree(other, true);
+      expect(useStore.getState().deleteTarget).toBeNull();
+      expect(
+        vi.mocked(invoke).mock.calls.filter(([c]) => c === "remove_worktree"),
+      ).toHaveLength(2);
+      expect(useStore.getState().removingIds.has("corral/churning")).toBe(true);
+
+      pending.forEach((resolve) => {
+        resolve();
+      });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(useStore.getState().worktrees).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects only after the exit animation, puts the row back, and touches nothing else when the backend fails", async () => {
     vi.mocked(invoke).mockRejectedValueOnce(new Error("boom"));
     useStore.setState({
