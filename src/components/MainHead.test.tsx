@@ -326,3 +326,42 @@ describe("MainHead GitHub warning", () => {
     expect(container.querySelector('[title*="GitHub"]')).toBeNull();
   });
 });
+
+describe("MainHead PR state badge (DEV-29)", () => {
+  function pr(state: "open" | "merged" | "closed", draft = false) {
+    return {
+      number: 56,
+      url: "https://github.com/nnthnn/corral/pull/56",
+      state,
+      is_draft: draft,
+      version: null,
+      review_decision: "",
+    };
+  }
+
+  function selectWith(prState: ReturnType<typeof pr>) {
+    useStore.setState({
+      worktrees: [{ ...wt, pr_state: prState }],
+      selectedId: "corral/hulling",
+    });
+    return render(<MainHead />);
+  }
+
+  it("shows a Merged badge beside the branch name", () => {
+    const { container } = selectWith(pr("merged"));
+    expect(container.querySelector(".pr-status-badge.merged")).not.toBeNull();
+    expect(screen.getByText("Merged")).toBeInTheDocument();
+  });
+
+  it("shows Draft, not Open, for a draft PR", () => {
+    const { container } = selectWith(pr("open", true));
+    expect(container.querySelector(".pr-status-badge.draft")).not.toBeNull();
+    expect(screen.getByText("Draft")).toBeInTheDocument();
+  });
+
+  it("renders no badge for a worktree without a PR", () => {
+    useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
+    const { container } = render(<MainHead />);
+    expect(container.querySelector(".pr-status-badge")).toBeNull();
+  });
+});

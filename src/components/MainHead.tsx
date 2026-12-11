@@ -39,6 +39,7 @@ import { currentWt, useStore } from "../store";
 import type { Worktree } from "../types";
 import { worktreeTitle, wtId } from "../utils";
 import { Button } from "./Button";
+import { PrStatusBadge } from "./PrStatusBadge";
 import { toggleSidebar } from "./Sidebar";
 import { Tooltip } from "./Tooltip";
 
@@ -227,6 +228,12 @@ function MainHeadActions({
           {worktreeTitle(wt)}
         </span>
       </div>
+      {/* The PR's state at a glance (DEV-29): a worktree whose PR is draft or
+        merged is otherwise indistinguishable from one with no PR at all
+        without opening the PR tab. Shares `PrStatusBadge` with the PR pane so
+        the two can't disagree. A PR the record doesn't name yet renders
+        nothing — no "Checking…" chip next to every branch with a remote. */}
+      {prInfo && <PrStatusBadge info={prInfo} />}
       <div className="head-actions ml-auto flex gap-1.5 items-center shrink-0">
         {running ? (
           <Tooltip label="Stop agent">

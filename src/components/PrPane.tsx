@@ -8,10 +8,7 @@ import {
   CircleX,
   Clock,
   ExternalLink,
-  GitMerge,
   GitPullRequest,
-  GitPullRequestClosed,
-  GitPullRequestDraft,
   Loader2,
   RefreshCw,
 } from "lucide-react";
@@ -38,7 +35,6 @@ import type {
   CheckRun,
   ChecksSummary,
   PrComment,
-  PrInfo,
   PrReview,
   Worktree,
 } from "../types";
@@ -47,52 +43,13 @@ import { Button } from "./Button";
 import { GithubUnavailable } from "./GithubUnavailable";
 import { LassoSpinner } from "./LassoSpinner";
 import { MarkdownPreview } from "./MarkdownPreview";
+import { PrStatusBadge } from "./PrStatusBadge";
 import { Tooltip } from "./Tooltip";
 
 /** "Nothing known about this PR's checks yet" — distinct from a fetched,
  * genuinely empty list only via `checksKnown`, so callers must not treat a
  * zero `total` here as "no CI configured". */
 const ZERO_CHECKS: ChecksSummary = { total: 0, pending: 0, failed: 0 };
-
-const PR_STATUS_LABEL: Record<"draft" | PrInfo["state"], string> = {
-  draft: "Draft",
-  open: "Open",
-  merged: "Merged",
-  closed: "Closed",
-};
-
-const STATUS_ICON = {
-  draft: GitPullRequestDraft,
-  open: GitPullRequest,
-  merged: GitMerge,
-  closed: GitPullRequestClosed,
-} as const;
-
-/** Colored status chip mirroring GitHub's own PR-state coloring, so the
- * pane's state matches what the user would see on github.com. */
-function PrStatusBadge({ info }: { info: PrInfo }) {
-  const key = info.is_draft ? "draft" : info.state;
-  const Icon = STATUS_ICON[key];
-  return (
-    <span
-      className={clsx(
-        "pr-status-badge",
-        key,
-        // The title next to this badge is a larger heading font with
-        // descenders (e.g. the "g"s in "backlog grooming"), which visually
-        // shift its glyphs upward within its line box — a symmetric-padding
-        // badge centered via flex `items-center` (which centers line boxes,
-        // not glyph outlines) reads as sitting slightly too low against it.
-        // A small upward nudge corrects for that without touching the
-        // title's own line-height.
-        "inline-flex shrink-0 -translate-y-px items-center gap-1.5 rounded-full px-2.5 py-1 text-sub font-medium",
-      )}
-    >
-      <Icon size={13} />
-      {PR_STATUS_LABEL[key]}
-    </span>
-  );
-}
 
 /** Round GitHub-style author avatar. We only have logins (no avatar URLs from
  * `gh`), so this renders the login's initials on a warm surface — enough to
