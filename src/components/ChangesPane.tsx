@@ -276,24 +276,28 @@ export function ChangesPane() {
             Files
           </button>
         </nav>
-      </div>
-      {panelTab === "changes" && wt && (
-        <div className="changes-summary flex items-center justify-between gap-2.5 px-4 py-1.5 border-b border-border font-mono text-label">
-          <span className="changes-base whitespace-nowrap normal-case tracking-normal opacity-50">
-            {base ? `vs ${base}` : "working tree"}
-          </span>
-          {files.length > 0 && (
-            <span
-              className="changes-total flex gap-1.5 whitespace-nowrap"
-              title={`Total lines changed across ${files.length} file${
-                files.length === 1 ? "" : "s"
-              }${base ? ` vs ${base}` : ""} — committed and uncommitted`}
-            >
-              <ChangeStat file={totals} />
+        {/* The base + line totals used to be their own band under the tabs;
+         * folding them into this row drops a whole horizontal stripe of chrome
+         * above the file list. Still only on the Changes tab — "vs main" means
+         * nothing over a Files listing. */}
+        {panelTab === "changes" && wt && (
+          <div className="changes-summary ml-auto flex items-center gap-2.5 min-w-0 font-mono text-label">
+            <span className="changes-base whitespace-nowrap normal-case tracking-normal opacity-50 truncate">
+              {base ? `vs ${base}` : "working tree"}
             </span>
-          )}
-        </div>
-      )}
+            {files.length > 0 && (
+              <span
+                className="changes-total flex gap-1.5 whitespace-nowrap"
+                title={`Total lines changed across ${files.length} file${
+                  files.length === 1 ? "" : "s"
+                }${base ? ` vs ${base}` : ""} — committed and uncommitted`}
+              >
+                <ChangeStat file={totals} />
+              </span>
+            )}
+          </div>
+        )}
+      </div>
       {panelTab === "changes" && conflictCount > 0 && (
         <div className="changes-conflict-note flex items-center gap-1.5 px-4 py-1.5 border-b border-border text-label text-danger bg-danger/10">
           <AlertTriangle size={12} className="flex-none" />

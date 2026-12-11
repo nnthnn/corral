@@ -71,24 +71,31 @@ export async function restartFresh(id: string): Promise<void> {
   if (wt) await startAgent(wt, true);
 }
 
-export async function openZed(wt: Worktree): Promise<void> {
+/** Open `wt` in an editor. `command` defaults to the configured
+ * `editor_command`; the header's "Open with" menu passes the app the user
+ * picked instead, without rewriting the setting. `label` names that app in the
+ * error toast. */
+export async function openEditor(
+  wt: Worktree,
+  command = useStore.getState().settings.editor_command,
+  label = "Editor",
+): Promise<void> {
   try {
-    await invoke("open_in_zed", {
-      path: wt.path,
-      editorCommand: useStore.getState().settings.editor_command,
-    });
+    await invoke("open_in_zed", { path: wt.path, editorCommand: command });
   } catch (err) {
-    showError(`Zed wouldn't open: ${err}`);
+    showError(`${label} wouldn't open: ${err}`);
   }
 }
 
-export async function openTerminal(wt: Worktree): Promise<void> {
+/** Open `wt` in a terminal. Same `command`/`label` story as `openEditor`. */
+export async function openTerminal(
+  wt: Worktree,
+  command = useStore.getState().settings.terminal_command,
+  label = "Terminal",
+): Promise<void> {
   try {
-    await invoke("open_terminal", {
-      path: wt.path,
-      terminalCommand: useStore.getState().settings.terminal_command,
-    });
+    await invoke("open_terminal", { path: wt.path, terminalCommand: command });
   } catch (err) {
-    showError(`Terminal wouldn't open: ${err}`);
+    showError(`${label} wouldn't open: ${err}`);
   }
 }

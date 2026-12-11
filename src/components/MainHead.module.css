@@ -15,3 +15,20 @@
 .collapsed :global(.btn) {
   opacity: 1;
 }
+
+/* The worktree-level actions (ticket, rename, Open with) are rare next to the
+ * pane toggles they sit beside, so they get the same faint-until-hovered
+ * treatment. `GitHubWarning` stays outside this group: it is a live warning,
+ * and a warning you have to hover to read is not one. */
+.quartet {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  opacity: 0.25;
+  transition: opacity 150ms;
+}
+
+.quartet:hover,
+.quartet:focus-within {
+  opacity: 1;
+}

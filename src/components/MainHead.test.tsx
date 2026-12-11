@@ -125,21 +125,36 @@ describe("MainHead", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("renders Rename, Zed, and Shell as icon-only buttons with tooltips", () => {
+  it("renders Rename and a single Open-with split button", () => {
     useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
     render(<MainHead />);
     expect(
       screen.getByRole("button", { name: "Rename worktree" }),
     ).toBeInTheDocument();
+    // One control for every editor/terminal, not a fixed "Open in Zed" plus
+    // a separate "Open terminal".
     expect(
       screen.getByRole("button", { name: "Open in Zed" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Open terminal" }),
+      screen.getByRole("button", { name: "Choose app to open in" }),
     ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Open terminal" }),
+    ).not.toBeInTheDocument();
     expect(screen.queryByText("Rename")).not.toBeInTheDocument();
-    expect(screen.queryByText("Zed")).not.toBeInTheDocument();
-    expect(screen.queryByText("Shell")).not.toBeInTheDocument();
+  });
+
+  it("wraps the worktree actions in the faint-at-rest group", () => {
+    useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
+    render(<MainHead />);
+    const group = screen
+      .getByRole("button", { name: "Rename worktree" })
+      .closest(`.${styles.quartet}`);
+    expect(group).not.toBeNull();
+    expect(group).toContainElement(
+      screen.getByRole("button", { name: "Choose app to open in" }),
+    );
   });
 
   it("has no trash button — removing lives with the sidebar row, away from Stop", () => {

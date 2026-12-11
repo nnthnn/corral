@@ -1,23 +1,26 @@
 import clsx from "clsx";
 import {
-  Code2,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
-  Terminal,
   Ticket,
   TriangleAlert,
 } from "lucide-react";
 import { usePrChecksPolling } from "../hooks/usePrChecksPolling";
-import { openTerminal, openZed } from "../lib/agent-actions";
 import {
   githubFor,
   githubHeadline,
   githubPrHint,
   openGithubSettings,
 } from "../lib/github";
+import {
+  EDITOR_CHOICES,
+  OPEN_WITH_GROUPS,
+  openIn,
+  openWithTargets,
+} from "../lib/open-with";
 import { prRecordKnown, resolvePr } from "../lib/pr";
 import { toggleSetting } from "../lib/settings";
 import { useTicketSource } from "../lib/tickets";
@@ -27,6 +30,7 @@ import type { Worktree } from "../types";
 import { worktreeTitle } from "../utils";
 import { Button } from "./Button";
 import styles from "./MainHead.module.css";
+import { OpenWithMenu } from "./OpenWithMenu";
 import { PrStatusBadge } from "./PrStatusBadge";
 import { toggleSidebar } from "./Sidebar";
 import { Tooltip } from "./Tooltip";
@@ -167,6 +171,49 @@ function GithubWarning({ wt }: { wt: Worktree }) {
   );
 }
 
+/** The header's "Open with" control: one split button for every app this
+ * worktree can be handed to. The main half launches the editor (or terminal)
+ * picked last; the caret lists them all (`OPEN_WITH_GROUPS`).
+ *
+ * Replaces a pair of fixed "Open in Zed" / "Open terminal" buttons — each
+ * wired to a single Settings command — so trying another editor is a menu
+ * pick rather than a trip to Settings. */
+function OpenWith({ wt }: { wt: Worktree }) {
+  // Subscribe to the four strings, not to `openWithTargets`'s result: that
+  // returns a fresh object every call, and zustand would re-render forever.
+  const editorKey = useStore((s) => s.settings.open_with_editor);
+  const terminalKey = useStore((s) => s.settings.open_with_terminal);
+  const editorCommand = useStore((s) => s.settings.editor_command);
+  const terminalCommand = useStore((s) => s.settings.terminal_command);
+  const { editor, terminal } = openWithTargets({
+    editor_command: editorCommand,
+    terminal_command: terminalCommand,
+    open_with_editor: editorKey,
+    open_with_terminal: terminalKey,
+  });
+  // One button, two groups. The editor is the headline action; the terminal
+  // entries sit in the same menu, so this stays one control in the header
+  // rather than two pairs of split buttons.
+  const current = editor ?? terminal;
+  if (!current) return null;
+  return (
+    <OpenWithMenu
+      groups={OPEN_WITH_GROUPS}
+      current={current}
+      currentKind={editor ? "editor" : "terminal"}
+      onPick={(choice) =>
+        openIn(
+          wt,
+          choice,
+          EDITOR_CHOICES.some((c) => c.key === choice.key)
+            ? "editor"
+            : "terminal",
+        )
+      }
+    />
+  );
+}
+
 /** Worktree-level actions for the selected worktree. The terminal's own
  * controls — Start/Resume, New session, Stop, Repaint — deliberately live in
  * the tab bar instead (`AgentControls`), as does removing a worktree (the
@@ -203,46 +250,29 @@ function MainHeadActions({ wt }: { wt: Worktree }) {
       {prInfo && <PrStatusBadge info={prInfo} />}
       <div className="head-actions ml-auto flex gap-1.5 items-center shrink-0">
         <GithubWarning wt={wt} />
-        <Tooltip label={ticketLabel}>
-          <Button
-            variant="ghost"
-            icon
-            aria-label={ticketLabel}
-            onClick={() => useStore.setState({ linearDialogOpen: true })}
-          >
-            <Ticket size={16} />
-          </Button>
-        </Tooltip>
-        <Tooltip label="Rename">
-          <Button
-            variant="ghost"
-            icon
-            aria-label="Rename worktree"
-            onClick={() => openRenameDialog(wt)}
-          >
-            <Pencil size={16} />
-          </Button>
-        </Tooltip>
-        <Tooltip label="Open in Zed">
-          <Button
-            variant="ghost"
-            icon
-            aria-label="Open in Zed"
-            onClick={() => openZed(wt)}
-          >
-            <Code2 size={16} />
-          </Button>
-        </Tooltip>
-        <Tooltip label="Open terminal">
-          <Button
-            variant="ghost"
-            icon
-            aria-label="Open terminal"
-            onClick={() => openTerminal(wt)}
-          >
-            <Terminal size={16} />
-          </Button>
-        </Tooltip>
+        <div className={styles.quartet}>
+          <Tooltip label={ticketLabel}>
+            <Button
+              variant="ghost"
+              icon
+              aria-label={ticketLabel}
+              onClick={() => useStore.setState({ linearDialogOpen: true })}
+            >
+              <Ticket size={16} />
+            </Button>
+          </Tooltip>
+          <Tooltip label="Rename">
+            <Button
+              variant="ghost"
+              icon
+              aria-label="Rename worktree"
+              onClick={() => openRenameDialog(wt)}
+            >
+              <Pencil size={16} />
+            </Button>
+          </Tooltip>
+          <OpenWith wt={wt} />
+        </div>
         <div className="ml-2">
           <ChangesToggle />
         </div>

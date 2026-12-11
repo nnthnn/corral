@@ -37,6 +37,8 @@ export const DEFAULT_SETTINGS: Settings = {
   caffeinate_enabled: true,
   worktrees_root: "",
   terminal_command: "ghostty",
+  open_with_editor: "",
+  open_with_terminal: "",
   idle_timeout_enabled: false,
   idle_timeout_minutes: 30,
   claude_executable_path: "",

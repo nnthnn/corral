@@ -5,7 +5,8 @@ import { useStore } from "../store";
 import type { Worktree } from "../types";
 import {
   agentButtonLabel,
-  openZed,
+  openEditor,
+  openTerminal,
   restartAgent,
   restartFresh,
   startAgent,
@@ -211,16 +212,45 @@ describe("restartFresh", () => {
   });
 });
 
-describe("openZed", () => {
+describe("openEditor", () => {
   it("invokes open_in_zed with the configured editor command", async () => {
     useStore.setState((s) => ({
       settings: { ...s.settings, editor_command: "zed" },
     }));
     vi.mocked(invoke).mockResolvedValueOnce(undefined);
-    await openZed(wt);
+    await openEditor(wt);
     expect(invoke).toHaveBeenCalledWith("open_in_zed", {
       path: "/path",
       editorCommand: "zed",
+    });
+  });
+
+  it("launches the command it's handed, leaving the setting alone", async () => {
+    // The "Open with" menu passes the picked app explicitly, so a one-off
+    // pick can't rewrite the configured default.
+    useStore.setState((s) => ({
+      settings: { ...s.settings, editor_command: "zeditor" },
+    }));
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
+    await openEditor(wt, "code");
+    expect(invoke).toHaveBeenCalledWith("open_in_zed", {
+      path: "/path",
+      editorCommand: "code",
+    });
+    expect(useStore.getState().settings.editor_command).toBe("zeditor");
+  });
+});
+
+describe("openTerminal", () => {
+  it("invokes open_terminal with the configured terminal command", async () => {
+    useStore.setState((s) => ({
+      settings: { ...s.settings, terminal_command: "ghostty" },
+    }));
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
+    await openTerminal(wt);
+    expect(invoke).toHaveBeenCalledWith("open_terminal", {
+      path: "/path",
+      terminalCommand: "ghostty",
     });
   });
 });
