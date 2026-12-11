@@ -106,7 +106,7 @@ export function RebaseButton({
       <Button
         variant="ghost"
         disabled
-        className="inline-flex items-center gap-1.5"
+        className="inline-flex items-center justify-center gap-1.5 min-w-28"
       >
         <Loader2 size={14} className="animate-spin" />
         Rebasing…
