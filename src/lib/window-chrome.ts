@@ -1,18 +1,54 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { invoke } from "./tauri";
 
 /**
- * Resolves `true` when corral should draw its own close button: either the
- * compositor/WM did not grant real decorations, or the check itself failed.
- * Failing toward "show the button" is deliberate — a redundant button next
- * to real OS decorations is a much smaller problem than a window with no
- * way to close it at all.
+ * Which window-chrome arrangement corral is in — answered by the backend
+ * (`window_chrome`), because it's a compile-time fact there
+ * (`lib.rs::window_chrome_kind`) and only a guess from inside the webview.
+ *
+ * - `"none"`: the OS drew real decorations (Linux desktops that aren't tiling
+ *   WMs, Windows), so it has its own close button.
+ * - `"macos"`: an overlay title bar — the system still draws the traffic
+ *   lights, floating over the webview's top-left corner, so corral's own
+ *   chrome just has to stay out of their way (`styles.css`'s
+ *   `has-macos-overlay` rules) and nothing else.
+ * - `"close-only"`: no decorations and no traffic lights (known tiling WMs),
+ *   so `WindowControls` draws the one button that has to exist.
  */
-export async function needsCustomChrome(): Promise<boolean> {
+export type WindowChromeKind = "none" | "macos" | "close-only";
+
+/**
+ * Resolves which window chrome arrangement corral is in (see
+ * [`WindowChromeKind`]), or `null` when the backend couldn't answer.
+ *
+ * This used to be inferred from `isDecorated()` plus a `matchMedia` probe for
+ * Darwin, and this system's WebKit answers `(-webkit-touch-callout: none)` as
+ * `false` — so macOS looked like a decoration-less tiling WM and drew its own
+ * X over an (empty) overlay title bar. The backend knows the platform for
+ * certain; ask it instead.
+ *
+ * `null` rather than a guessed kind: an unanswered question leaves both
+ * `needsCustomChrome` and `macosOverlayTitleBar` false, so corral draws nothing
+ * extra and the layout stays neutral. That's the right trade on macOS, where
+ * guessing `"close-only"` puts the X over the traffic lights and drops their
+ * insets (the bug this branch fixes). It is a *worse* trade on a Linux tiling
+ * WM, where `"close-only"` is the true answer and `null` means no corral-drawn
+ * close button at all — the WM's own bindings still close the window, and the
+ * failure is logged, so it stays diagnosable rather than silent. This only
+ * happens if the backend can't answer, which is the same process hosting the
+ * window.
+ */
+export async function windowChromeKind(): Promise<WindowChromeKind | null> {
   try {
-    const decorated = await getCurrentWindow().isDecorated();
-    return !decorated;
-  } catch {
-    return true;
+    const kind = await invoke("window_chrome");
+    if (kind === "macos" || kind === "none" || kind === "close-only") {
+      return kind;
+    }
+    console.warn(`[corral] unexpected window_chrome answer: ${String(kind)}`);
+    return null;
+  } catch (err) {
+    console.warn("[corral] window_chrome failed", err);
+    return null;
   }
 }
 

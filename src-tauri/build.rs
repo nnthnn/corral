@@ -49,6 +49,7 @@ fn main() {
             "notify_icon",
             "send_notification",
             "home_dir",
+            "window_chrome",
             "platform_defaults",
             "memory_usage",
             "list_monospace_fonts",

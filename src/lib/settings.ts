@@ -17,7 +17,29 @@ export async function loadSettings(): Promise<void> {
 }
 
 export async function saveSettings(): Promise<void> {
-  await invoke("save_settings", { settings: useStore.getState().settings });
+  const settings = useStore.getState().settings;
+  // `sidebar_width`/`changes_width` are `u32` in Rust, and serde rejects the
+  // *entire* payload for one fractional value — so a stray float from a drag
+  // failed every Settings save, not just the width (DEV-107). `clampWidth`
+  // rounds at the source; this is the belt to that braces, so nothing else
+  // that ever writes a width (a test, a future handle, a restored old value)
+  // can take the whole form down with it. The `isFinite` guard covers NaN,
+  // which `Math.round` passes through and JSON would send as `null`.
+  const round = (w: number, fallback: number) =>
+    Number.isFinite(w) ? Math.round(w) : fallback;
+  await invoke("save_settings", {
+    settings: {
+      ...settings,
+      sidebar_width: round(
+        settings.sidebar_width,
+        DEFAULT_SETTINGS.sidebar_width,
+      ),
+      changes_width: round(
+        settings.changes_width,
+        DEFAULT_SETTINGS.changes_width,
+      ),
+    },
+  });
 }
 
 let settingsSaveTimer: number | null = null;

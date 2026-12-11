@@ -8,7 +8,6 @@
   },
   "permissions": [
     "core:default",
-    "core:window:allow-is-decorated",
     "core:window:allow-close",
     "opener:default",
     "notification:default",
@@ -19,6 +18,7 @@
     "allow-notify-icon",
     "allow-send-notification",
     "allow-home-dir",
+    "allow-window-chrome",
     "allow-platform-defaults",
     "allow-memory-usage",
     "allow-list-monospace-fonts",

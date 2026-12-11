@@ -111,6 +111,11 @@ export function MainHead() {
     return (
       <header className={HEADER_CLASS} data-tauri-drag-region>
         <SidebarToggle />
+        {/* `ml-auto` keeps this clear of the traffic lights on macOS when the
+            sidebar is collapsed: the header's `padding-left` (styles.css's
+            `has-macos-overlay.sidebar-collapsed .main-head`) pushes
+            `SidebarToggle` right, and without `ml-auto` this button would
+            drift back under them. */}
         <div className="ml-auto">
           <ChangesToggle />
         </div>

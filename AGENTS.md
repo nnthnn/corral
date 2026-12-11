@@ -301,7 +301,27 @@ There is deliberately **no macOS job in `ci.yml`**: it would never run, and a
 green check that silently means "macOS was never compiled" is worse than none.
 `cfg(target_os = "macos")` code is therefore only compiled when someone builds
 on a Mac — keep that in mind when touching `caffeinate.rs` or `shell_env.rs`.
-That gap has already hidden real breaks: `corral-core` linked
+
+**The gap runs both ways, and the same absence of local signal hides each
+side.** CI compiles Linux, so a *Linux-only* break shows up there while a
+developer on a Mac sees green locally; and a **macOS-only API called from shared
+code** compiles perfectly on the Mac and fails CI. That second one bit the
+custom title bar (DEV-104): `WebviewWindowBuilder::title_bar_style` and
+`hidden_title` are `#[cfg(target_os = "macos")]` *methods*, so a chain like
+`.decorations(..).title_bar_style(..).hidden_title(..)` is valid only on macOS —
+and passing `cfg!(target_os = "macos")` as the *argument* doesn't help, because
+it's the method that's missing, not its parameter. The fix is to build the
+window into a `let`, then apply the platform-only methods inside a
+`#[cfg(target_os = "macos")]` block. Two follow-ons:
+- That makes `let mut builder` `mut`-unused on every other platform, which
+  `-D warnings` turns into a build failure — hence
+  `#[cfg_attr(not(target_os = "macos"), allow(unused_mut))]` on the `let`.
+- **Check the vendored Tauri source before trusting a builder method to be
+  portable** (`~/.cargo/git/checkouts/tauri-patched-*/<rev>/crates/tauri/src/`):
+  `title_bar_style`, `hidden_title`, `app_theme`, `effects` and friends are
+  macOS-only there. `grep -B3 "fn <method>"` shows the `cfg` in one line.
+
+That gap has also hidden real breaks: `corral-core` linked
 tokio only for Linux, so `secret::tests` failed to compile on macOS; and
 `settings::tests` once installed a mock with `keyring_core::set_default_store`,
 which the keyring backend never consulted, so the test silently used the real
@@ -518,6 +538,61 @@ see: matching was a plain substring, so killing session `abc` also killed
   The `[patch.crates-io]` tauri/wry forks can't be target-gated
   (Cargo has no per-target `[patch]`), so they apply everywhere, but their
   fixes are Linux-only at runtime.
+- **macOS has a custom title bar: a transparent, title-less native bar with
+  the real traffic lights over the webview.** The window stays **titled with
+  its decorations** (`should_decorate()` is `true` on macOS) and gets
+  `.title_bar_style(Overlay)` + `.hidden_title(true)` (the window is built in
+  Rust precisely so this stays `#[cfg(target_os = "macos")]`, since
+  `tauri.conf.json` can't be platform-conditional). **Both pieces are
+  load-bearing:** `NSWindow` only draws traffic lights for a *titled* window,
+  so `decorations(false)` + Overlay yields a borderless window with no buttons
+  at all (observed as styleMask 32780); and `hidden_title` is what keeps the
+  window's name out of the bar — `Overlay` alone doesn't hide it. macOS is
+  therefore a *third* chrome case, not just "decorated" or "close-only", and
+  the three-way answer comes from **Rust**: `lib.rs::window_chrome_kind()`
+  (`cfg!(target_os = "macos")`, else `should_decorate()`) exposed as the
+  `window_chrome` command and read by
+  `lib/window-chrome.ts::windowChromeKind()`. `bootstrap()` splits it into
+  `needsCustomChrome` (close-only button) and `macosOverlayTitleBar`. An
+  unanswered question is `null`, not a guessed kind — see below.
+  - **Don't move that decision back into the webview.** It was `isDecorated()`
+    plus a `matchMedia("(-webkit-touch-callout: none)")` Darwin probe, and
+    this WebKit answers that feature as *unsupported* (`false`) — so the
+    macOS build looked like a decoration-less tiling WM and drew
+    `WindowControls`' X instead of any close affordance. `isDecorated()` alone
+    can't tell the two undecorated cases apart, and every other in-page "am I
+    on a Mac" check (`prefers-color-scheme` is a Retina check under WebKit's
+    Darwin UA; UA sniffing is a guess) is no better. The platform is a
+    compile-time fact in Rust. For the same reason a failed/unrecognised
+    answer resolves to `null` (nothing extra rendered) rather than
+    `"close-only"`: guessing wrong there puts the X back over the lights.
+  - Adding it meant the usual three places (gone through): `generate_handler!`
+    in `lib.rs`, `build.rs`'s `AppManifest::commands`, and
+    `capabilities/default.json` — `check-command-registrations.sh` covers it.
+  - The lights sit **in the sidebar toolbar row** (`Sidebar`'s
+    `.sidebar-projects`, now with no "Projects" label, toolbar right-aligned).
+    `body.has-macos-overlay` rules in `styles.css` make that row 48px so its
+    `items-center` puts the buttons on the lights' line, and floor the sidebar
+    at 280px via `max(280px, …)` in the grid — the lights span ~102px and the
+    toolbar needs ~172px, so narrower panes clipped the rightmost buttons
+    (the drag handle's own floor is 200px). It and the row height are measured
+    on macOS 26, so re-measure if the OS moves the lights.
+  - **`--macos-lights-width` has two consumers, and anything else that can sit
+    under the top-left corner needs its own inset.** Today: `.main-head`
+    (sidebar collapsed) and `.settings-header` (full-window Settings), both via
+    `padding-left`. The sidebar's own row (`min-height: 48px`) is a *height*,
+    not this width. A flow child of a padded box is pushed by it, so
+    `SidebarToggle` (MainHead's first child) is cleared by the `.main-head`
+    padding; the `ml-auto` on MainHead's changes-toggle wrapper is what keeps
+    *that* button clear too.
+  - **With the sidebar collapsed the lights sit over `MainHead`'s header
+    instead**, so `styles.css` gives `.main-head` the same left inset — don't
+    "simplify" that away. In the full-window Settings view the sidebar is
+    hidden outright and `.settings-header` takes the inset itself.
+  - The row keeps `data-tauri-drag-region`; drags started on the lights
+    themselves are the OS's.
+  - Verifying this needs a real `just bundle` dmg: a loose `just run` binary
+    is not an `.app`, and `titleBarStyle` behavior can differ there.
 - **`sysinfo` lists Linux threads as processes, so don't sum `processes()`
   blindly.** Every `/proc/<tid>` becomes its own `Process` whose `parent()` is
   the *thread group leader* and whose `memory()` is the **whole process's**

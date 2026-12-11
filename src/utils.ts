@@ -1,7 +1,12 @@
 import type { ChecksSummary, GitStatus, PrInfo, Worktree } from "./types";
 
 export function clampWidth(value: number, min: number, max: number): number {
-  return Math.min(Math.max(value, min), max);
+  // Rounded, not just clamped: pane widths are `u32` in Rust (`Settings`), and
+  // a drag's `pointermove` clientX is fractional on a Retina display, so
+  // `startWidth + delta` produced e.g. 395.26171875 — which `save_settings`
+  // rejected outright ("invalid type: floating point, expected u32"), so the
+  // whole Settings form failed to save.
+  return Math.round(Math.min(Math.max(value, min), max));
 }
 
 /** Formats a byte count as a compact human-readable size ("512.0 MB",

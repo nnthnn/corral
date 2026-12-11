@@ -7,7 +7,7 @@ import { initProvisioning } from "./lib/provisioning-events";
 import { initRun } from "./lib/run-events";
 import { loadSettings } from "./lib/settings";
 import { invoke } from "./lib/tauri";
-import { needsCustomChrome } from "./lib/window-chrome";
+import { windowChromeKind } from "./lib/window-chrome";
 import { initWorktreeWatch } from "./lib/worktree-watch-events";
 import { useStore } from "./store";
 
@@ -16,6 +16,18 @@ import { useStore } from "./store";
  * the backend's filesystem-watch event, and do the initial worktree load.
  * Called once from `main.tsx`, after the initial React render. */
 export async function bootstrap(): Promise<void> {
+  // Asked first and applied the moment it lands (not after settings), because
+  // the answer drives the window's top-left layout (macOS's traffic-light
+  // insets): waiting behind `loadSettings` let the window paint neutral and
+  // then reflow. Asked exactly once — two calls would race, and a later `null`
+  // would flip the macOS insets back off. `windowChromeKind` never rejects; it
+  // resolves `null` on any failure.
+  void windowChromeKind().then((kind) =>
+    useStore.setState({
+      needsCustomChrome: kind === "close-only",
+      macosOverlayTitleBar: kind === "macos",
+    }),
+  );
   await loadSettings();
   initNotifications();
   invoke("home_dir")
@@ -23,9 +35,6 @@ export async function bootstrap(): Promise<void> {
     .catch(() => {
       /* path display just falls back to the full path */
     });
-  needsCustomChrome().then((customChromeNeeded) =>
-    useStore.setState({ needsCustomChrome: customChromeNeeded }),
-  );
   // Backend watches ~/source for renames/creates/removes done outside the
   // GUI (e.g. an agent running `corral rename` in its own PTY) and emits
   // this whenever something changes, so the sidebar catches up without a

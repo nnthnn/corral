@@ -671,6 +671,69 @@ body.has-window-controls:not(.changes-collapsed) .changes-head {
 body.has-window-controls.settings-full .settings-header {
   padding-right: 2.75rem;
 }
+/* macOS's overlay title bar (lib.rs's `macos_title_bar` + `hidden_title`): the
+ * real traffic lights float over the webview's top-left corner, in the
+ * sidebar's toolbar row, so they read as owning that space rather than as a
+ * separate native bar. The row's `items-center` puts the buttons on the
+ * lights' own centre line; the toolbar is right-aligned (`justify-end`) so it
+ * never runs into them. The light geometry below is measured on macOS 26 —
+ * if a future OS (or System Settings' large title bars) moves or grows them,
+ * these insets need re-measuring.
+ *
+ * These rules are mutually exclusive with the `has-window-controls` block
+ * above by construction — that is `close-only` (Linux tiling WMs, top-right X),
+ * this is `macos` — so the two never stack, and they touch opposite edges. */
+/* Declared here rather than in the top token block on purpose: it has exactly
+ * two consumers, the rules directly below. */
+:root {
+  /* Window edge to the right of the green light: 20px + 3×14px + 2×20px. */
+  --macos-lights-width: 102px;
+}
+body.has-macos-overlay .sidebar-projects {
+  min-height: 48px;
+}
+/* The lights span --macos-lights-width and the toolbar needs ~172px, so the
+ * row only fits both at a sidebar width of ~274px. The drag handle's floor is
+ * 200px, and the row is `justify-end` in an `overflow-hidden` column, so a
+ * narrower sidebar clipped the rightmost buttons. Pin the sidebar's minimum
+ * on macOS rather than raising the handle's floor, which would make a narrow
+ * pane impossible to *reach* rather than just crowded. */
+body.has-macos-overlay .app {
+  grid-template-columns:
+    max(280px, var(--sidebar-width, 20rem)) minmax(480px, 1fr)
+    var(--changes-width, 24rem);
+}
+body.has-macos-overlay.sidebar-collapsed .app {
+  grid-template-columns: 0 minmax(480px, 1fr) var(--changes-width, 24rem);
+}
+/* Every collapsed variant of the base rules above needs a macOS counterpart
+ * that carries the sidebar floor. A grid track's size comes only from
+ * `grid-template-columns`, so `body.changes-collapsed .changes { width: 0 }`
+ * does not shrink the track — without these two, collapsing the changes pane
+ * on macOS left a dead column of --changes-width instead of giving the space
+ * to the middle one.
+ *
+ * Add the `body.has-macos-overlay.<flags> .app` twin whenever you add a
+ * `body.<flags> .app` grid rule above. */
+body.has-macos-overlay.changes-collapsed .app {
+  grid-template-columns:
+    max(280px, var(--sidebar-width, 20rem)) minmax(480px, 1fr)
+    0;
+}
+body.has-macos-overlay.sidebar-collapsed.changes-collapsed .app {
+  grid-template-columns: 0 minmax(480px, 1fr) 0;
+}
+/* Settings hides `.sidebar`, so the full-page title starts at the window's
+ * top edge and has to clear the lights itself. */
+body.has-macos-overlay.settings-full .settings-header {
+  padding-left: calc(var(--macos-lights-width) + 0.75rem);
+  padding-top: calc(1.75rem + 8px);
+}
+/* With the sidebar collapsed its column is 0, so MainHead's header (also
+ * 48px with `items-center`) is what sits under the lights. */
+body.has-macos-overlay.sidebar-collapsed .main-head {
+  padding-left: calc(var(--macos-lights-width) + 0.75rem);
+}
 /* webkit2gtk re-synthesizes :hover (and a real `mouseenter`) for whatever
  * element the OS cursor happens to rest over the instant this window
  * regains focus — even when focus changed with no real mouse movement at

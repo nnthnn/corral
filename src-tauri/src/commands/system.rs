@@ -212,6 +212,14 @@ pub fn home_dir() -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Which window-chrome arrangement this platform is in — see
+/// `lib.rs::window_chrome_kind`. The window itself is built in `lib.rs`, so
+/// the decision lives beside it and this is only the IPC surface.
+#[tauri::command]
+pub fn window_chrome() -> &'static str {
+    crate::window_chrome_kind()
+}
+
 /// The platform's default external-editor and external-terminal commands —
 /// the same values `Settings::default()` seeds, so the frontend can persist a
 /// blank field as the *actual* default instead of hardcoding a Linux-only

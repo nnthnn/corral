@@ -37,6 +37,17 @@ describe("Sidebar", () => {
     expect(screen.getByText("corral")).toBeInTheDocument();
   });
 
+  it("keeps the sidebar header a drag region", () => {
+    // macOS's traffic lights sit inside this row (see styles.css's
+    // `has-macos-overlay` rules), so the row is the window's title bar and
+    // must stay draggable.
+    useStore.setState({ worktrees: [wt("corral", "hulling")] });
+    const { container } = render(<Sidebar />);
+    expect(container.querySelector(".sidebar-projects")).toHaveAttribute(
+      "data-tauri-drag-region",
+    );
+  });
+
   it("filters rows as you type", () => {
     useStore.setState({
       worktrees: [wt("corral", "hulling"), wt("corral", "churning")],

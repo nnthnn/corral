@@ -153,10 +153,17 @@ export interface AppState {
    * worktree-facing surface must read it through `githubFor(slot, project)` —
    * never as if it described whatever worktree is selected now (DEV-69). */
   github: GithubSlot | null;
-  /** `true` when the compositor/WM did not grant real window decorations
-   * (e.g. Hyprland) — set once at startup by `bootstrap()`. Drives whether
-   * `WindowControls` renders its own minimize/maximize/close buttons. */
+  /** The backend says this platform gives the window **no OS close
+   * affordance**, so `WindowControls` must draw one (known Linux tiling WMs —
+   * `lib.rs::window_chrome_kind`'s `"close-only"`). Set once at startup by
+   * `bootstrap()`, from the same `window_chrome` answer as
+   * `macosOverlayTitleBar`; the two are mutually exclusive. */
   needsCustomChrome: boolean;
+  /** macOS's overlay title bar (`"macos"`): the window is titled with its real
+   * decorations, but the title bar is transparent under the webview, so the
+   * system's traffic lights float over the sidebar's toolbar row (`styles.css`'s
+   * `has-macos-overlay` rules). Same startup source as `needsCustomChrome`. */
+  macosOverlayTitleBar: boolean;
   filterText: string;
   attentionOnly: boolean;
   /** Worktree ids that produced output while backgrounded, not yet viewed —
@@ -336,6 +343,7 @@ export const useStore = create<AppState>(() => ({
   settingsSection: null,
   github: null,
   needsCustomChrome: false,
+  macosOverlayTitleBar: false,
   filterText: "",
   attentionOnly: false,
   unreadOutput: new Set(),
