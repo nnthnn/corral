@@ -115,6 +115,37 @@ describe("MainHead", () => {
     expect(screen.getByText("Fix Login Timeout")).toBeInTheDocument();
   });
 
+  it("records an editor picked from the Open with menu as an editor", async () => {
+    // Regression: the group was inferred from the choice's key, so picking
+    // from the caret recorded whatever `EDITOR_CHOICES` happened to say about
+    // that key rather than which group the entry came from — and a key in both
+    // groups is resolved by the wrong list. Terminals having been picked last
+    // is what makes the main half a terminal.
+    useStore.setState({
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      settings: {
+        ...useStore.getState().settings,
+        // A remembered terminal, so the main half starts on the terminal group.
+        open_with_terminal: "iterm2",
+      },
+    });
+    render(<MainHead />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose app to open in" }),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: /VS Code/ }));
+
+    expect(useStore.getState().settings.open_with_editor).toBe("code");
+    expect(useStore.getState().settings.open_with_terminal).toBe("iterm2");
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        "open_in_zed",
+        expect.objectContaining({ editorCommand: "code" }),
+      ),
+    );
+  });
+
   it("no longer offers Start on the selected worktree", () => {
     // Agent lifecycle moved to AgentControls in the tab bar; see its own
     // suite for starting/stopping.

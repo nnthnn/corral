@@ -26,7 +26,14 @@ const zed: OpenChoice = { key: "zed", label: "Zed", command: "zeditor" };
 
 describe("OpenWithMenu", () => {
   it("names the main half after the current choice", () => {
-    render(<OpenWithMenu groups={groups} current={zed} onPick={() => {}} />);
+    render(
+      <OpenWithMenu
+        groups={groups}
+        current={zed}
+        currentKind="editor"
+        onPick={() => {}}
+      />,
+    );
     expect(
       screen.getByRole("button", { name: "Open in Zed" }),
     ).toBeInTheDocument();
@@ -34,9 +41,16 @@ describe("OpenWithMenu", () => {
 
   it("launches the current choice from the main half", () => {
     const onPick = vi.fn();
-    render(<OpenWithMenu groups={groups} current={zed} onPick={onPick} />);
+    render(
+      <OpenWithMenu
+        groups={groups}
+        current={zed}
+        currentKind="editor"
+        onPick={onPick}
+      />,
+    );
     fireEvent.click(screen.getByRole("button", { name: "Open in Zed" }));
-    expect(onPick).toHaveBeenCalledWith(zed);
+    expect(onPick).toHaveBeenCalledWith(zed, "editor");
   });
 
   it("lists every choice, grouped, and marks the current one", () => {
@@ -64,12 +78,19 @@ describe("OpenWithMenu", () => {
 
   it("picks a different app from the menu and closes it", () => {
     const onPick = vi.fn();
-    render(<OpenWithMenu groups={groups} current={zed} onPick={onPick} />);
+    render(
+      <OpenWithMenu
+        groups={groups}
+        current={zed}
+        currentKind="editor"
+        onPick={onPick}
+      />,
+    );
     fireEvent.click(
       screen.getByRole("button", { name: "Choose app to open in" }),
     );
     fireEvent.click(screen.getByRole("menuitem", { name: /VS Code/ }));
-    expect(onPick).toHaveBeenCalledWith(groups[0].choices[1]);
+    expect(onPick).toHaveBeenCalledWith(groups[0].choices[1], "editor");
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
@@ -108,7 +129,14 @@ describe("OpenWithMenu", () => {
     // The arrow/Home/End/Enter handlers live on the floating div, and they only
     // fire if focus actually lands there. The rAF-based focus could silently
     // no-op against an unmounted portal, leaving every key press on the caret.
-    render(<OpenWithMenu groups={groups} current={zed} onPick={() => {}} />);
+    render(
+      <OpenWithMenu
+        groups={groups}
+        current={zed}
+        currentKind="editor"
+        onPick={() => {}}
+      />,
+    );
     fireEvent.click(
       screen.getByRole("button", { name: "Choose app to open in" }),
     );
@@ -118,7 +146,14 @@ describe("OpenWithMenu", () => {
 
   it("moves the highlight with the arrow keys and picks with Enter", async () => {
     const onPick = vi.fn();
-    render(<OpenWithMenu groups={groups} current={zed} onPick={onPick} />);
+    render(
+      <OpenWithMenu
+        groups={groups}
+        current={zed}
+        currentKind="editor"
+        onPick={onPick}
+      />,
+    );
     fireEvent.click(
       screen.getByRole("button", { name: "Choose app to open in" }),
     );
@@ -129,12 +164,19 @@ describe("OpenWithMenu", () => {
     fireEvent.keyDown(menu, { key: "ArrowDown" });
     fireEvent.keyDown(menu, { key: "Enter" });
 
-    expect(onPick).toHaveBeenCalledWith(groups[0].choices[1]);
+    expect(onPick).toHaveBeenCalledWith(groups[0].choices[1], "editor");
   });
 
   it("closes on Escape without picking", async () => {
     const onPick = vi.fn();
-    render(<OpenWithMenu groups={groups} current={zed} onPick={onPick} />);
+    render(
+      <OpenWithMenu
+        groups={groups}
+        current={zed}
+        currentKind="editor"
+        onPick={onPick}
+      />,
+    );
     fireEvent.click(
       screen.getByRole("button", { name: "Choose app to open in" }),
     );
@@ -148,7 +190,14 @@ describe("OpenWithMenu", () => {
   it("names the highlighted item to assistive tech while arrows move", async () => {
     // The highlight is visual only — DOM focus stays on the menu — so
     // `aria-activedescendant` is the only way a screen reader follows it.
-    render(<OpenWithMenu groups={groups} current={zed} onPick={() => {}} />);
+    render(
+      <OpenWithMenu
+        groups={groups}
+        current={zed}
+        currentKind="editor"
+        onPick={() => {}}
+      />,
+    );
     fireEvent.click(
       screen.getByRole("button", { name: "Choose app to open in" }),
     );
@@ -168,7 +217,14 @@ describe("OpenWithMenu", () => {
   it("keeps the items out of the Tab order, so Tab leaves the menu", () => {
     // The menu itself is the Tab stop and tracks the highlight with
     // `aria-activedescendant`; a menu of Tab stops would fight the arrows.
-    render(<OpenWithMenu groups={groups} current={zed} onPick={() => {}} />);
+    render(
+      <OpenWithMenu
+        groups={groups}
+        current={zed}
+        currentKind="editor"
+        onPick={() => {}}
+      />,
+    );
     fireEvent.click(
       screen.getByRole("button", { name: "Choose app to open in" }),
     );
@@ -177,9 +233,65 @@ describe("OpenWithMenu", () => {
     }
   });
 
+  it("reports the group a menu pick came from, not the current one's", () => {
+    // Regression: the caller derived the group from the choice's *key*, which
+    // is wrong whenever a key is not unique to one group — here `dual` sits in
+    // both, so the pick's group only survives if the menu passes it along.
+    const dualEditor: OpenChoice = {
+      key: "dual",
+      label: "Dual (editor)",
+      command: "dual-editor",
+    };
+    const dualTerminal: OpenChoice = {
+      key: "dual",
+      label: "Dual (terminal)",
+      command: "dual-terminal",
+    };
+    const overlapping: OpenChoiceGroup[] = [
+      { kind: "editor", label: "Editor", choices: [dualEditor] },
+      { kind: "terminal", label: "Terminal", choices: [dualTerminal] },
+    ];
+    const onPick = vi.fn();
+    render(
+      <OpenWithMenu
+        groups={overlapping}
+        current={dualEditor}
+        currentKind="editor"
+        onPick={onPick}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose app to open in" }),
+    );
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: /Dual \(terminal\)/ }),
+    );
+    expect(onPick).toHaveBeenCalledWith(dualTerminal, "terminal");
+  });
+
+  it("reports the main half's own kind when it launches", () => {
+    const onPick = vi.fn();
+    const ghostty = groups[1].choices[0];
+    render(
+      <OpenWithMenu
+        groups={groups}
+        current={ghostty}
+        currentKind="terminal"
+        onPick={onPick}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open in Ghostty" }));
+    expect(onPick).toHaveBeenCalledWith(ghostty, "terminal");
+  });
+
   it("renders nothing with no current choice", () => {
     const { container } = render(
-      <OpenWithMenu groups={groups} current={null} onPick={() => {}} />,
+      <OpenWithMenu
+        groups={groups}
+        current={null}
+        currentKind="editor"
+        onPick={() => {}}
+      />,
     );
     expect(container).toBeEmptyDOMElement();
   });

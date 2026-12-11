@@ -166,7 +166,7 @@ describe("WorktreeHoverCard", () => {
     );
   });
 
-  it("truncates a long branch name in the dense facts row, keeping it in a tooltip", () => {
+  it("truncates a long branch name in the dense facts row, where clicking copies it", () => {
     render(
       <WorktreeHoverCard
         wt={wt({

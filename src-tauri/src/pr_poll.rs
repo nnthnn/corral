@@ -54,6 +54,12 @@ pub struct CachedPr {
 pub struct PrPollCache(Mutex<HashMap<String, CachedPr>>);
 
 impl PrPollCache {
+    /// The raw entry, ignoring `branch`. Test-only: every production reader
+    /// goes through `get_for_branch`, and this exists so a test can assert
+    /// that an entry is still cached on the *wrong* branch (what
+    /// `get_for_branch` refusing it is protecting against). Anything reading
+    /// this in production would reintroduce the stale-PR bug it fixed.
+    #[cfg(test)]
     pub fn get(&self, id: &str) -> Option<CachedPr> {
         self.0.lock().unwrap().get(id).cloned()
     }
@@ -117,7 +123,9 @@ fn poll_worktree(cache: &PrPollCache, id: &str, path: &Path, branch: &str) -> bo
             Ok(runs) => Some(checks::summarize_checks(&runs)),
             Err(e) => {
                 tracing::warn!("pr_poll: gh pr checks failed for {id}: {e}");
-                cache.get(id).and_then(|c| c.checks)
+                // Branch-checked: an entry read on another branch is not this
+                // worktree's previous summary to fall back on.
+                cache.get_for_branch(id, branch).and_then(|c| c.checks)
             }
         },
         _ => None,
@@ -153,7 +161,13 @@ fn apply_result(
                 branch: branch.to_string(),
                 checks,
             };
-            let changed = cache.get(id).as_ref() != Some(&next);
+            // Compare against the *branch-checked* entry, not the raw one:
+            // a stale entry from a reused id would otherwise compare equal
+            // (same info) and report "unchanged", so no `fs-changed` fires and
+            // the frontend never picks up the corrected value — the entry
+            // would be silently left on the old branch while `list_worktrees`
+            // refuses to show it, leaving the row with no PR at all.
+            let changed = cache.get_for_branch(id, branch).as_ref() != Some(&next);
             cache.insert(id, next);
             changed
         }
@@ -409,6 +423,50 @@ mod tests {
             cache.get("corral/hulling").map(|c| c.branch),
             Some("feat/other".to_string())
         );
+    }
+
+    #[test]
+    fn apply_result_reports_a_change_when_the_cached_entry_is_on_another_branch() {
+        // Regression: the write-back compared against the unchecked `get`, so
+        // an entry left over from a reused id compared equal (same info) and
+        // reported "unchanged" — no `fs-changed`, so the frontend never
+        // reloaded, while `list_worktrees` refused to show the entry. The row
+        // then had no PR until an unrelated change happened to tick.
+        let cache = PrPollCache::default();
+        cache.insert(
+            "corral/doctoring",
+            CachedPr {
+                info: sample(),
+                branch: "feat/old-work".to_string(),
+                checks: None,
+            },
+        );
+
+        let changed = apply_result(&cache, "corral/doctoring", BRANCH, Ok(Some(sample())), None);
+
+        assert!(
+            changed,
+            "replacing another branch's entry must report a change so the UI refreshes"
+        );
+        assert_eq!(
+            cache.get("corral/doctoring").map(|c| c.branch),
+            Some(BRANCH.to_string())
+        );
+    }
+
+    #[test]
+    fn apply_result_still_reports_no_change_for_the_same_entry() {
+        // The counterpart: an identical re-poll must stay quiet, or every tick
+        // would force a full frontend reload.
+        let cache = PrPollCache::default();
+        apply_result(&cache, "corral/hulling", BRANCH, Ok(Some(sample())), None);
+        assert!(!apply_result(
+            &cache,
+            "corral/hulling",
+            BRANCH,
+            Ok(Some(sample())),
+            None
+        ));
     }
 
     #[test]

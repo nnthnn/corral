@@ -15,12 +15,7 @@ import {
   githubPrHint,
   openGithubSettings,
 } from "../lib/github";
-import {
-  EDITOR_CHOICES,
-  OPEN_WITH_GROUPS,
-  openIn,
-  openWithTargets,
-} from "../lib/open-with";
+import { OPEN_WITH_GROUPS, openIn, openWithTargets } from "../lib/open-with";
 import { prRecordKnown, resolvePr } from "../lib/pr";
 import { toggleSetting } from "../lib/settings";
 import { useTicketSource } from "../lib/tickets";
@@ -201,15 +196,7 @@ function OpenWith({ wt }: { wt: Worktree }) {
       groups={OPEN_WITH_GROUPS}
       current={current}
       currentKind={editor ? "editor" : "terminal"}
-      onPick={(choice) =>
-        openIn(
-          wt,
-          choice,
-          EDITOR_CHOICES.some((c) => c.key === choice.key)
-            ? "editor"
-            : "terminal",
-        )
-      }
+      onPick={(choice, kind) => openIn(wt, choice, kind)}
     />
   );
 }

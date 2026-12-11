@@ -55,11 +55,14 @@ export function OpenWithMenu({
   /** The choice the main half launches — always one of `groups`' entries. */
   current: OpenChoice | null;
   /** Which group `current` belongs to. Two apps in different groups can share
-   * a key, so the highlight has to match both. */
-  currentKind?: "editor" | "terminal";
-  /** Called for both the main half and a menu pick; the caller launches it
-   * and remembers the pick. */
-  onPick: (choice: OpenChoice) => void;
+   * a key, so the highlight has to match both — and the main half needs it to
+   * report its own kind on pick. */
+  currentKind: "editor" | "terminal";
+  /** Called for both the main half and a menu pick. The `kind` is the group
+   * the choice came from, passed explicitly rather than inferred by the caller:
+   * a key can appear in either group, and the main half's kind says nothing
+   * about which group a menu pick belonged to. */
+  onPick: (choice: OpenChoice, kind: "editor" | "terminal") => void;
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -104,8 +107,8 @@ export function OpenWithMenu({
     return () => cancelAnimationFrame(id);
   }, [open]);
 
-  function choose(choice: OpenChoice): void {
-    onPick(choice);
+  function choose(choice: OpenChoice, kind: "editor" | "terminal"): void {
+    onPick(choice, kind);
     setOpen(false);
   }
 
@@ -125,7 +128,7 @@ export function OpenWithMenu({
             variant="ghost"
             className="gap-1.5 rounded-r-none px-2 py-1 text-sub"
             aria-label={`Open in ${current.label}`}
-            onClick={() => onPick(current)}
+            onClick={() => onPick(current, currentKind)}
           >
             <span className="whitespace-nowrap">{current.label}</span>
           </Button>
@@ -172,7 +175,7 @@ export function OpenWithMenu({
                 } else if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   const entry = flat[active];
-                  if (entry) choose(entry.choice);
+                  if (entry) choose(entry.choice, entry.kind);
                 }
               },
             })}
@@ -214,15 +217,11 @@ export function OpenWithMenu({
                       // `aria-current="false"` still renders as an attribute.
                       aria-current={isSelected ? "true" : undefined}
                       onMouseEnter={() => setActive(index)}
-                      onClick={() => {
-                        choose(choice);
-                        // Focus is still on the item that just unmounted
-                        // with the menu; hand it back to the caret so the
-                        // next Tab continues from a real element.
-                        if (refs.domReference.current instanceof HTMLElement) {
-                          refs.domReference.current.focus();
-                        }
-                      }}
+                      // No manual focus restore: floating-ui's focus manager
+                      // already returns focus to the reference caret when the
+                      // menu closes, so doing it here only re-focused an
+                      // already-focused element.
+                      onClick={() => choose(choice, group.kind)}
                       className={clsx(
                         "open-with-item flex w-full items-center justify-between gap-3 rounded-sm px-2 py-1 text-left text-label",
                         index === active
