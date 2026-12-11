@@ -1,19 +1,44 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { AlertTriangle, ExternalLink } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  CircleDot,
+  Folder,
+  GitBranch,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { resolvePr } from "../lib/pr";
 import { setWorktreeNote } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
-import type { FeatureStatus } from "../utils";
-import { isMergeComplete, relativeTime, summarizeText, wtId } from "../utils";
-import { FeatureStatusIcon } from "./FeatureStatusIcon";
+import {
+  isMergeComplete,
+  relativeTime,
+  shortenPath,
+  summarizeText,
+  worktreeTitle,
+  wtId,
+} from "../utils";
+import { DiffBar } from "./DiffBar";
 import { MergeButton } from "./MergeButton";
+import { PrStatusBadge } from "./PrStatusBadge";
 import { RebaseButton } from "./RebaseButton";
+import { Tooltip } from "./Tooltip";
+
+/** The PR verdict, spelled out — `PrInfo.review_decision` carries GitHub's
+ * raw enum, which is not something to show a person. */
+const REVIEW_DECISION_LABEL: Record<string, string> = {
+  APPROVED: "Approved",
+  CHANGES_REQUESTED: "Changes requested",
+  REVIEW_REQUIRED: "Review required",
+};
+
+/** Longest PR description excerpt shown under the title. Two-ish sentences
+ * normally fit; this is the backstop for a wall of text. */
+const PR_BODY_MAX_LEN = 220;
 
 interface WorktreeHoverCardProps {
   wt: Worktree;
-  status: FeatureStatus;
   anchorRect: DOMRect;
   onMouseEnter: () => void;
   onMouseLeave: () => void;
@@ -29,7 +54,6 @@ interface WorktreeHoverCardProps {
  * covering the row below it. */
 export function WorktreeHoverCard({
   wt,
-  status,
   anchorRect,
   onMouseEnter,
   onMouseLeave,
@@ -39,10 +63,19 @@ export function WorktreeHoverCard({
   );
   const summary = rawSummary ? summarizeText(rawSummary) : null;
   const prByWtId = useStore((st) => st.prByWtId);
-  const prInfo = resolvePr(wt, prByWtId).info;
+  const { info: prInfo, details } = resolvePr(wt, prByWtId);
   const justMerged = useStore((st) => st.justMergedIds.has(wtId(wt)));
   const mergeComplete = isMergeComplete(wt.status, prInfo, justMerged);
   const selected = useStore((st) => st.selectedId === wtId(wt));
+  const homeDir = useStore((st) => st.homeDir);
+  // The branch diff the Changes pane is showing. `store.changes` describes
+  // **the selected worktree only**, so it is used for this card only when this
+  // is that worktree — otherwise the card would describe a row with a
+  // different branch's numbers. Same for `base`: it names the comparison
+  // ("vs main").
+  const changes = useStore((st) =>
+    st.selectedId === wtId(wt) ? st.changes : null,
+  );
   const [note, setNote] = useState(wt.note);
   const noteRef = useRef(note);
   noteRef.current = note;
@@ -62,88 +95,198 @@ export function WorktreeHoverCard({
   }, []);
   const s = wt.status;
   const dirty = s ? s.staged + s.modified + s.untracked : 0;
+  /** `status`'s branch-vs-base delta: `merge-base..HEAD`, so committed work
+   * only — uncommitted edits are in `dirty` instead. */
+  const committedDelta = s
+    ? { added: s.base_added, removed: s.base_removed }
+    : null;
+  /** The Changes pane's "vs <base>" figure for this worktree: every changed
+   * file's line counts, dirty ones included — which is why it can exceed
+   * `committedDelta`. The "N uncommitted" label spells that out, so the two
+   * can't look like they disagree. A clean tree makes them equal. */
+  const liveDelta = changes
+    ? changes.files.reduce(
+        (acc, f) => ({
+          added: acc.added + f.added,
+          removed: acc.removed + f.removed,
+        }),
+        { added: 0, removed: 0 },
+      )
+    : null;
+  const delta = liveDelta ?? committedDelta;
+  const hasDelta = !!delta && (delta.added > 0 || delta.removed > 0);
+  const baseLabel = changes?.base ?? null;
+  const dirtyFiles = changes?.files.filter((f) => f.dirty).length ?? 0;
+  // One line of supporting prose, in priority order: the live PR's opening
+  // description, then the newest commit subject, then the agent's own
+  // activity summary. Never stacked — the headline already carries the
+  // title, and three paragraphs of context is a page, not a hover card.
+  const prBlurb = details?.body
+    ? summarizeText(details.body, PR_BODY_MAX_LEN)
+    : null;
+  const blurb = prBlurb || s?.last_commit_message || summary;
 
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: onClick only stops propagation to the trigger row's onClick, not an interactive action
     <div
       role="tooltip"
-      className="wt-hover-card fixed z-50 w-80 rounded-md border border-border bg-surface p-3 shadow-lg text-body flex flex-col gap-2"
-      style={{ top: anchorRect.top, left: anchorRect.right + 8 }}
+      // `cursor-default` matters: the card is a DOM child of the row, which is
+      // `cursor-pointer` for clicking — so without it, hovering the card body
+      // showed a hand over plain text. Interactive children opt back in.
+      //
+      // `26rem` rather than the old 20rem (`w-80`): branch names, commit
+      // subjects and worktree paths were truncating to a few characters.
+      // `maxWidth` then shrinks it to fit a narrow window — the anchor is the
+      // sidebar's right edge, so a fixed-width card already starts
+      // mid-screen and a wider one is more likely to overhang.
+      className="wt-hover-card fixed z-50 rounded-md border border-border bg-surface p-3 shadow-lg text-body flex flex-col gap-2 cursor-default"
+      style={{
+        top: anchorRect.top,
+        left: anchorRect.right + 8,
+        width: "26rem",
+        maxWidth: "calc(100vw - 2rem)",
+      }}
       onClick={(e) => e.stopPropagation()}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
     >
-      <div className="flex items-center gap-2 text-sub text-muted">
-        <span className="font-mono flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis">
-          {wt.feature}
-        </span>
-        {s && s.base_added > 0 && (
-          <span className="stat-add">+{s.base_added}</span>
-        )}
-        {s && s.base_removed > 0 && (
-          <span className="stat-del">-{s.base_removed}</span>
-        )}
+      {/* Header: the PR (state pill + number) when there is one, otherwise
+          the worktree's git state; the last-activity time closes the row. */}
+      <div className="flex items-center gap-2 text-sub">
+        <PrStatusBadge info={prInfo} />
+        {prInfo ? (
+          <>
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 bg-transparent border-none p-0 font-mono text-primary cursor-pointer"
+              onClick={() => openUrl(prInfo.url)}
+            >
+              #{prInfo.number}
+              <ArrowUpRight size={12} />
+            </button>
+            {prInfo.review_decision && (
+              <span className="text-label text-muted">
+                {REVIEW_DECISION_LABEL[prInfo.review_decision] ??
+                  prInfo.review_decision}
+              </span>
+            )}
+          </>
+        ) : null}
         {s && s.last_commit_time > 0 && (
-          <span>{relativeTime(s.last_commit_time)}</span>
+          <span className="ml-auto shrink-0 text-label text-muted">
+            {relativeTime(s.last_commit_time)}
+          </span>
         )}
-        <FeatureStatusIcon status={status} />
       </div>
+      {/* Headline. A live PR's title is the best sentence about this
+          worktree; a worktree with no PR yet falls back to its own name. */}
+      <p className="m-0 break-words text-base font-semibold leading-snug text-text">
+        {details?.title || worktreeTitle(wt)}
+      </p>
+      {/* Supporting prose, chosen by what's known: the PR description's
+          opening words, else the last commit subject, else the agent's own
+          activity summary. One line of context, never all three. */}
+      {blurb && (
+        <p className="m-0 line-clamp-3 text-sub leading-relaxed text-muted">
+          {blurb}
+        </p>
+      )}
       {s?.conflicts_with_base && !mergeComplete && (
         // Suppressed once merged: a squash merge rewrites the commit, so the
         // branch keeps "conflicting" with the base it already landed in. The
         // card only ever offers Remove at that point, and the rebase advice is
         // unactionable noise.
-        <div className="flex items-center gap-1.5 text-sub text-danger">
-          <AlertTriangle size={13} className="flex-none" />
-          <span>Would conflict with the base branch — rebase to resolve</span>
+        <div className="flex items-center gap-2 rounded-md bg-danger/10 px-3 py-2 text-sub">
+          <AlertTriangle size={14} className="flex-none text-danger" />
+          <span className="font-semibold text-danger">
+            Conflicts with{baseLabel ? ` ${baseLabel}` : " the base branch"}
+          </span>
+          <span className="text-muted">· rebase to resolve</span>
         </div>
       )}
-      {(s?.last_commit_message || prInfo) && (
-        <div className="flex flex-col gap-1">
-          {s?.last_commit_message && (
-            <span className="font-semibold whitespace-nowrap overflow-hidden text-ellipsis">
-              {s.last_commit_message}
-            </span>
-          )}
-          {prInfo && (
-            <button
-              type="button"
-              className="inline-flex items-center gap-1 self-start bg-transparent border-none p-0 text-sub text-primary cursor-pointer"
-              onClick={() => openUrl(prInfo.url)}
+      {/* The facts block: branch + line delta, and where the worktree lives.
+          Two dense rows on a recessed panel, so the identifying details read
+          as reference rather than prose. */}
+      <div className="flex flex-col gap-1.5 rounded-md bg-bg/60 px-3 py-2 font-mono text-sub">
+        <div className="flex items-center gap-2">
+          <GitBranch size={13} className="flex-none text-muted" />
+          <span className="min-w-0 flex-1 truncate text-text" title={wt.branch}>
+            {wt.branch}
+          </span>
+          {hasDelta && (
+            <Tooltip
+              label={
+                baseLabel
+                  ? `Lines changed vs ${baseLabel}${
+                      dirtyFiles > 0
+                        ? `, including ${dirtyFiles} uncommitted file${
+                            dirtyFiles === 1 ? "" : "s"
+                          }`
+                        : ""
+                    }`
+                  : "Lines changed vs the base branch (committed only)"
+              }
             >
-              #{prInfo.number}
-              <ExternalLink size={11} />
-            </button>
+              {/* `gap-1` rather than a space text node: the two counts are
+                  separate spans (each tinted), and without an explicit gap
+                  they rendered flush as "+118-1". */}
+              <span className="inline-flex shrink-0 items-baseline gap-1 whitespace-nowrap">
+                <span className="stat-add">{`+${delta.added}`}</span>
+                <span className="stat-del">{`-${delta.removed}`}</span>
+              </span>
+            </Tooltip>
+          )}
+          {hasDelta && delta && (
+            <DiffBar added={delta.added} removed={delta.removed} />
           )}
         </div>
-      )}
-      {summary && <span className="text-sub text-muted italic">{summary}</span>}
-      {s &&
-        (dirty > 0 ||
-          s.ahead > 0 ||
-          s.behind > 0 ||
-          s.conflicts > 0 ||
-          s.added > 0 ||
-          s.removed > 0) && (
-          <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-sub text-muted">
-            {s.staged > 0 && <span>{s.staged} staged</span>}
-            {s.modified > 0 && <span>{s.modified} modified</span>}
-            {s.untracked > 0 && <span>{s.untracked} untracked</span>}
-            {s.ahead > 0 && <span>↑{s.ahead}</span>}
-            {s.behind > 0 && <span>↓{s.behind}</span>}
-            {s.conflicts > 0 && (
-              <span>
-                {s.conflicts} conflict{s.conflicts === 1 ? "" : "s"}
+        <div className="flex items-center gap-2 text-muted">
+          <Folder size={13} className="flex-none" />
+          <span className="shrink-0 text-text">{wt.feature}</span>
+          <span className="min-w-0 truncate opacity-80" title={wt.path}>
+            {shortenPath(wt.path, homeDir)}
+          </span>
+        </div>
+        {(dirty > 0 ||
+          s?.ahead ||
+          s?.behind ||
+          // The uncommitted count can be non-zero while `status` reports a
+          // clean tree (it's derived from the Changes pane's files), so it has
+          // to be able to bring this row into existence on its own.
+          (baseLabel && dirtyFiles > 0)) && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-label text-muted">
+            {/* The uncommitted total leads and is the only coloured piece:
+                it's the number that means "there's work not in the branch yet",
+                and `modified`/`untracked` are its parts rather than siblings. */}
+            {dirty > 0 && (
+              <span className="inline-flex items-center gap-1.5 text-warning">
+                <CircleDot size={12} className="flex-none" />
+                {`${dirty} uncommitted`}
               </span>
             )}
-            {s.added > 0 && <span className="stat-add">+{s.added}</span>}
-            {s.removed > 0 && <span className="stat-del">-{s.removed}</span>}
+            {s?.modified ? <span>{`${s.modified} modified`}</span> : null}
+            {s?.untracked ? <span>{`${s.untracked} untracked`}</span> : null}
+            {s?.staged ? <span>{`${s.staged} staged`}</span> : null}
+            {s?.ahead ? <span>{`↑${s.ahead}`}</span> : null}
+            {s?.behind ? <span>{`↓${s.behind}`}</span> : null}
+            {/* What the delta above measures. It used to read "9 files vs
+                main" next to "9 uncommitted" — two different units (changed
+                files in the branch diff vs file statuses in the tree) that
+                happened to print the same number, which read as a miscount.
+                Naming the metric instead of the count removes the collision. */}
+            {baseLabel && hasDelta && <span>vs {baseLabel}</span>}
           </div>
         )}
+      </div>
       <div className="flex flex-col gap-2 pt-2 border-t border-border">
+        {/* Deliberately almost invisible: a bare underlined line, so the note
+            reads as part of the card rather than a form dropped into it. The
+            underline is what advertises it's editable; hover brightens it and
+            focus keeps it, so the affordance is still discoverable. */}
         <input
           type="text"
-          className="text-sub bg-surface-2 border border-border rounded-sm px-2 py-1 text-text"
+          aria-label="Worktree note"
+          className="w-full border-0 border-b border-border bg-transparent px-0.5 py-1 text-sub text-text placeholder:text-muted/60 transition-colors focus:border-primary focus:outline-none focus-visible:outline-none hover:border-muted"
           value={note}
           placeholder="Add a note…"
           onChange={(e) => setNote(e.target.value)}

@@ -149,7 +149,6 @@ export function WorktreeRow({
       {hover.open && anchorRectRef.current && (
         <WorktreeHoverCard
           wt={wt}
-          status={status}
           anchorRect={anchorRectRef.current}
           onMouseEnter={hover.cancelClose}
           onMouseLeave={hover.scheduleClose}
