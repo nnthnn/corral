@@ -487,7 +487,8 @@
     color: inherit;
     border-radius: 2px;
   }
-  .diff-row.find-current .find-hit {
+  .diff-row.find-current .find-hit,
+  .diff-line.find-current .find-hit {
     background: var(--color-warning);
     color: var(--color-bg);
   }

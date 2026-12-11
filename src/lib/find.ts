@@ -48,8 +48,50 @@ export function splitByMatches(text: string, query: string): Segment[] {
   return out;
 }
 
-/** `"3 of 12"`, or a neutral empty state — the find bar's counter text. */
+/** `"3 of 12"`, or a neutral empty state — the find bar's counter text. A
+ * negative `index` (nothing active yet) reports the first match rather than
+ * `0 of N`, so a caller that forgets to clamp still reads sanely. */
 export function matchLabel(count: number, index: number): string {
   if (count === 0) return "No results";
-  return `${index + 1} of ${count}`;
+  const at = index < 0 ? 1 : index + 1;
+  return `${at} of ${count}`;
+}
+
+// ----- Escape ownership -----
+// The find bar and the app-wide Escape handler (`useGlobalShortcuts`) are both
+// listening for the same key, and React's synthetic `onKeyDown` runs at the
+// React root *after* a native `document` listener has already fired — so
+// `stopPropagation()` inside the bar cannot stop the app handler from closing
+// the File tab out from under an open find session. Instead the bar declares
+// that it owns Escape while it's mounted, and `handleEscape` checks that.
+let escapeOwner: symbol | null = null;
+
+/** Claim Escape. Returns a function that releases it — a single token, not a
+ * boolean, so a second claim can't be released early by the first owner
+ * unmounting. */
+export function claimFindEscape(): () => void {
+  const token = Symbol("find-escape");
+  escapeOwner = token;
+  return () => {
+    if (escapeOwner === token) escapeOwner = null;
+  };
+}
+
+/** Whether an open find bar is currently handling Escape itself. */
+export function findOwnsEscape(): boolean {
+  return escapeOwner !== null;
+}
+
+/** The user's current selection, trimmed to a single line, when it's plausible
+ * as a find term: Cmd/Ctrl+F over a word searches for that word (what every
+ * editor does). Returns `""` for no selection, a multi-line selection, or one
+ * longer than a find term could reasonably be — so the bar opens empty
+ * instead of filled with a paragraph or the whole file. */
+export function selectionQuery(): string {
+  const sel = typeof window !== "undefined" ? window.getSelection() : null;
+  const text = sel?.toString().trim() ?? "";
+  if (!text || text.includes("\n") || text.length > 200) return "";
+  // Only a selection inside the page's text; the input the user is typing in
+  // isn't a search term.
+  return text;
 }

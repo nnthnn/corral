@@ -1,5 +1,12 @@
-import { describe, expect, it } from "vitest";
-import { matchLabel, matchRanges, splitByMatches } from "./find";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  claimFindEscape,
+  findOwnsEscape,
+  matchLabel,
+  matchRanges,
+  selectionQuery,
+  splitByMatches,
+} from "./find";
 
 describe("matchRanges", () => {
   it("returns nothing for a blank query", () => {
@@ -59,5 +66,73 @@ describe("matchLabel", () => {
 
   it("reports the 1-based position", () => {
     expect(matchLabel(12, 2)).toBe("3 of 12");
+  });
+
+  it("treats a negative index as the first match, not 0", () => {
+    expect(matchLabel(12, -1)).toBe("1 of 12");
+  });
+});
+
+describe("findEscape ownership", () => {
+  it("is unowned until claimed", () => {
+    expect(findOwnsEscape()).toBe(false);
+  });
+
+  it("is owned while a claim is held, and released after", () => {
+    const release = claimFindEscape();
+    expect(findOwnsEscape()).toBe(true);
+    release();
+    expect(findOwnsEscape()).toBe(false);
+  });
+
+  it("a stale release can't clear a newer claim", () => {
+    const first = claimFindEscape();
+    const second = claimFindEscape();
+    first(); // the older owner unmounts after a newer one claimed
+    expect(findOwnsEscape()).toBe(true);
+    second();
+    expect(findOwnsEscape()).toBe(false);
+  });
+});
+
+describe("selectionQuery", () => {
+  function select(text: string) {
+    const el = document.createElement("div");
+    el.textContent = text;
+    document.body.append(el);
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    return el;
+  }
+
+  afterEach(() => {
+    window.getSelection()?.removeAllRanges();
+    document.body.innerHTML = "";
+  });
+
+  it("returns a selection", () => {
+    select("alpha");
+    expect(selectionQuery()).toBe("alpha");
+  });
+
+  it("trims surrounding whitespace", () => {
+    select("  beta  ");
+    expect(selectionQuery()).toBe("beta");
+  });
+
+  it("ignores a multi-line selection", () => {
+    select("one\ntwo");
+    expect(selectionQuery()).toBe("");
+  });
+
+  it("ignores an absurdly long selection", () => {
+    select("x".repeat(201));
+    expect(selectionQuery()).toBe("");
+  });
+
+  it("returns empty with nothing selected", () => {
+    expect(selectionQuery()).toBe("");
   });
 });

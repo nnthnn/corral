@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { useEffect, useRef } from "react";
-import { matchLabel } from "../lib/find";
+import { claimFindEscape, matchLabel } from "../lib/find";
 import { Button } from "./Button";
 import { Tooltip } from "./Tooltip";
 
@@ -13,9 +13,9 @@ import { Tooltip } from "./Tooltip";
  * controls and owns only the input's own focus/selection.
  *
  * Enter steps forward and Shift+Enter back, matching every other find bar; the
- * buttons do the same for pointer users. Escape closes (the owner also binds
- * it, but handling it here keeps the keypress from bubbling to the app-wide
- * Escape handler that would otherwise close the File tab). */
+ * buttons do the same for pointer users. Escape closes the bar and only the
+ * bar: while mounted it claims Escape (see `claimFindEscape`) so the app-wide
+ * handler doesn't also close the File tab behind it. */
 export function FindBar({
   query,
   count,
@@ -32,14 +32,15 @@ export function FindBar({
   onClose: () => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  // Focus and select on mount (opening the bar from a selection searches for
-  // it, the way editors do), and again whenever the bar is reopened — the
-  // owner unmounts it on close, so this is just a mount effect.
+  // Focus and select on mount, and claim Escape for as long as the bar is up.
+  // The owner unmounts the bar on close, so this is a plain mount effect.
   useEffect(() => {
     const input = inputRef.current;
-    if (!input) return;
-    input.focus();
-    input.select();
+    if (input) {
+      input.focus();
+      input.select();
+    }
+    return claimFindEscape();
   }, []);
 
   return (
@@ -62,10 +63,10 @@ export function FindBar({
             e.preventDefault();
             onStep(e.shiftKey ? -1 : 1);
           } else if (e.key === "Escape") {
-            // Handled here, then stop it: the app-wide Escape listener would
-            // otherwise also close the File tab behind the bar.
+            // Close the bar only. The app-wide handler is guarded separately
+            // (`claimFindEscape`) — a React synthetic `stopPropagation` runs
+            // after the native `document` listener and can't stop it.
             e.preventDefault();
-            e.stopPropagation();
             onClose();
           }
         }}

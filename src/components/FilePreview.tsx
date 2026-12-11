@@ -32,6 +32,24 @@ export function renderKindFor(path: string): "svg" | "markdown" | null {
   return null;
 }
 
+/** Whether a preview body renders searchable *text* lines for this file, given
+ * the Preview/Source toggle — the same three-way choice `FilePreview` makes,
+ * so find-in-file can't count matches in source it isn't drawing.
+ *
+ * An image (raster or SVG in Preview) and rendered markdown have no line list;
+ * a `.md`/`.svg` flipped to Source does, and so does any other text file. A
+ * binary/too-large body has none either. `kind` is `fileContent?.kind`. */
+export function previewShowsText(
+  path: string,
+  showSource: boolean,
+  kind: string | undefined,
+): boolean {
+  if (kind !== "text") return false;
+  const renderKind = renderKindFor(path);
+  // SVG renders as an image, markdown as prose; both only have lines in Source.
+  return renderKind === null || showSource;
+}
+
 /** Pre-highlighted file HTML, rendered as one `.diff-line` block so newlines
  * and multi-line tokens (block comments, template strings) survive. Split out
  * from the caller so the `dangerouslySetInnerHTML` element stays short enough
@@ -104,9 +122,13 @@ export function ViewToggle({
 export function FilePreview({
   showSource,
   findQuery = "",
+  activeFindLine = -1,
 }: {
   showSource: boolean;
   findQuery?: string;
+  /** Index of the find match currently stepped to, so its row reads as the
+   * active one (`find-current`) exactly as in the diff body. `-1` for none. */
+  activeFindLine?: number;
 }) {
   const wt = useStore(currentWt);
   const fileTab = useStore((s) => s.fileTab);
@@ -179,8 +201,15 @@ export function FilePreview({
             </span>
           ) : lineMarks !== null ? (
             lineMarks.map((segs, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: whole list is replaced wholesale on every new file load, never reordered.
-              <span key={i} className="diff-line" data-find-line={i}>
+              <span
+                // biome-ignore lint/suspicious/noArrayIndexKey: whole list is replaced wholesale on every new file load, never reordered.
+                key={i}
+                className={clsx(
+                  "diff-line",
+                  i === activeFindLine && "find-current",
+                )}
+                data-find-line={i}
+              >
                 {segs.some((s) => s.match)
                   ? segs.map((s, j) =>
                       s.match ? (

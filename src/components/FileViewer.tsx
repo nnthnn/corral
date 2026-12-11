@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, EyeOff, MessageSquare, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openDiff } from "../lib/diff";
 import { type DiffLineKind, languageForPath, splitDiff } from "../lib/diffView";
-import { splitByMatches } from "../lib/find";
+import { selectionQuery, splitByMatches } from "../lib/find";
 import { highlightCode } from "../lib/highlight";
 import {
   addReviewFindingToChat,
@@ -16,7 +16,12 @@ import { useStore } from "../store";
 import type { ReviewFinding, Worktree } from "../types";
 import { wtId } from "../utils";
 import { Button } from "./Button";
-import { FilePreview, renderKindFor, ViewToggle } from "./FilePreview";
+import {
+  FilePreview,
+  previewShowsText,
+  renderKindFor,
+  ViewToggle,
+} from "./FilePreview";
 import { FindBar } from "./FindBar";
 import { Tooltip } from "./Tooltip";
 
@@ -378,22 +383,32 @@ export function FileViewer() {
   // ----- Find in file (DEV-83) -----
   // The bar's state lives here rather than in `FindBar` because this view is
   // what knows which rendered lines matched and can scroll them into view.
-  // Only meaningful for a text body: a preview that renders an image/markdown
-  // has no line list to search, so Cmd/Ctrl+F falls through to the webview's
-  // own find there (see the key handler below).
+  // Only meaningful when the body actually draws lines: an image, or markdown
+  // still in Preview, has none (`previewShowsText`), so Cmd/Ctrl+F falls
+  // through to the webview's own find there (see the key handler below).
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [findIndex, setFindIndex] = useState(0);
+  // Wraps whichever body is drawn, so `stepFind` can scroll the active match
+  // in either the diff `<pre>` or the preview's `<pre>` — `bodyRef` alone only
+  // covers the diff.
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  // Whether the body has searchable text lines. Both the key handler and
+  // `findLines` read this, so they agree with what `FilePreview` renders.
+  const searchable = preview
+    ? previewShowsText(path, showSource, fileContent?.kind)
+    : true;
   // Searchable lines in visual order, one entry per rendered row (diff) or
   // source line (preview), keyed the same way the render sites key their
   // `data-find-line`.
   const findLines = useMemo<string[]>(() => {
+    if (!searchable) return [];
     if (preview) {
       if (fileContent?.kind !== "text") return [];
       return fileContent.text.split("\n");
     }
     return (rows ?? []).map((row) => row.text);
-  }, [preview, fileContent, rows]);
+  }, [searchable, preview, fileContent, rows]);
   // Indices (into `findLines`) of every line containing the query, in file
   // order. Recomputed as the query narrows; `activeHit` clamps a stale index
   // below so it can't point past the new list.
@@ -412,6 +427,17 @@ export function FileViewer() {
   // marked "current" rather than merely highlighted.
   const activeLine = activeHit === -1 ? -1 : findHits[activeHit];
 
+  // Flipping a `.md`/`.svg` from Source back to Preview removes the line list
+  // the bar was searching, so close it rather than leave a counter over a
+  // rendered body it can't mark. (Same reason Cmd+F doesn't open there.)
+  useEffect(() => {
+    if (!searchable) {
+      setFindOpen(false);
+      setFindQuery("");
+      setFindIndex(0);
+    }
+  }, [searchable]);
+
   function stepFind(delta: -1 | 1) {
     if (findHits.length === 0) return;
     const next =
@@ -420,7 +446,7 @@ export function FileViewer() {
     setFindIndex(next);
     const lineIdx = findHits[next];
     requestAnimationFrame(() => {
-      bodyRef.current
+      scrollerRef.current
         ?.querySelector(`[data-find-line="${lineIdx}"]`)
         ?.scrollIntoView({ block: "center" });
     });
@@ -437,13 +463,20 @@ export function FileViewer() {
       if (e.key.toLowerCase() !== "f") return;
       // A body with no searchable lines (an image, rendered markdown) leaves
       // the key to the webview's own find.
-      if (preview && fileContent?.kind !== "text") return;
+      if (!searchable) return;
       e.preventDefault();
+      // Open seeded with a one-line selection, the way editors do — the bar
+      // focuses and selects the input, so typing replaces it either way.
+      const seed = selectionQuery();
+      if (seed) {
+        setFindQuery(seed);
+        setFindIndex(0);
+      }
       setFindOpen(true);
     }
     window.addEventListener("keydown", onFindKey);
     return () => window.removeEventListener("keydown", onFindKey);
-  }, [preview, fileContent]);
+  }, [searchable]);
 
   /** `text` split into plain/marked segments for the current query, or `null`
    * when it has no match — so a caller can fall back to its normal
@@ -469,7 +502,10 @@ export function FileViewer() {
   }
 
   return (
-    <div className="file-viewer relative flex flex-1 flex-col min-h-0">
+    <div
+      ref={scrollerRef}
+      className="file-viewer relative flex flex-1 flex-col min-h-0"
+    >
       <div className="diff-head flex items-center gap-1 border-b border-border bg-surface">
         <p className="diff-path flex-1 m-0 py-3 pl-4 pr-2 font-mono text-sub whitespace-nowrap overflow-hidden text-ellipsis">
           {path}
@@ -538,15 +574,31 @@ export function FileViewer() {
           query={findQuery}
           count={findHits.length}
           index={activeHit}
-          onQueryChange={setFindQuery}
+          onQueryChange={(q) => {
+            setFindQuery(q);
+            // A fresh query starts at the first match rather than wherever
+            // the previous one happened to be.
+            setFindIndex(0);
+          }}
           onStep={stepFind}
-          onClose={() => setFindOpen(false)}
+          // Closing drops the query too, so the next Cmd+F starts clean and
+          // the body isn't left permanently marked up after the bar is gone.
+          onClose={() => {
+            setFindOpen(false);
+            setFindQuery("");
+            setFindIndex(0);
+          }}
         />
       )}
       {preview ? (
         // Keyed by path so switching files starts from a clean load rather
         // than briefly showing the previous file's body under the new name.
-        <FilePreview key={path} showSource={showSource} findQuery={findQuery} />
+        <FilePreview
+          key={path}
+          showSource={showSource}
+          findQuery={findQuery}
+          activeFindLine={activeLine}
+        />
       ) : (
         <pre
           ref={bodyRef}

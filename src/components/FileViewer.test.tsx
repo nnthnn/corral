@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useGlobalShortcuts } from "../hooks/useGlobalShortcuts";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { FileViewer } from "./FileViewer";
@@ -668,6 +669,125 @@ describe("FileViewer find-in-file (DEV-83)", () => {
     expect(screen.queryByLabelText("Find in file")).not.toBeInTheDocument();
     // The tab is still on File — the app-wide Escape would have closed it.
     expect(useStore.getState().activeTab).toBe("file");
+  });
+
+  it("Escape with the real global shortcuts mounted closes only the bar", () => {
+    // The bug this guards: `useGlobalShortcuts` binds Escape on `document`,
+    // which fires *before* React's synthetic `onKeyDown` — so the bar has to
+    // claim Escape rather than rely on `stopPropagation`. Mounting the real
+    // hook is what makes this assertion able to fail (the test above, without
+    // it, structurally cannot).
+    function Harness() {
+      useGlobalShortcuts();
+      return <FileViewer />;
+    }
+    useStore.setState({
+      activeTab: "file",
+      fileTab: { path: "src/main.rs" },
+      diffContent: "+alpha",
+    });
+    render(<Harness />);
+    pressCmdF();
+    fireEvent.keyDown(screen.getByLabelText("Find in file"), {
+      key: "Escape",
+    });
+    expect(screen.queryByLabelText("Find in file")).not.toBeInTheDocument();
+    expect(useStore.getState().activeTab).toBe("file");
+
+    // And once the bar is gone, Escape closes the tab again — the claim is
+    // released on unmount, not left stuck on.
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(useStore.getState().activeTab).not.toBe("file");
+  });
+
+  it("scrolling follows the active match in a preview body too", async () => {
+    // A text preview renders its own `<pre>`, not the diff one — the scroller
+    // has to cover both or stepping moves the counter but not the view.
+    const scrollIntoView = vi.fn();
+    // jsdom has no scrollIntoView at all.
+    Element.prototype.scrollIntoView = scrollIntoView;
+    useStore.setState({
+      activeTab: "file",
+      fileTab: { path: "notes.txt" },
+      fileContent: { kind: "text", text: "one\ntwo one\nthree" },
+    });
+    render(<FileViewer />);
+    pressCmdF();
+    const input = screen.getByLabelText("Find in file");
+    fireEvent.change(input, { target: { value: "one" } });
+    scrollIntoView.mockClear();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    // The scroll is deferred a frame; let it run.
+    await act(
+      () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+    );
+    // The second match's line is scrolled to, wherever it lives in the tree.
+    expect(scrollIntoView).toHaveBeenCalled();
+  });
+
+  it("marks the active match in a preview body", () => {
+    useStore.setState({
+      activeTab: "file",
+      fileTab: { path: "notes.txt" },
+      fileContent: { kind: "text", text: "alpha\nbeta alpha" },
+    });
+    const { container } = render(<FileViewer />);
+    pressCmdF();
+    fireEvent.change(screen.getByLabelText("Find in file"), {
+      target: { value: "alpha" },
+    });
+    expect(container.querySelectorAll("mark.find-hit").length).toBe(2);
+  });
+
+  it("doesn't open over a rendered markdown body, which has no searchable lines", () => {
+    // Preview (not Source) draws prose, so a counter over the raw markdown
+    // would report matches the user can't see.
+    useStore.setState({
+      activeTab: "file",
+      fileTab: { path: "README.md" },
+      fileContent: { kind: "text", text: "# Title\nalpha" },
+    });
+    render(<FileViewer />);
+    pressCmdF();
+    expect(screen.queryByLabelText("Find in file")).not.toBeInTheDocument();
+  });
+
+  it("opens seeded with a one-line selection", () => {
+    openWithDiff("+alpha beta");
+    const body = document.querySelector(".diff-body");
+    expect(body).not.toBeNull();
+    const range = document.createRange();
+    const textNode = body?.querySelector(".diff-line.add")?.lastChild;
+    if (textNode) {
+      range.selectNodeContents(textNode);
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+    }
+
+    pressCmdF();
+    expect(screen.getByLabelText("Find in file")).toHaveValue("alpha beta");
+    expect(screen.getByText("1 of 1")).toBeInTheDocument();
+    window.getSelection()?.removeAllRanges();
+  });
+
+  it("closes the bar when a Source view flips back to a rendered preview", () => {
+    // Source has lines and Preview doesn't; the bar must not stay open
+    // reporting matches over prose it can't mark.
+    useStore.setState({
+      activeTab: "file",
+      fileTab: { path: "README.md" },
+      fileContent: { kind: "text", text: "# Title\nalpha" },
+    });
+    render(<FileViewer />);
+    // Start in Source.
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    pressCmdF();
+    expect(screen.getByLabelText("Find in file")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(screen.queryByLabelText("Find in file")).not.toBeInTheDocument();
   });
 
   it("does nothing on Cmd+F while another tab is active", () => {
