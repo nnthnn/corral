@@ -245,23 +245,24 @@ export function WorktreeHoverCard({
       <div className="flex flex-col gap-1.5 rounded-[3px] bg-bg/60 px-3 py-2 font-mono text-[12px]">
         <div className="flex items-center gap-2">
           <GitBranch size={13} className="flex-none text-muted" />
-          <button
-            type="button"
-            // The row is a fixed width and a long branch clips, so clicking is
-            // the way to get the whole name — copying beats reading it off a
-            // tooltip or selecting text inside a hover card that closes when
-            // the pointer leaves.
-            className="min-w-0 flex-1 cursor-pointer truncate border-none bg-transparent p-0 text-left font-mono text-text"
-            title={`Copy ${wt.branch}`}
-            aria-label={`Copy branch name ${wt.branch}`}
-            onClick={(e) => {
-              // The card sits inside the row, which selects on click.
-              e.stopPropagation();
-              void copyBranch(wt.branch);
-            }}
-          >
-            {wt.branch}
-          </button>
+          {/* The row is a fixed width and a long branch clips, so clicking is
+              the way to get the whole name out. `Tooltip`, not a native
+              `title` — WebKit's title waits ~1s, can't be themed, and renders
+              in the OS layer, often behind the card it belongs to. */}
+          <Tooltip label={`Copy branch name ${wt.branch}`}>
+            <button
+              type="button"
+              className="min-w-0 flex-1 cursor-pointer truncate border-none bg-transparent p-0 text-left font-mono text-text"
+              aria-label={`Copy branch name ${wt.branch}`}
+              onClick={(e) => {
+                // The card sits inside the row, which selects on click.
+                e.stopPropagation();
+                void copyBranch(wt.branch);
+              }}
+            >
+              {wt.branch}
+            </button>
+          </Tooltip>
           {hasDelta && (
             <Tooltip
               label={

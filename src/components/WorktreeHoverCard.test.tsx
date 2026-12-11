@@ -80,10 +80,10 @@ describe("WorktreeHoverCard", () => {
       />,
     );
     // No PR here, so the header row names the branch as the state too — hence
-    // `getAllByText`. The facts block's copy is the one with a `title`.
+    // matching the facts block's copy by its button role.
     expect(screen.getAllByText("feat/my-feature").length).toBeGreaterThan(0);
     expect(
-      screen.getByText("feat/my-feature", { selector: "[title]" }),
+      screen.getByRole("button", { name: "Copy branch name feat/my-feature" }),
     ).toBeInTheDocument();
     expect(screen.getByText("my-feature")).toBeInTheDocument();
   });
@@ -177,17 +177,12 @@ describe("WorktreeHoverCard", () => {
         onMouseLeave={vi.fn()}
       />,
     );
-    const branch = screen.getByText(
-      "feat/a-very-long-and-entirely-unreadable-branch-name",
-      { selector: "[title]" },
-    );
+    const branch = screen.getByRole("button", {
+      name: "Copy branch name feat/a-very-long-and-entirely-unreadable-branch-name",
+    });
     // One line by design now (the card's reference block), and clicking it
-    // copies the full name — the tooltip says so rather than restating it.
+    // copies the full name — the `Tooltip` names the action.
     expect(branch).toHaveClass("truncate");
-    expect(branch).toHaveAttribute(
-      "title",
-      "Copy feat/a-very-long-and-entirely-unreadable-branch-name",
-    );
   });
 
   it("doesn't take the row's pointer cursor", () => {
@@ -334,8 +329,8 @@ describe("WorktreeHoverCard", () => {
       />,
     );
     const title = screen.getByText("Fix Clipped Merging Label");
-    const branch = screen.getByText("feat/fix-clipped-merging-label", {
-      selector: "[title]",
+    const branch = screen.getByRole("button", {
+      name: "Copy branch name feat/fix-clipped-merging-label",
     });
     // `compareDocumentPosition` bit 4 is DOCUMENT_POSITION_FOLLOWING.
     expect(title.compareDocumentPosition(branch) & 4).toBeTruthy();
