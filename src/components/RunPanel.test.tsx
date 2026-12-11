@@ -6,6 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OutputEntry } from "../lib/output-buffer";
 import { useStore } from "../store";
@@ -186,6 +187,56 @@ describe("RunPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Stop run" }));
 
     expect(invoke).toHaveBeenCalledWith("stop_run", { key: "corral/weeding" });
+    // The Stop button lives inside the command `<form>`; it must stay
+    // `type="button"`, or clicking it would submit the form and start a run.
+    expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
+  });
+
+  it("starts a run on Enter in the command box", async () => {
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "resolve_run_command"
+        ? Promise.resolve("pnpm dev")
+        : cmd === "start_run"
+          ? Promise.resolve(undefined)
+          : Promise.resolve(null),
+    );
+    render(<RunPanel wt={wt} />);
+    const input = screen.getByPlaceholderText("e.g. pnpm dev");
+    await waitFor(() => expect(input).toHaveValue("pnpm dev"));
+
+    // Real Enter, via user-event: jsdom doesn't implement implicit form
+    // submission, but user-event synthesizes the browser's submit for a
+    // single-input form, so this covers the actual `onSubmit` wiring.
+    await userEvent.type(input, "{Enter}");
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("start_run", {
+        project: "corral",
+        feature: "weeding",
+        command: "pnpm dev",
+      }),
+    );
+  });
+
+  it("does nothing on Enter when the command is blank", async () => {
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "resolve_run_command"
+        ? Promise.resolve("")
+        : Promise.resolve(null),
+    );
+    render(<RunPanel wt={wt} />);
+    const input = screen.getByPlaceholderText("e.g. pnpm dev");
+    // Let the mount-time prefill settle first, so the override below can't be
+    // overwritten by it after the submit.
+    await act(async () => {});
+    fireEvent.change(input, { target: { value: "   " } });
+    expect(input).toHaveValue("   ");
+
+    await userEvent.type(input, "{Enter}");
+    await act(async () => {});
+
+    // Same no-op as pressing ▶ while it's disabled: no error toast, no start.
+    expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
   });
 
   it("writes retained output into the terminal", async () => {

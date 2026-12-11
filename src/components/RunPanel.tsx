@@ -330,8 +330,15 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     }
   }
 
-  function handleRun() {
-    return startRun(command);
+  /** Same entry point for the ▶ button and Enter in the command box, so
+   * both go through `startRun`'s stale-run reconcile. */
+  async function handleRun() {
+    // A blank command (or a live run) is a no-op rather than an error,
+    // matching the button's `disabled={!command.trim()}` and the input's
+    // `disabled={running}`. The command itself is passed through untrimmed,
+    // exactly as the button always did.
+    if (!command.trim() || running) return;
+    await startRun(command);
   }
 
   /** One-click run target: run it with no arguments when possible. A recipe
@@ -368,7 +375,20 @@ export function RunPanel({ wt }: { wt: Worktree }) {
 
   return (
     <div className="flex flex-col h-full">
-      <div className="flex items-center gap-2 px-4 py-2 border-b border-border">
+      {/* A `<form>` rather than a keydown handler: Enter in the command box
+          submits here, so the browser does the key handling. It also gives
+          "nothing to run" for free — a native submit doesn't fire while the
+          form's only button is `disabled`, which is the same
+          `disabled={!command.trim()}` the ▶ button carries. `handleRun`
+          re-checks both that and `running` anyway, and routes through
+          `startRun` so the stale-run reconcile still runs. */}
+      <form
+        className="flex items-center gap-2 px-4 py-2 border-b border-border"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void handleRun();
+        }}
+      >
         <input
           ref={inputRef}
           type="text"
@@ -402,7 +422,7 @@ export function RunPanel({ wt }: { wt: Worktree }) {
             </Button>
           </Tooltip>
         )}
-      </div>
+      </form>
       {targets.targets.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 px-4 py-1.5 border-b border-border max-h-24 overflow-y-auto">
           <span className="text-label font-mono text-muted shrink-0 mr-1">
