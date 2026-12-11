@@ -388,13 +388,13 @@ fn cmd_rename(new_name: &str, feature: Option<&str>, project: Option<&str>) -> R
     let wt = match feature {
         Some(f) => resolve(f, project)?,
         None => {
+            // Resolve by the directory containing the cwd rather than the
+            // project/feature pair alone: a renamed worktree keeps its
+            // *original* directory name, so the pair is not what the user
+            // sees, and a second rename from the same directory must work.
             let cwd = std::env::current_dir().context("getting current directory")?;
-            let (project, feature) = corral_core::config::resolve_worktree_from_path(&cwd)
-                .context("not inside a corral-managed worktree (pass --feature explicitly)")?;
-            worktree::list()?
-                .into_iter()
-                .find(|w| w.project == project && w.feature == feature)
-                .with_context(|| format!("no worktree {project}/{feature}"))?
+            worktree::Worktree::from_path(&cwd)
+                .context("not inside a corral-managed worktree (pass --feature explicitly)")?
         }
     };
     let renamed = worktree::rename(&wt.project, &wt.feature, new_name)
