@@ -324,28 +324,26 @@
   }
 
   .pr-status-badge {
-    @apply border;
+    /* No border: the tinted fill alone carries the state, and a hairline ring
+       on a 22px pill is most of its visual weight. */
+    @apply border-0;
   }
   .pr-status-badge.draft,
   .pr-status-badge.none {
     color: var(--color-muted);
-    border-color: var(--color-border);
-    background-color: var(--color-surface-2);
+    background-color: rgba(237, 232, 224, 0.07);
   }
   .pr-status-badge.open {
     color: var(--color-success);
-    border-color: rgba(143, 174, 109, 0.4);
-    background-color: rgba(143, 174, 109, 0.12);
+    background-color: rgba(143, 174, 109, 0.14);
   }
   .pr-status-badge.merged {
     color: var(--color-decorative);
-    border-color: rgba(178, 133, 168, 0.4);
-    background-color: rgba(178, 133, 168, 0.12);
+    background-color: rgba(178, 133, 168, 0.14);
   }
   .pr-status-badge.closed {
     color: var(--color-danger);
-    border-color: rgba(196, 72, 58, 0.4);
-    background-color: rgba(196, 72, 58, 0.12);
+    background-color: rgba(196, 72, 58, 0.14);
   }
 
   .terminals.drag-over {

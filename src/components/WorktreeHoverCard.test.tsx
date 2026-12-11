@@ -322,6 +322,68 @@ describe("WorktreeHoverCard", () => {
     expect(numberLink.compareDocumentPosition(title) & 4).toBeTruthy();
   });
 
+  it("shows the PR description's first prose paragraph, not a heading", () => {
+    const info = {
+      number: 60,
+      url: "https://github.com/x/y/pull/60",
+      state: "open" as const,
+      is_draft: false,
+      version: null,
+      review_decision: "",
+    };
+    const target = wt();
+    useStore.setState({
+      worktrees: [target],
+      prByWtId: new Map([
+        [
+          "corral/churning",
+          {
+            read: {
+              info,
+              details: {
+                number: 60,
+                head_sha: null,
+                title: "Fix Clipped Merging Label",
+                body: "## Summary\n\nStops the label clipping on long branch names.",
+                author: "me",
+                review_decision: "",
+                comments: [],
+                reviews: [],
+              },
+            },
+          },
+        ],
+      ]),
+    });
+    render(
+      <WorktreeHoverCard
+        wt={target}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByText("Stops the label clipping on long branch names."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Summary")).not.toBeInTheDocument();
+  });
+
+  it("renders the branch at label size so it truncates less", () => {
+    render(
+      <WorktreeHoverCard
+        wt={wt()}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    const facts = screen
+      .getByText("feat/churning", { selector: "[title]" })
+      .closest(".font-mono") as HTMLElement;
+    expect(facts).toHaveClass("text-[12px]");
+  });
+
   it("falls back to the PR number without details for a merged PR", () => {
     // `resolvePr` withholds details for a resolved PR, so there is no title to
     // headline — the card shows the state and the worktree's own name.

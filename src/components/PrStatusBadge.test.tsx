@@ -47,6 +47,18 @@ describe("PrStatusBadge", () => {
     expect(container.querySelector(".lucide-git-branch-plus")).not.toBeNull();
   });
 
+  it("is a compact 12px pill with no border", () => {
+    // It sits beside a PR title in the hover card; at `text-sub` with a ring
+    // it was the heaviest thing in that header.
+    const { container } = render(
+      <PrStatusBadge info={info({ state: "open" })} />,
+    );
+    const pill = container.firstElementChild as HTMLElement;
+    expect(pill).toHaveClass("h-[22px]", "text-[12px]");
+    expect(pill).not.toHaveClass("text-sub");
+    expect(pill).not.toHaveClass("border");
+  });
+
   it("carries the state as a class for the shared colour rules", () => {
     // `styles.css`'s `.pr-status-badge.<state>` rules do the tinting.
     const { container } = render(

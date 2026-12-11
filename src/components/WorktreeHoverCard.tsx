@@ -13,6 +13,7 @@ import { setWorktreeNote } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import {
+  firstProseParagraph,
   isMergeComplete,
   relativeTime,
   shortenPath,
@@ -127,8 +128,10 @@ export function WorktreeHoverCard({
   // description, then the newest commit subject, then the agent's own
   // activity summary. Never stacked — the headline already carries the
   // title, and three paragraphs of context is a page, not a hover card.
+  // The first *prose* paragraph, not the first line: a description opening
+  // with "## Summary" used to render as the literal word "Summary".
   const prBlurb = details?.body
-    ? summarizeText(details.body, PR_BODY_MAX_LEN)
+    ? firstProseParagraph(details.body, PR_BODY_MAX_LEN)
     : null;
   const blurb = prBlurb || s?.last_commit_message || summary;
 
@@ -145,7 +148,9 @@ export function WorktreeHoverCard({
       // `maxWidth` then shrinks it to fit a narrow window — the anchor is the
       // sidebar's right edge, so a fixed-width card already starts
       // mid-screen and a wider one is more likely to overhang.
-      className="wt-hover-card fixed z-50 rounded-md border border-border bg-surface p-3 shadow-lg text-body flex flex-col gap-2 cursor-default"
+      // Asymmetric vertical padding (18/14) with 14px gaps, so the footer's
+      // button doesn't make the card read as bottom-heavy against the header.
+      className="wt-hover-card fixed z-50 rounded-md border border-border bg-surface px-5 pt-[18px] pb-3.5 shadow-lg text-body flex flex-col gap-3.5 cursor-default"
       style={{
         top: anchorRect.top,
         left: anchorRect.right + 8,
@@ -158,13 +163,15 @@ export function WorktreeHoverCard({
     >
       {/* Header: the PR (state pill + number) when there is one, otherwise
           the worktree's git state; the last-activity time closes the row. */}
-      <div className="flex items-center gap-2 text-sub">
+      <div className="flex items-center gap-2 text-sub leading-none">
         <PrStatusBadge info={prInfo} />
         {prInfo ? (
           <>
+            {/* Muted, not primary: a red-orange number reads as an error
+                state rather than a link. The row itself is the link. */}
             <button
               type="button"
-              className="inline-flex items-center gap-1 bg-transparent border-none p-0 font-mono text-primary cursor-pointer"
+              className="inline-flex items-center gap-1 bg-transparent border-none p-0 font-mono text-muted cursor-pointer hover:text-text"
               onClick={() => openUrl(prInfo.url)}
             >
               #{prInfo.number}
@@ -213,7 +220,9 @@ export function WorktreeHoverCard({
       {/* The facts block: branch + line delta, and where the worktree lives.
           Two dense rows on a recessed panel, so the identifying details read
           as reference rather than prose. */}
-      <div className="flex flex-col gap-1.5 rounded-md bg-bg/60 px-3 py-2 font-mono text-sub">
+      {/* 12px, not body size: the branch previously truncated this early
+          because the glyphs themselves were large. */}
+      <div className="flex flex-col gap-1.5 rounded-md bg-bg/60 px-3 py-2 font-mono text-[12px]">
         <div className="flex items-center gap-2">
           <GitBranch size={13} className="flex-none text-muted" />
           <span className="min-w-0 flex-1 truncate text-text" title={wt.branch}>
