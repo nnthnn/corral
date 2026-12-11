@@ -52,6 +52,17 @@ beforeEach(() => {
 });
 
 describe("App", () => {
+  // The contract between the store and styles.css's `has-macos-overlay` rules
+  // (the traffic lights' insets) — nothing else exercises that class.
+  it("toggles the macOS overlay class from the store", () => {
+    render(<App />);
+    expect(document.body).not.toHaveClass("has-macos-overlay");
+    act(() => useStore.setState({ macosOverlayTitleBar: true }));
+    expect(document.body).toHaveClass("has-macos-overlay");
+    act(() => useStore.setState({ macosOverlayTitleBar: false }));
+    expect(document.body).not.toHaveClass("has-macos-overlay");
+  });
+
   it("renders the sidebar, main pane, and changes pane together", () => {
     useStore.setState({
       worktrees: [

@@ -65,11 +65,13 @@ pub struct Settings {
     pub project_order: Vec<String>,
     pub sidebar_collapsed: bool,
     pub changes_collapsed: bool,
-    /// Sidebar width in pixels, adjustable via a drag handle. Clamped to
-    /// 200-500 in the frontend before it ever reaches here.
+    /// Sidebar width in pixels, adjustable via a drag handle. Clamped and
+    /// rounded to whole pixels in the frontend before it ever reaches here —
+    /// the `u32` type is only as reliable as that caller (a fractional value
+    /// used to fail the whole `save_settings` payload; DEV-107).
     pub sidebar_width: u32,
-    /// Changes pane width in pixels, adjustable via a drag handle. Clamped
-    /// to 240-600 in the frontend before it ever reaches here.
+    /// Changes pane width in pixels, adjustable via a drag handle. Clamped and
+    /// rounded to whole pixels in the frontend, same caveat as above.
     pub changes_width: u32,
     /// Free-text instructions appended to every fresh session's system
     /// prompt (see `onboarding::system_prompt`), alongside the app's own

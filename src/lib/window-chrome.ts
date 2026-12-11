@@ -19,7 +19,7 @@ export type WindowChromeKind = "none" | "macos" | "close-only";
 
 /**
  * Resolves which window chrome arrangement corral is in (see
- * [`WindowChromeKind`]).
+ * [`WindowChromeKind`]), or `null` when the backend couldn't answer.
  *
  * This used to be inferred from `isDecorated()` plus a `matchMedia` probe for
  * Darwin, and this system's WebKit answers `(-webkit-touch-callout: none)` as
@@ -27,24 +27,24 @@ export type WindowChromeKind = "none" | "macos" | "close-only";
  * X over an (empty) overlay title bar. The backend knows the platform for
  * certain; ask it instead.
  *
- * Failing toward `"close-only"` is deliberate — a redundant button is a much
- * smaller problem than a window with no way to close it at all.
+ * `null` rather than a guessed kind: an unanswered question leaves both
+ * `needsCustomChrome` and `macosOverlayTitleBar` false, so corral draws nothing
+ * extra and the layout stays neutral. Guessing `"close-only"` — as this used to
+ * — meant a transient failure on macOS put the X over the traffic lights and
+ * dropped the lights' insets, which is the bug this branch exists to fix.
  */
-export async function windowChromeKind(): Promise<WindowChromeKind> {
+export async function windowChromeKind(): Promise<WindowChromeKind | null> {
   try {
     const kind = await invoke("window_chrome");
-    return kind === "macos" || kind === "none" ? kind : "close-only";
-  } catch {
-    return "close-only";
+    if (kind === "macos" || kind === "none" || kind === "close-only") {
+      return kind;
+    }
+    console.warn(`[corral] unexpected window_chrome answer: ${String(kind)}`);
+    return null;
+  } catch (err) {
+    console.warn("[corral] window_chrome failed", err);
+    return null;
   }
-}
-
-/**
- * Whether corral should draw its own close button — the `close-only` case
- * above, including the "the check itself failed" fallback.
- */
-export async function needsCustomChrome(): Promise<boolean> {
-  return (await windowChromeKind()) === "close-only";
 }
 
 export async function closeWindow(): Promise<void> {

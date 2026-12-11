@@ -1,33 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { isDecorated, close, invoke } = vi.hoisted(() => ({
-  isDecorated: vi.fn(),
+const { close, invoke } = vi.hoisted(() => ({
   close: vi.fn(),
   invoke: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: vi.fn(() => ({ isDecorated, close })),
+  getCurrentWindow: vi.fn(() => ({ close })),
 }));
 vi.mock("./tauri", () => ({ invoke }));
 
-import {
-  closeWindow,
-  needsCustomChrome,
-  windowChromeKind,
-} from "./window-chrome";
+import { closeWindow, windowChromeKind } from "./window-chrome";
 
 beforeEach(() => {
-  isDecorated.mockReset();
   close.mockReset().mockResolvedValue(undefined);
   invoke.mockReset();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
 describe("windowChromeKind", () => {
   // The backend answers from `cfg!`, so the frontend must not re-derive the
-  // platform itself — this is the regression that made macOS draw an X.
-  it("takes the backend's answer, whatever the window reports", async () => {
+  // platform itself — that is what made macOS draw an X over its lights.
+  it("takes the backend's answer", async () => {
     invoke.mockResolvedValue("macos");
-    isDecorated.mockResolvedValue(false);
     expect(await windowChromeKind()).toBe("macos");
     expect(invoke).toHaveBeenCalledWith("window_chrome");
   });
@@ -39,26 +33,17 @@ describe("windowChromeKind", () => {
     expect(await windowChromeKind()).toBe("close-only");
   });
 
-  it("is 'close-only' on an answer it doesn't recognise", async () => {
-    invoke.mockResolvedValue("something-new");
-    expect(await windowChromeKind()).toBe("close-only");
+  // `null`, not a guessed "close-only": a wrong guess disables the macOS
+  // layout and draws the X, so an unanswered question must change nothing.
+  it("is null on an unrecognised answer", async () => {
+    invoke.mockResolvedValue("windows");
+    expect(await windowChromeKind()).toBeNull();
+    expect(console.warn).toHaveBeenCalled();
   });
 
-  it("is 'close-only' when the command fails", async () => {
+  it("is null when the command fails", async () => {
     invoke.mockRejectedValue(new Error("no permission"));
-    expect(await windowChromeKind()).toBe("close-only");
-  });
-});
-
-describe("needsCustomChrome", () => {
-  it("is false for macOS's overlay title bar — the traffic lights close it", async () => {
-    invoke.mockResolvedValue("macos");
-    expect(await needsCustomChrome()).toBe(false);
-  });
-
-  it("is true when nothing draws a close button", async () => {
-    invoke.mockResolvedValue("close-only");
-    expect(await needsCustomChrome()).toBe(true);
+    expect(await windowChromeKind()).toBeNull();
   });
 });
 

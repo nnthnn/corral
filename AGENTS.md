@@ -518,37 +518,52 @@ see: matching was a plain substring, so killing session `abc` also killed
   The `[patch.crates-io]` tauri/wry forks can't be target-gated
   (Cargo has no per-target `[patch]`), so they apply everywhere, but their
   fixes are Linux-only at runtime.
-- **macOS has a custom title bar: no native bar, the real traffic lights
-  overlaid on the webview.** `should_decorate()` is `false` on macOS (wired
-  into the window builder alongside `.title_bar_style(Overlay)` — the window
-  is built in Rust precisely so this stays a `#[cfg(target_os = "macos")]`
-  branch, since `tauri.conf.json` can't be platform-conditional), and the
-  system still draws the red/yellow/green lights floating over the
-  webview's top-left corner. So macOS is a *third* chrome case, not just
-  "decorated" or "close-only", and the three-way answer comes from **Rust**:
-  `lib.rs::window_chrome_kind()` (`cfg!(target_os = "macos")` first, then
-  `should_decorate()`) exposed as the `window_chrome` command and read by
+- **macOS has a custom title bar: a transparent, title-less native bar with
+  the real traffic lights over the webview.** The window stays **titled with
+  its decorations** (`should_decorate()` is `true` on macOS) and gets
+  `.title_bar_style(Overlay)` + `.hidden_title(true)` (the window is built in
+  Rust precisely so this stays `#[cfg(target_os = "macos")]`, since
+  `tauri.conf.json` can't be platform-conditional). **Both pieces are
+  load-bearing:** `NSWindow` only draws traffic lights for a *titled* window,
+  so `decorations(false)` + Overlay yields a borderless window with no buttons
+  at all (observed as styleMask 32780); and `hidden_title` is what keeps the
+  window's name out of the bar — `Overlay` alone doesn't hide it. macOS is
+  therefore a *third* chrome case, not just "decorated" or "close-only", and
+  the three-way answer comes from **Rust**: `lib.rs::window_chrome_kind()`
+  (`cfg!(target_os = "macos")`, else `should_decorate()`) exposed as the
+  `window_chrome` command and read by
   `lib/window-chrome.ts::windowChromeKind()`. `bootstrap()` splits it into
-  `needsCustomChrome` (close-only button) and `macosOverlayTitleBar`.
+  `needsCustomChrome` (close-only button) and `macosOverlayTitleBar`. An
+  unanswered question is `null`, not a guessed kind — see below.
   - **Don't move that decision back into the webview.** It was `isDecorated()`
     plus a `matchMedia("(-webkit-touch-callout: none)")` Darwin probe, and
     this WebKit answers that feature as *unsupported* (`false`) — so the
-    macOS dev build looked like a decoration-less tiling WM, kept its real
-    title bar hidden and drew `WindowControls`' X instead of the traffic
-    lights. `isDecorated()` alone can't tell the two undecorated cases apart,
-    and every other in-page "am I on a Mac" check (`prefers-color-scheme` is a
-    Retina check under WebKit's Darwin UA; UA sniffing is a guess) is no
-    better. The platform is a compile-time fact in Rust.
+    macOS build looked like a decoration-less tiling WM and drew
+    `WindowControls`' X instead of any close affordance. `isDecorated()` alone
+    can't tell the two undecorated cases apart, and every other in-page "am I
+    on a Mac" check (`prefers-color-scheme` is a Retina check under WebKit's
+    Darwin UA; UA sniffing is a guess) is no better. The platform is a
+    compile-time fact in Rust. For the same reason a failed/unrecognised
+    answer resolves to `null` (nothing extra rendered) rather than
+    `"close-only"`: guessing wrong there puts the X back over the lights.
   - Adding it meant the usual three places (gone through): `generate_handler!`
     in `lib.rs`, `build.rs`'s `AppManifest::commands`, and
     `capabilities/default.json` — `check-command-registrations.sh` covers it.
-  - The lights sit **in the sidebar header row** (`Sidebar`'s
-    `.sidebar-projects`), taking the space where the "Projects" label used to
-    start — not in a separate native-looking bar above it. `Sidebar` renders no
-    extra element; `body.has-macos-overlay` rules in `styles.css` make that row
-    48px tall, indent the label past the lights, and move the Settings title
-    clear in the full-window view. The row keeps
-    `data-tauri-drag-region` (drags started on the lights are the OS's).
+  - The lights sit **in the sidebar toolbar row** (`Sidebar`'s
+    `.sidebar-projects`, now with no "Projects" label, toolbar right-aligned).
+    `body.has-macos-overlay` rules in `styles.css` make that row 48px so its
+    `items-center` puts the buttons on the lights' line, and floor the sidebar
+    at 280px via `max(280px, …)` in the grid — the lights span ~102px and the
+    toolbar needs ~172px, so narrower panes clipped the rightmost buttons
+    (the drag handle's own floor is 200px). The inset distance lives in one
+    `--macos-lights-width` custom property; it and the row height are measured
+    on macOS 26, so re-measure if the OS moves the lights.
+  - **With the sidebar collapsed the lights sit over `MainHead`'s header
+    instead**, so `styles.css` gives `.main-head` the same left inset — don't
+    "simplify" that away. In the full-window Settings view the sidebar is
+    hidden outright and `.settings-header` takes the inset itself.
+  - The row keeps `data-tauri-drag-region`; drags started on the lights
+    themselves are the OS's.
   - Verifying this needs a real `just bundle` dmg: a loose `just run` binary
     is not an `.app`, and `titleBarStyle` behavior can differ there.
 - **`sysinfo` lists Linux threads as processes, so don't sum `processes()`

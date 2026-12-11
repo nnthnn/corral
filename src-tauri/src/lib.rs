@@ -112,11 +112,14 @@ fn window_chrome_kind() -> &'static str {
     if cfg!(target_os = "macos") {
         return "macos";
     }
-    if should_decorate() {
-        "none"
-    } else {
-        "close-only"
-    }
+    chrome_kind_for_decorations(should_decorate())
+}
+
+/// The non-macOS half of [`window_chrome_kind`], pure so the mapping can be
+/// tested on every platform (macOS has no CI): decorations granted ⇒ the OS
+/// owns the close button; withheld ⇒ a tiling WM, so corral draws it.
+fn chrome_kind_for_decorations(decorated: bool) -> &'static str {
+    if decorated { "none" } else { "close-only" }
 }
 
 /// Port the bundled Linux build serves the frontend on — `None` in dev builds
@@ -350,16 +353,16 @@ pub fn run() {
                 // src/styles.css's `.app` rule), or the window can shrink
                 // past what the layout can render and clip content.
                 .min_inner_size(1040.0, 480.0)
-                .decorations(true)
+                .decorations(should_decorate())
+                // `Overlay` is what extends the webview under a transparent
+                // title bar (tao sets `fullsize_content_view`), so the lights
+                // float over the app instead of sitting in a bar above it.
+                // It needs a *titled* window: a `decorations(false)` window
+                // is borderless and `NSWindow` draws no buttons for it.
                 .title_bar_style(macos_title_bar().unwrap_or_default())
-                // macOS's overlay keeps the *titled* window (so the traffic
-                // lights exist — a decorated=false window is borderless and
-                // `NSWindow` draws no buttons for it) and just hides the
-                // text; the webview starts at the very top via
-                // `fullsize_content_view`, which is what makes the lights
-                // float over the sidebar instead of sitting in a bar above
-                // it. Off for real decorations / Linux, where `Hidden`
-                // would hide the GTK title text too.
+                // `Overlay` alone doesn't hide the window's name — this does,
+                // so the bar reads as part of corral's own chrome. macOS-only:
+                // off elsewhere, and it would hide GTK's title text.
                 .hidden_title(cfg!(target_os = "macos"))
                 .build()?;
 
@@ -465,7 +468,24 @@ mod tests {
         #[cfg(not(target_os = "macos"))]
         {
             assert!(macos_title_bar().is_none());
-            assert_ne!(window_chrome_kind(), "macos");
+            assert!(should_decorate());
         }
+    }
+
+    /// The mapping the frontend's `window_chrome` answer is built from — pure,
+    /// so it's checked on every platform (including macOS, which has no CI).
+    #[test]
+    fn decorations_decide_the_close_affordance() {
+        assert_eq!(chrome_kind_for_decorations(true), "none");
+        assert_eq!(chrome_kind_for_decorations(false), "close-only");
+        // The Linux decision this is fed from still recognises tiling WMs.
+        assert_eq!(
+            chrome_kind_for_decorations(decorations_for_desktop(Some("Hyprland"))),
+            "close-only"
+        );
+        assert_eq!(
+            chrome_kind_for_decorations(decorations_for_desktop(Some("GNOME"))),
+            "none"
+        );
     }
 }

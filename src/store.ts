@@ -153,16 +153,16 @@ export interface AppState {
    * worktree-facing surface must read it through `githubFor(slot, project)` —
    * never as if it described whatever worktree is selected now (DEV-69). */
   github: GithubSlot | null;
-  /** `true` when the compositor/WM did not grant real window decorations
-   * (e.g. Hyprland) — set once at startup by `bootstrap()`. Drives whether
-   * `WindowControls` renders its own minimize/maximize/close buttons.
-   * macOS's overlay title bar is undecorated *with* traffic lights, which is
-   * a third case — see `windowChrome` below. */
+  /** The backend says this platform gives the window **no OS close
+   * affordance**, so `WindowControls` must draw one (known Linux tiling WMs —
+   * `lib.rs::window_chrome_kind`'s `"close-only"`). Set once at startup by
+   * `bootstrap()`, from the same `window_chrome` answer as
+   * `macosOverlayTitleBar`; the two are mutually exclusive. */
   needsCustomChrome: boolean;
-  /** macOS's overlay title bar: the system's traffic lights float over the
-   * webview's top-left corner, so the sidebar header reserves their row
-   * instead of starting its own controls at the window edge. Same startup
-   * source as `needsCustomChrome` (lib/window-chrome.ts). */
+  /** macOS's overlay title bar (`"macos"`): the window is titled with its real
+   * decorations, but the title bar is transparent under the webview, so the
+   * system's traffic lights float over the sidebar's toolbar row (`styles.css`'s
+   * `has-macos-overlay` rules). Same startup source as `needsCustomChrome`. */
   macosOverlayTitleBar: boolean;
   filterText: string;
   attentionOnly: boolean;
