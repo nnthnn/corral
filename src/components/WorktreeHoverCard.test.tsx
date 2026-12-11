@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { statusOnlyRead } from "../lib/pr";
 import { setWorktreeNote } from "../lib/worktrees";
@@ -629,19 +629,53 @@ describe("WorktreeHoverCard", () => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
-  it("renders the note as a bare underlined field, not a boxed input", () => {
+  it("collapses an empty note behind an Add note button", () => {
     render(
       <WorktreeHoverCard
-        wt={wt()}
+        wt={wt({ note: "" })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: /Add note/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("textbox", { name: "Worktree note" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("reveals the field when Add note is clicked, as a bare underlined line", () => {
+    render(
+      <WorktreeHoverCard
+        wt={wt({ note: "" })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Add note/ }));
+    const input = screen.getByRole("textbox", { name: "Worktree note" });
+    expect(input).toHaveClass("border-b", "bg-transparent");
+    expect(input).not.toHaveClass("border");
+    expect(input).not.toHaveClass("rounded-sm");
+  });
+
+  it("shows the field by default when the worktree already has a note", () => {
+    render(
+      <WorktreeHoverCard
+        wt={wt({ note: "waiting on CI" })}
         anchorRect={anchorRect}
         onMouseEnter={vi.fn()}
         onMouseLeave={vi.fn()}
       />,
     );
     const input = screen.getByRole("textbox", { name: "Worktree note" });
-    expect(input).toHaveClass("border-b", "bg-transparent");
-    expect(input).not.toHaveClass("border");
-    expect(input).not.toHaveClass("rounded-sm");
+    expect(input).toHaveValue("waiting on CI");
+    expect(
+      screen.queryByRole("button", { name: /Add note/ }),
+    ).not.toBeInTheDocument();
   });
 
   it("saves the note on blur, but not if it's unchanged", async () => {

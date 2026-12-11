@@ -476,8 +476,10 @@ describe("WorktreeRow", () => {
       />,
     );
     fireEvent.focus(screen.getByRole("button", { name: "churning" }));
-    const noteInput = screen.getByPlaceholderText("Add a note…");
-    fireEvent.click(noteInput);
+    // An empty note collapses to a button, so reveal the field first — then
+    // clicking the field itself must not select the row.
+    fireEvent.click(screen.getByRole("button", { name: /Add note/ }));
+    fireEvent.click(screen.getByPlaceholderText("Add a note…"));
     expect(onSelect).not.toHaveBeenCalled();
   });
 
@@ -493,6 +495,7 @@ describe("WorktreeRow", () => {
       />,
     );
     fireEvent.focus(screen.getByRole("button", { name: "churning" }));
+    fireEvent.click(screen.getByRole("button", { name: /Add note/ }));
     const noteInput = screen.getByPlaceholderText("Add a note…");
     const spaceEvent = new KeyboardEvent("keydown", {
       key: " ",

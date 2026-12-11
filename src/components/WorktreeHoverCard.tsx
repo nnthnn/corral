@@ -5,6 +5,7 @@ import {
   CircleDot,
   Folder,
   GitBranch,
+  Pencil,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { resolvePr } from "../lib/pr";
@@ -77,6 +78,11 @@ export function WorktreeHoverCard({
     st.selectedId === wtId(wt) ? st.changes : null,
   );
   const [note, setNote] = useState(wt.note);
+  // An existing note is edited in place (it's information, shown by default);
+  // an empty one collapses to an "Add note" button so the card isn't a form
+  // with a permanently empty field. The button is the only way in, so it has
+  // to look like one.
+  const [noteOpen, setNoteOpen] = useState(wt.note.trim().length > 0);
   const noteRef = useRef(note);
   noteRef.current = note;
   const savedNoteRef = useRef(wt.note);
@@ -279,35 +285,62 @@ export function WorktreeHoverCard({
         )}
       </div>
       <div className="flex flex-col gap-2 pt-2 border-t border-border">
-        {/* Deliberately almost invisible: a bare underlined line, so the note
-            reads as part of the card rather than a form dropped into it. The
-            underline is what advertises it's editable; hover brightens it and
-            focus keeps it, so the affordance is still discoverable. */}
-        <input
-          type="text"
-          aria-label="Worktree note"
-          className="w-full border-0 border-b border-border bg-transparent px-0.5 py-1 text-sub text-text placeholder:text-muted/60 transition-colors focus:border-primary focus:outline-none focus-visible:outline-none hover:border-muted"
-          value={note}
-          placeholder="Add a note…"
-          onChange={(e) => setNote(e.target.value)}
-          onKeyDown={(e) => {
-            // Without this, the keydown bubbles up to the trigger row's own
-            // onKeyDown (which treats Enter/Space as "select this row" and
-            // calls preventDefault on them) — silently swallowing Space and
-            // Enter as you type in the note field instead of the row.
-            e.stopPropagation();
-            if (e.key === "Enter") e.currentTarget.blur();
-          }}
-          onBlur={() => {
-            if (note !== savedNoteRef.current) {
-              savedNoteRef.current = note;
-              void setWorktreeNote(wt, note);
-            }
-          }}
-        />
-        <div className="flex justify-end gap-1.5">
-          <RebaseButton wt={wt} />
-          <MergeButton wt={wt} allowAgentActions={selected} />
+        <div className="flex items-center gap-2">
+          {noteOpen ? (
+            // A bare underlined line rather than a boxed input, so the note
+            // reads as part of the card. Blur saves; emptying it closes the
+            // field again on the next render (see `setNoteOpen` below).
+            <input
+              type="text"
+              aria-label="Worktree note"
+              className="w-full min-w-0 border-0 border-b border-border bg-transparent px-0.5 py-1 text-sub text-text placeholder:text-muted/60 transition-colors focus:border-primary focus:outline-none focus-visible:outline-none hover:border-muted"
+              value={note}
+              placeholder="Add a note…"
+              onChange={(e) => setNote(e.target.value)}
+              onKeyDown={(e) => {
+                // Without this, the keydown bubbles up to the trigger row's own
+                // onKeyDown (which treats Enter/Space as "select this row" and
+                // calls preventDefault on them) — silently swallowing Space and
+                // Enter as you type in the note field instead of the row.
+                e.stopPropagation();
+                if (e.key === "Enter") e.currentTarget.blur();
+                if (e.key === "Escape") {
+                  // Abandon the edit: restore what's saved and go back to the
+                  // button, without writing.
+                  setNote(savedNoteRef.current);
+                  noteRef.current = savedNoteRef.current;
+                  setNoteOpen(false);
+                }
+              }}
+              onBlur={(e) => {
+                const value = e.target.value;
+                if (value !== savedNoteRef.current) {
+                  savedNoteRef.current = value;
+                  void setWorktreeNote(wt, value);
+                }
+                // An emptied note collapses back to the button, so the card
+                // never keeps an empty field on screen.
+                if (value.trim().length === 0) setNoteOpen(false);
+              }}
+            />
+          ) : (
+            <button
+              type="button"
+              className="inline-flex shrink-0 items-center gap-1.5 bg-transparent border-none p-0 text-sub text-muted cursor-pointer hover:text-text"
+              onClick={(e) => {
+                // The card sits inside the row, which selects on click.
+                e.stopPropagation();
+                setNoteOpen(true);
+              }}
+            >
+              <Pencil size={13} />
+              Add note
+            </button>
+          )}
+          <div className="ml-auto flex shrink-0 justify-end gap-1.5">
+            <RebaseButton wt={wt} />
+            <MergeButton wt={wt} allowAgentActions={selected} />
+          </div>
         </div>
       </div>
     </div>
