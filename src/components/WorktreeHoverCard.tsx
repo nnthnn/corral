@@ -1,3 +1,4 @@
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   AlertTriangle,
@@ -9,6 +10,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { resolvePr } from "../lib/pr";
+import { showError, showSuccess } from "../lib/toasts";
 import { setWorktreeNote } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
@@ -34,6 +36,18 @@ const REVIEW_DECISION_LABEL: Record<string, string> = {
   CHANGES_REQUESTED: "Changes requested",
   REVIEW_REQUIRED: "Review required",
 };
+
+/** Put the branch name on the clipboard, confirming it — a click that changes
+ * nothing visible reads as broken, and the toast is the only feedback a
+ * hover card can give. */
+async function copyBranch(branch: string): Promise<void> {
+  try {
+    await writeText(branch);
+    showSuccess(`Copied ${branch}`);
+  } catch (err) {
+    showError(`Wouldn't copy the branch name: ${err}`);
+  }
+}
 
 interface WorktreeHoverCardProps {
   wt: Worktree;
@@ -231,9 +245,23 @@ export function WorktreeHoverCard({
       <div className="flex flex-col gap-1.5 rounded-[3px] bg-bg/60 px-3 py-2 font-mono text-[12px]">
         <div className="flex items-center gap-2">
           <GitBranch size={13} className="flex-none text-muted" />
-          <span className="min-w-0 flex-1 truncate text-text" title={wt.branch}>
+          <button
+            type="button"
+            // The row is a fixed width and a long branch clips, so clicking is
+            // the way to get the whole name — copying beats reading it off a
+            // tooltip or selecting text inside a hover card that closes when
+            // the pointer leaves.
+            className="min-w-0 flex-1 cursor-pointer truncate border-none bg-transparent p-0 text-left font-mono text-text hover:underline"
+            title={`Copy ${wt.branch}`}
+            aria-label={`Copy branch name ${wt.branch}`}
+            onClick={(e) => {
+              // The card sits inside the row, which selects on click.
+              e.stopPropagation();
+              void copyBranch(wt.branch);
+            }}
+          >
             {wt.branch}
-          </span>
+          </button>
           {hasDelta && (
             <Tooltip
               label={

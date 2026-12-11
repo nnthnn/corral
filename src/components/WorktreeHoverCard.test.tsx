@@ -1,11 +1,20 @@
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { statusOnlyRead } from "../lib/pr";
+import { showError, showSuccess } from "../lib/toasts";
 import { setWorktreeNote } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { GitStatus, Worktree } from "../types";
 import { WorktreeHoverCard } from "./WorktreeHoverCard";
 
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("../lib/toasts", () => ({
+  showError: vi.fn(),
+  showSuccess: vi.fn(),
+}));
 vi.mock("../lib/worktrees", () => ({
   setWorktreeNote: vi.fn().mockResolvedValue(undefined),
 }));
@@ -110,6 +119,53 @@ describe("WorktreeHoverCard", () => {
     expect(card.style.maxWidth).toBe("calc(100vw - 2rem)");
   });
 
+  it("copies the branch name when it's clicked", async () => {
+    // A long branch clips in the fixed-width row, so clicking is how you get
+    // the whole name out.
+    render(
+      <WorktreeHoverCard
+        wt={wt({ branch: "feat/a-very-long-branch-that-clips" })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Copy branch name feat/a-very-long-branch-that-clips",
+      }),
+    );
+    expect(writeText).toHaveBeenCalledWith(
+      "feat/a-very-long-branch-that-clips",
+    );
+    // The confirmation lands after the clipboard promise resolves.
+    await vi.waitFor(() =>
+      expect(showSuccess).toHaveBeenCalledWith(
+        "Copied feat/a-very-long-branch-that-clips",
+      ),
+    );
+  });
+
+  it("reports a clipboard failure instead of failing silently", async () => {
+    vi.mocked(writeText).mockRejectedValueOnce(new Error("denied"));
+    render(
+      <WorktreeHoverCard
+        wt={wt({ branch: "feat/churning" })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Copy branch name feat/churning" }),
+    );
+    await vi.waitFor(() =>
+      expect(showError).toHaveBeenCalledWith(
+        expect.stringContaining("Wouldn't copy the branch name"),
+      ),
+    );
+  });
+
   it("truncates a long branch name in the dense facts row, keeping it in a tooltip", () => {
     render(
       <WorktreeHoverCard
@@ -125,12 +181,12 @@ describe("WorktreeHoverCard", () => {
       "feat/a-very-long-and-entirely-unreadable-branch-name",
       { selector: "[title]" },
     );
-    // One line by design now (the card's reference block), with the full
-    // name available on hover rather than wrapping the layout.
+    // One line by design now (the card's reference block), and clicking it
+    // copies the full name — the tooltip says so rather than restating it.
     expect(branch).toHaveClass("truncate");
     expect(branch).toHaveAttribute(
       "title",
-      "feat/a-very-long-and-entirely-unreadable-branch-name",
+      "Copy feat/a-very-long-and-entirely-unreadable-branch-name",
     );
   });
 
@@ -401,9 +457,11 @@ describe("WorktreeHoverCard", () => {
         onMouseLeave={vi.fn()}
       />,
     );
+    // The branch button itself is monospace too, so climb past it to the
+    // facts row that owns the type size.
     const facts = screen
-      .getByText("feat/churning", { selector: "[title]" })
-      .closest(".font-mono") as HTMLElement;
+      .getByRole("button", { name: "Copy branch name feat/churning" })
+      .closest(".flex.flex-col") as HTMLElement;
     expect(facts).toHaveClass("text-[12px]");
   });
 
