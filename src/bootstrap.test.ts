@@ -79,4 +79,15 @@ describe("bootstrap", () => {
     expect(useStore.getState().needsCustomChrome).toBe(false);
     expect(useStore.getState().macosOverlayTitleBar).toBe(true);
   });
+
+  // Two calls race, and whichever resolves last wins — a later `null` would
+  // flip the macOS insets back off after a good answer.
+  it("asks for the chrome kind exactly once", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      collapsed_groups: [],
+      notifications_enabled: true,
+    });
+    await bootstrap();
+    expect(windowChromeKind).toHaveBeenCalledTimes(1);
+  });
 });

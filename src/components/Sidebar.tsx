@@ -58,7 +58,12 @@ export function Sidebar() {
   }, []);
 
   return (
-    <aside className="sidebar relative overflow-hidden flex flex-col border-r border-border bg-surface min-h-0">
+    <aside
+      className="sidebar relative overflow-hidden flex flex-col border-r border-border bg-surface min-h-0"
+      // The visible "Projects" heading is gone (macOS gives that space to the
+      // traffic lights), so name the column here instead.
+      aria-label="Projects and worktrees"
+    >
       {/* macOS's overlay title bar puts the traffic lights over this column,
           in the header row itself — they take the space the label used to
           occupy, and the toolbar is right-aligned past them. The row stays a

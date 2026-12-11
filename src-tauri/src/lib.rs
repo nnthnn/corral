@@ -350,7 +350,11 @@ pub fn run() {
 
             WebviewWindowBuilder::new(app, "main", url)
                 .title("Corral")
-                .inner_size(1100.0, 720.0)
+                // Wide enough for the three panes at their defaults
+                // (320 + 480 + 384 = 1184), with a little slack: at 1100 the
+                // middle column was squeezed below its 480px floor on first
+                // launch.
+                .inner_size(1200.0, 740.0)
                 // Must stay >= the app grid's hard floor (256px sidebar +
                 // 480px min middle column + 280px changes pane = 1016px in
                 // src/styles.css's `.app` rule), or the window can shrink

@@ -683,6 +683,8 @@ body.has-window-controls.settings-full .settings-header {
  * These rules are mutually exclusive with the `has-window-controls` block
  * above by construction — that is `close-only` (Linux tiling WMs, top-right X),
  * this is `macos` — so the two never stack, and they touch opposite edges. */
+/* Declared here rather than in the top token block on purpose: it has exactly
+ * two consumers, the rules directly below. */
 :root {
   /* Window edge to the right of the green light: 20px + 3×14px + 2×20px. */
   --macos-lights-width: 102px;
