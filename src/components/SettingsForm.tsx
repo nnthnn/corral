@@ -528,15 +528,15 @@ export function SettingsForm() {
   const searching = searchNow.trim() !== "";
   const [error, setError] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("idle");
-  /** Guards a double-save: the button disables itself, but the shortcut and a
-   * fast second Enter don't. A ref, not `saveState`, because the guard has to
-   * be true the instant a save starts, not one render later. */
   /** What's persisted, for the unsaved-changes indicator. Seeded from the store
    * on mount and advanced after each successful save — not read live from the
    * store, or a save's own optimistic `setState` would clear the marker before
    * the write had a chance to fail. Any write that succeeds outside Save (the
    * key's Remove button) has to advance it too, or the marker misreports. */
   const [savedSettings, setSavedSettings] = useState(initial);
+  /** Guards a double-save: the button disables itself, but the shortcut and a
+   * fast second Enter don't. A ref, not `saveState`, because the guard has to
+   * be true the instant a save starts, not one render later. */
   const savingRef = useRef(false);
   // The measurement reads the DOM, so it runs in an effect — after the fields
   // have committed their new `hidden` state — rather than during render, where
