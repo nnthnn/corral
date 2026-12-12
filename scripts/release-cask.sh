@@ -55,6 +55,11 @@ dmg="$DMG/Corral_${version}_aarch64.dmg"
 sha="$(shasum -a 256 "$dmg" | awk '{print $1}')"
 [[ -n "$sha" ]] || fail "could not hash $dmg"
 
+# The scratch dir is created up front because the gh probe below needs a place
+# to keep gh's stderr, so its failure can be reported instead of discarded.
+workdir="$(mktemp -d)"
+trap 'rm -rf "$workdir"' EXIT
+
 # The dmg has to be on the release already, or the cask ships a dead URL. Check
 # by hash too: a rebuilt dmg at the same version has different bytes, and the
 # released asset is the only thing users will actually download — so a local
@@ -66,10 +71,21 @@ asset="$(basename "$dmg")"
 # `digest` is "sha256:<hex>" (or null on a release gh didn't populate one for),
 # so ask for "name<TAB>digest" pairs and match the name here rather than
 # building a jq select with an interpolated name.
-asset_meta="$(gh release view "$tag" --repo "$TAP_OWNER/corral" --json assets \
-  --jq '.assets[] | "\(.name)\t\(.digest // "")"' 2>/dev/null || true)"
-released="$(printf '%s\n' "$asset_meta" | awk -F'\t' -v n="$asset" '$1 == n { print $2 }')"
-[[ -n "$released" ]] || fail "$asset is not on release $tag yet — upload it first"
+if ! asset_meta="$(gh release view "$tag" --repo "$TAP_OWNER/corral" --json assets \
+    --jq '.assets[] | "\(.name)\t\(.digest // "")"' 2>"$workdir/gh.err")"; then
+  # Don't fold this into the "upload it first" message below: a failed auth,
+  # a rate limit or a missing release all look identical to a missing asset
+  # once stderr is discarded, and telling the user to re-upload a dmg that is
+  # already there sent them nowhere. `workdir` is created before this point.
+  fail "could not read the assets of release $tag: $(cat "$workdir/gh.err")"
+fi
+# awk exits 0 whether or not it matched, so ask it to say which case it was.
+match_line="$(printf '%s\n' "$asset_meta" | awk -F'\t' -v n="$asset" \
+  '$1 == n { print "found:" $2; hit = 1; exit } END { if (!hit) print "missing" }')"
+if [[ "$match_line" == missing ]]; then
+  fail "$asset is not on release $tag yet — upload it first"
+fi
+released="${match_line#found:}"
 # `released` is "sha256:<hex>". A blank digest (release or gh predating GitHub
 # populating it) means the hash can't be confirmed; that's a warning, not a
 # reason to block the release.
@@ -83,9 +99,6 @@ else
   released: ${released#sha256:}
 Re-upload the local dmg (gh release upload $tag --clobber <file>) or rebuild."
 fi
-
-workdir="$(mktemp -d)"
-trap 'rm -rf "$workdir"' EXIT
 
 if gh repo view "$TAP_SLUG" >/dev/null 2>&1; then
   gh repo clone "$TAP_SLUG" "$workdir/tap" -- --quiet
@@ -131,9 +144,12 @@ the "unidentified developer" gate that the .dmg attached to a release hits (the
 macOS build is ad-hoc signed, not notarized). Apple Silicon only.
 README
 
-# Catch a bad stanza here, where the file is still generated, rather than after
-# a user runs `brew doctor`. `brew style` is offline and checks the cask's shape
-# (deprecated keys like the old `verified:` parameter included).
+# Catch a malformed stanza here, where the file is still generated, rather than
+# after a user runs `brew doctor`. Note what this does and doesn't cover: it is
+# offline and checks the cask's RuboCop style, but it does NOT catch deprecated
+# DSL keys — `verified:` in the url stanza is a runtime `odeprecated` warning,
+# not a style offense, so `brew style` passes it silently. The template below is
+# the only thing keeping that parameter out.
 if command -v brew >/dev/null; then
   (cd "$workdir/tap" && brew style Casks/corral.rb) ||
     fail "brew style rejected the generated cask; not publishing it"
