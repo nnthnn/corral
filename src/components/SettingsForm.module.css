@@ -131,14 +131,7 @@
   min-width: 0;
 }
 
-/* A section. Its heading sits in the left column, at the top of the card
-   beside it, so the headings read as a column of their own down the page.
- *
- * A flex row rather than a grid: a `<fieldset>` keeps its `<legend>` as a
- * special child that the layout box doesn't place, and in a grid that legend
- * occupied a row of its own, pushing the heading and card down by a line.
- * Flex has no anonymous rows for it to land in, so the two visible children
- * line up regardless. */
+/* A section: its heading, then its card, stacked. */
 .section {
   display: flex;
   flex-direction: column;
@@ -176,17 +169,14 @@
   overflow: hidden;
 }
 
-/* One setting, as a row: label (and its hint) on the left, control on the
-   right. `minmax(0,1fr) minmax(200px,280px)` gives the label every spare
-   pixel, so the control ends exactly at the card's right padding instead of
-   leaving a dead gutter.
+/* One setting row: the label column (name + hint) on the left, the control
+   on the right. `minmax(0, 1fr) var(--settings-control-col)` gives the label
+   every spare pixel and pins every control to the same 280px column, so the
+   controls end exactly at the card's right padding.
  *
- * A `<legend>` is not a grid item (the spec makes it a "special" child the
- * layout box doesn't place), so the row stays a flex-ish two-column grid and
- * the legend is placed explicitly into the first column.
- *
- * `min-width: 0` keeps a fieldset's default `min-inline-size: auto` from
- * refusing to shrink below its content's intrinsic width. */
+ * Placement is by explicit line numbers (see `.fieldLabel`, `.fieldControl`,
+ * `.fieldNote`), not `grid-area` names: an area name the container doesn't
+ * declare silently creates implicit tracks. */
 .field {
   --settings-col-gap: 24px;
   --settings-row-pad-y: 12px;
@@ -226,17 +216,6 @@
   /* The name's line box, so the control column lines up with it. */
   line-height: 20px;
 }
-/* Hidden legend: names the fieldset for assistive tech without taking part in
-   the row's layout. */
-.field > :global(legend) {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
 /* The control column: one control, or a small cluster of them, ending at the
    card's right edge. Checkboxes and other single-glyph controls align right
    and centre vertically on the row. */
@@ -310,8 +289,9 @@
   border: 1px solid var(--color-border);
 }
 
-/* The label text that gives each control its accessible name without
-   repeating the fieldset legend on screen. */
+/* Text for assistive tech only: the name `wrapControl` points a control's
+   `aria-labelledby` at, kept off screen because the visible name is in the
+   other grid column. */
 .visuallyHidden {
   position: absolute;
   width: 1px;
@@ -518,11 +498,6 @@
   }
 }
 
-/* The header row: the positioning context for the unsaved marker. */
-.titleRow {
-  position: relative;
-}
-
 .checkIcon {
   animation: check-pop 300ms ease-out;
 }
@@ -544,14 +519,10 @@
   flex: 1;
 }
 
-/* Diagnostics action at the bottom of the form: a button plus its hint,
-   visually separated from the preferences above since it doesn't change
-   anything. Its own divider is the `.diagnostics` half of the
-   `.githubSection > h3, .diagnostics` rule further down, so the GitHub
-   section after it (which divides with its own `h3`) spaces out identically. */
 /* Non-field content inside a card (the diagnostics action): the same
-   two-column geometry as `.field`, so it lines up with the settings around
-   it. Placement is explicit for the same reason as `.field` above. */
+   two-column geometry and row divider as `.field`, so it lines up with the
+   settings around it. Placement is explicit for the same reason as `.field`
+   above. */
 .diagnostics {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--settings-control-col);
@@ -560,6 +531,11 @@
   padding: 12px 16px;
   border-bottom: 1px solid var(--color-border);
   margin: 0;
+}
+/* Like `.field:last-child`: the card's own border closes the last row, so a
+   divider here drew a second line just above the card's bottom edge. */
+.diagnostics:last-child {
+  border-bottom: 0;
 }
 .diagnostics .fieldLabel :global(h3) {
   color: var(--color-text);
@@ -639,51 +615,14 @@
   line-height: 1.4;
 }
 
-/* The detail the chip refers to: version and executable path. */
+/* The line under the chip when `gh` is healthy: which `gh` answered, as
+   `gh <version> · <path>`, in monospace. */
 .githubDetail {
   color: var(--color-muted);
   font-family: var(--font-mono);
   font-size: var(--text-caption);
   line-height: 1.4;
   overflow-wrap: anywhere;
-}
-
-.statusPanel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 100%;
-  padding: 10px 12px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--color-surface) 45%, transparent);
-}
-
-.statusRow {
-  @apply m-0 flex items-start gap-2;
-  font-size: var(--text-sub);
-  line-height: 1.4;
-}
-
-/* The description and the version badge, on one baseline-aligned row: the
-   sentence takes the room and the version sits at the far right, instead of
-   trailing the sentence and changing the row's shape as the text length does. */
-.statusLine {
-  @apply flex min-w-0 flex-1 items-center gap-2;
-}
-
-.statusVersion {
-  @apply ml-auto shrink-0;
-  align-self: center;
-}
-
-.statusRow svg {
-  margin-top: 2px;
-  flex-shrink: 0;
-}
-
-.statusActions {
-  @apply flex items-center gap-3;
 }
 
 .sectionLink {

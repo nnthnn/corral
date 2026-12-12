@@ -79,6 +79,28 @@ function pickKnown(draft: Settings, keys: (keyof Settings)[]): Settings {
   ) as unknown as Settings;
 }
 
+/** How far below a jump's landing edge a section heading is parked, so it
+ * doesn't sit flush against the sticky header. The scroll-spy uses the same
+ * gap, so a heading a jump just placed reads as current. */
+const SECTION_TOP_GAP = 12;
+
+/** How long the pane must go without a scroll event before a jump's smooth
+ * scroll counts as finished. Browsers fire scroll events every frame while
+ * animating, so a gap this long only happens once it has stopped. */
+const JUMP_SETTLE_MS = 150;
+
+/** The first pixel of the pane that isn't under the sticky header, measured
+ * from the pane's top edge. The header pins to the top of the pane while it
+ * scrolls, so content scrolled to the pane's top edge is hidden behind it. */
+function visibleTop(pane: HTMLElement): number {
+  const header = pane.querySelector<HTMLElement>(".settings-header");
+  if (!header) return 0;
+  return Math.max(
+    0,
+    header.getBoundingClientRect().bottom - pane.getBoundingClientRect().top,
+  );
+}
+
 /** The terminal command as the field shows it. The backend stores macOS's
  * `open` as a bare command, but "open" reads as a verb, so the field says
  * "Terminal". Paired with `storedTerminal`, so the two can't drift — a one-way
@@ -898,24 +920,59 @@ export function SettingsForm() {
   /** Scroll a section's heading to the top of the pane. The pane (not the
    * window) is the scroll container, so this scrolls it directly rather than
    * using `scrollIntoView`, which would also scroll ancestors. */
-  const jumpTo = useCallback((id: SettingsSection) => {
-    const pane = document.getElementById("settings-pane");
-    const target = document.getElementById(`settings-section-${id}`);
-    if (!pane || !target) return;
-    // The target's offset inside the pane's scrolled content: its distance
-    // from the pane's top edge on screen, plus how far the pane has already
-    // scrolled. Rects rather than `offsetTop`, which is relative to the
-    // nearest positioned ancestor and isn't guaranteed to be the pane.
-    const top =
-      target.getBoundingClientRect().top -
-      pane.getBoundingClientRect().top +
-      pane.scrollTop;
-    pane.scrollTo({ top, behavior: "smooth" });
-    setSection(id);
+  // The section a nav click (or deep link) jumped to, held as current until
+  // the page next scrolls after the jump has come to rest. Without it the spy
+  // re-derived "current" from scroll position, and a section near the end of
+  // the page that can't scroll up to the header (Integrations) was never
+  // highlighted: the spy picked whichever section the scroll stopped on.
+  //
+  // Released by *any* scroll once settled, not by watching input events: a
+  // scroll can come from a scrollbar drag, a resize, or script, none of which
+  // is guaranteed to fire wheel/key/pointer events on the pane.
+  const jumpedTo = useRef<SettingsSection | null>(null);
+  // Whether the jump's own scroll has come to rest. Until then, scroll events
+  // are the jump animating, not the reader.
+  const jumpSettled = useRef(false);
+  const settleTimer = useRef(0);
+  /** (Re)start the quiet period after which the jump counts as settled. Also
+   * started on the jump itself, so a jump that can't move at all (already at
+   * the end of the page fires no scroll events) still settles. */
+  const armSettle = useCallback(() => {
+    window.clearTimeout(settleTimer.current);
+    settleTimer.current = window.setTimeout(() => {
+      jumpSettled.current = true;
+    }, JUMP_SETTLE_MS);
   }, []);
 
+  const jumpTo = useCallback(
+    (id: SettingsSection) => {
+      const pane = document.getElementById("settings-pane");
+      const target = document.getElementById(`settings-section-${id}`);
+      if (!pane || !target) return;
+      // The target's offset inside the pane's scrolled content (its distance
+      // from the pane's top edge on screen, plus how far the pane has already
+      // scrolled), less the sticky header that covers the top of the pane, so
+      // the heading lands just below the header rather than under it. Rects
+      // rather than `offsetTop`, which is relative to the nearest positioned
+      // ancestor and isn't guaranteed to be the pane.
+      const top =
+        target.getBoundingClientRect().top -
+        pane.getBoundingClientRect().top +
+        pane.scrollTop -
+        visibleTop(pane) -
+        SECTION_TOP_GAP;
+      jumpedTo.current = id;
+      jumpSettled.current = false;
+      armSettle();
+      pane.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+      setSection(id);
+    },
+    [armSettle],
+  );
+
   // Which section is in view, as the reader scrolls — the highlight follows
-  // whichever section's top is at (or last passed) the pane's top edge.
+  // whichever section's top is at (or last passed) the bottom of the sticky
+  // header, which is where the readable part of the pane begins.
   //
   // Re-bound when the query changes: a search shortens some sections to
   // nothing, so the offsets the spy compares against are stale after one.
@@ -926,10 +983,17 @@ export function SettingsForm() {
     let frame = 0;
     const measure = () => {
       frame = 0;
-      const paneTop = pane.getBoundingClientRect().top;
-      // A little slack so a heading a few pixels past the edge still counts as
-      // current, rather than flickering between two sections at the boundary.
-      const slack = 8;
+      // Held by a jump: the clicked section stays current until the page
+      // scrolls again after the jump has settled (see `onScroll`). A jump
+      // near the end of the page can't put its heading at the top, so
+      // re-deriving "current" from scroll position here would highlight
+      // whichever section it stopped on instead of the one that was clicked.
+      if (jumpedTo.current) return;
+      const edge = pane.getBoundingClientRect().top + visibleTop(pane);
+      // `SECTION_TOP_GAP` is where a jump parks a heading, below the edge;
+      // the extra slack keeps a heading a few pixels past that from
+      // flickering between two sections at the boundary.
+      const slack = SECTION_TOP_GAP + 8;
       let current: SettingsSection = SETTINGS_SECTIONS[0].id;
       // At the very top the first section is current, however short it is,
       // so skip the offset comparison (which also can't tell sections apart
@@ -938,11 +1002,21 @@ export function SettingsForm() {
         for (const { id } of SETTINGS_SECTIONS) {
           const el = document.getElementById(`settings-section-${id}`);
           if (!el) continue;
-          if (el.getBoundingClientRect().top - paneTop <= slack) current = id;
+          if (el.getBoundingClientRect().top - edge <= slack) current = id;
         }
       if (!searching) setSection((prev) => (prev === current ? prev : current));
     };
     const onScroll = () => {
+      if (jumpedTo.current) {
+        // Still the jump's own animation: push the settle point out.
+        if (!jumpSettled.current) {
+          armSettle();
+          return;
+        }
+        // The page moved after the jump came to rest: the reader (or a
+        // resize, or anything else) has taken over. Follow the scroll again.
+        jumpedTo.current = null;
+      }
       if (frame) return;
       frame = requestAnimationFrame(measure);
     };
@@ -952,7 +1026,9 @@ export function SettingsForm() {
       pane.removeEventListener("scroll", onScroll);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [searching]);
+  }, [searching, armSettle]);
+
+  useEffect(() => () => window.clearTimeout(settleTimer.current), []);
 
   // Honour the deep-link request once the page has laid out, and consume it:
   // it's a one-shot, so the next open of Settings starts at the top.
@@ -984,12 +1060,7 @@ export function SettingsForm() {
           for the macOS traffic lights and the close-only window button. */}
       <div className={styles.frame}>
         <div className="settings-header">
-          <div
-            className={clsx(
-              "settings-title-row flex items-center gap-3",
-              styles.titleRow,
-            )}
-          >
+          <div className="settings-title-row flex items-center gap-3">
             {/* Named from `SettingsPanel`'s dialog, which is the element the
               overlay really is — the heading just supplies the text. */}
             <h2 id="settings-heading">Settings</h2>
@@ -1324,6 +1395,23 @@ export function SettingsForm() {
                   </SettingsField>
                 )}
 
+                {/* Only OpenCode v2 has `browser.*` tools to attach to, so the
+                    toggle means nothing under any other harness. In Agent, with
+                    the other harness-specific settings. */}
+                {harness === "opencode2" && (
+                  <SettingsField
+                    label="Embedded browser for OpenCode"
+                    hint="Enables OpenCode's browser.* tools. New sessions only."
+                    keywords="browser embedded web tools"
+                    group="agent"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={browserEnabled}
+                      onChange={(e) => setBrowserEnabled(e.target.checked)}
+                    />
+                  </SettingsField>
+                )}
                 <SettingsField
                   label="Scrollback"
                   hint="Terminal output kept per session for re-attach."
@@ -1557,22 +1645,6 @@ export function SettingsForm() {
                     )}
                   </div>
                 </SettingsField>
-                {/* Only OpenCode v2 has `browser.*` tools to attach to, so the
-                    toggle means nothing under any other harness. */}
-                {harness === "opencode2" && (
-                  <SettingsField
-                    label="Embedded browser for OpenCode"
-                    hint="Enables OpenCode's browser.* tools. New sessions only."
-                    keywords="browser embedded web tools"
-                    group="power"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={browserEnabled}
-                      onChange={(e) => setBrowserEnabled(e.target.checked)}
-                    />
-                  </SettingsField>
-                )}
               </div>
             </section>
             <section

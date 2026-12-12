@@ -216,13 +216,13 @@ describe("SettingsPanel", () => {
     }));
     mockInvoke({ save_settings: async () => undefined });
     render(<SettingsPanel />);
-    act(() => {
-      fireEvent.click(screen.getByRole("link", { name: "Power" }));
-    });
 
     const toggle = screen.getByRole("checkbox", {
       name: /embedded browser/i,
     });
+    // It's an agent setting (OpenCode v2's browser tools), so it sits in
+    // Agent with the other harness-specific rows, not in Power.
+    expect(toggle.closest("#settings-section-agent")).not.toBeNull();
     expect(toggle).toBeChecked();
     fireEvent.click(toggle);
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
@@ -382,7 +382,7 @@ describe("SettingsPanel", () => {
     ).toBeTruthy();
   });
 
-  it("keeps the marker out of the header's flow", () => {
+  it("puts the unsaved marker just before Cancel, with Save rightmost", () => {
     useStore.setState({ settingsOpen: true });
     const { container } = render(<SettingsPanel />);
 
@@ -392,36 +392,26 @@ describe("SettingsPanel", () => {
       });
     });
 
-    // Positioned, not a flex sibling: as one it widened the right-hand group,
-    // and the search field's auto margins re-centred it — the field jumped
-    // sideways on the first keystroke.
-    const row = container.querySelector(".settings-title-row") as HTMLElement;
-    expect(row).toHaveClass(styles.titleRow);
+    // The marker is an ordinary flex item in the title row, leading the
+    // right-hand group: [... search] [marker] [Cancel] [Save]. It takes the
+    // group's `margin-left: auto`, so appearing grows the group leftwards and
+    // neither the buttons nor the search field move.
     const marker = screen.getByText("Unsaved changes");
     expect(marker).toHaveClass(styles.unsaved);
-    expect(marker.closest(".settings-title-row")).toBe(row);
-    expect(marker.parentElement).toBe(row);
-  });
-
-  it("keeps Save rightmost even while marking unsaved changes", () => {
-    useStore.setState({ settingsOpen: true });
-    const { container } = render(<SettingsPanel />);
-
-    act(() => {
-      fireEvent.change(screen.getByLabelText("Scrollback buffer (KB)"), {
-        target: { value: "512" },
-      });
-    });
-    expect(screen.getByText("Unsaved changes")).toBeVisible();
-
-    // The marker is positioned, not laid out between the buttons, so it can't
-    // push Save off the right edge.
     const row = container.querySelector(".settings-title-row") as HTMLElement;
     const children = [...row.children];
-    expect(children[children.length - 1]).toBe(
+    const at = children.indexOf(marker);
+    expect(at).toBeGreaterThan(-1);
+    expect(children.slice(at + 1)).toEqual([
+      screen.getByRole("button", { name: "Cancel" }),
       screen.getByRole("button", { name: "Save" }),
-    );
-    expect(screen.getByText("Unsaved changes")).toHaveClass(styles.unsaved);
+    ]);
+  });
+
+  it("shows no unsaved marker until something changes", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
   });
 
   it("shows a save error on whichever section is open", () => {
@@ -1219,6 +1209,123 @@ describe("SettingsPanel", () => {
     ).not.toHaveAttribute("aria-current");
 
     paneRect.mockRestore();
+  });
+
+  it("lands a jumped-to heading below the sticky header, not under it", () => {
+    useStore.setState({ settingsOpen: true });
+    const { container } = render(<SettingsPanel />);
+
+    const pane = document.getElementById("settings-pane") as HTMLElement;
+    const header = container.querySelector(".settings-header") as HTMLElement;
+    const agent = document.getElementById(
+      "settings-section-agent",
+    ) as HTMLElement;
+    vi.spyOn(pane, "getBoundingClientRect").mockReturnValue({
+      top: 0,
+    } as DOMRect);
+    vi.spyOn(header, "getBoundingClientRect").mockReturnValue({
+      bottom: 64,
+    } as DOMRect);
+    vi.spyOn(agent, "getBoundingClientRect").mockReturnValue({
+      top: 500,
+    } as DOMRect);
+    const scroll = vi.spyOn(pane, "scrollTo");
+
+    act(() => {
+      fireEvent.click(screen.getByRole("link", { name: "Agent" }));
+    });
+
+    // 500 − 64 (header) − SECTION_TOP_GAP (12)
+    expect(scroll).toHaveBeenCalledWith({ top: 424, behavior: "smooth" });
+  });
+
+  it("holds a clamped jump's highlight until the page next scrolls", async () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    const pane = document.getElementById("settings-pane") as HTMLElement;
+    const sections = [
+      ...document.querySelectorAll<HTMLElement>('[id^="settings-section-"]'),
+    ];
+    vi.spyOn(pane, "getBoundingClientRect").mockReturnValue({
+      top: 0,
+    } as DOMRect);
+    for (const [i, el] of sections.entries()) {
+      vi.spyOn(el, "getBoundingClientRect").mockImplementation(
+        () => ({ top: i * 400 - pane.scrollTop }) as DOMRect,
+      );
+    }
+    // A plain scroll: no wheel, key or pointer event. Script, a scrollbar
+    // drag and a resize all look like this, so release can't depend on input.
+    const scrollTo = (top: number) => {
+      Object.defineProperty(pane, "scrollTop", {
+        configurable: true,
+        value: top,
+      });
+      fireEvent.scroll(pane);
+    };
+    /** Longer than the settle period (`JUMP_SETTLE_MS`, 150ms). */
+    const settle = () => new Promise((r) => setTimeout(r, 200));
+    const integrations = screen.getByRole("link", { name: "Integrations" });
+
+    // Integrations can't reach the header (the page ends first): the jump's
+    // scroll stops at the bottom with Power's heading at the edge. It stays
+    // highlighted anyway, through the animation and after it comes to rest.
+    act(() => {
+      fireEvent.click(integrations);
+    });
+    scrollTo(1500);
+    scrollTo(1600);
+    await act(settle);
+    expect(integrations).toHaveAttribute("aria-current", "location");
+
+    // The next scroll after that, from anything, hands the highlight back.
+    scrollTo(400);
+    await vi.waitFor(() =>
+      expect(screen.getByRole("link", { name: "Agent" })).toHaveAttribute(
+        "aria-current",
+        "location",
+      ),
+    );
+  });
+
+  it("settles a jump that doesn't move the page at all", async () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    const pane = document.getElementById("settings-pane") as HTMLElement;
+    const sections = [
+      ...document.querySelectorAll<HTMLElement>('[id^="settings-section-"]'),
+    ];
+    vi.spyOn(pane, "getBoundingClientRect").mockReturnValue({
+      top: 0,
+    } as DOMRect);
+    for (const [i, el] of sections.entries()) {
+      vi.spyOn(el, "getBoundingClientRect").mockImplementation(
+        () => ({ top: i * 400 - pane.scrollTop }) as DOMRect,
+      );
+    }
+    const scrollTo = (top: number) => {
+      Object.defineProperty(pane, "scrollTop", {
+        configurable: true,
+        value: top,
+      });
+      fireEvent.scroll(pane);
+    };
+
+    // Already at the bottom: the jump fires no scroll event at all, so the
+    // settle period has to start from the click, or the hold never ends.
+    act(() => {
+      fireEvent.click(screen.getByRole("link", { name: "Integrations" }));
+    });
+    await act(() => new Promise((r) => setTimeout(r, 200)));
+    scrollTo(400);
+    await vi.waitFor(() =>
+      expect(screen.getByRole("link", { name: "Agent" })).toHaveAttribute(
+        "aria-current",
+        "location",
+      ),
+    );
   });
 
   it("marks a clicked section current without waiting for a scroll", () => {

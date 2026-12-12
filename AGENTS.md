@@ -111,10 +111,12 @@ corral/
 │   │                               #   by bundling commands, via `--config`
 │   └── tauri.conf.json            # productName "corral", id dev.corral.desktop
 └── src/ + index.html              # React 19 + Zustand + Tailwind v4 frontend (Vite)
-    ├── App.tsx                     # 3-pane shell: Sidebar, MainPane, ChangesPane
+    ├── App.tsx                     # 3-pane shell: Sidebar, MainPane, ChangesPane,
+    │                                #   plus full-window SettingsPanel beside them
     ├── store.ts                    # Zustand store — single source of frontend state
     ├── components/                 # Sidebar, MainPane, ChangesPane, RunPanel,
-    │                                #   ProvisionPanel, SettingsPanel, TerminalHost
+    │                                #   ProvisionPanel, SettingsPanel (one scrolling
+    │                                #   page of sections), TerminalHost
     │                                #   (xterm.js), DiffViewer, dialogs, etc.
     ├── hooks/                      # useGlobalShortcuts, useHoverIntent, useDialogRef
     └── lib/                        # tauri.ts invoke wrappers, actions, event listeners

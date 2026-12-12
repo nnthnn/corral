@@ -152,9 +152,9 @@ export function GithubSection({
               }
             >
               {problem ? (
-                <TriangleAlert size={12} aria-hidden />
+                <TriangleAlert size={11} aria-hidden />
               ) : (
-                <Check size={12} aria-hidden />
+                <Check size={11} aria-hidden />
               )}
               {headline ??
                 (cap.account ? `signed in as ${cap.account}` : "signed in")}

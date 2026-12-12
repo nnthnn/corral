@@ -85,9 +85,19 @@ export const SETTINGS_SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: "diagnostics", label: "Diagnostics" },
 ];
 
-/** The section a store-addressable thing lives in — `openGithubSettings` (the
- * header warning, the PR pane's notice) jumps to Integrations, where the
- * GitHub row is. */
-export function settingsSectionFor(section: "github"): SettingsSection {
-  return section === "github" ? "integrations" : "editor-terminal";
+/** Where each deep-link target (`AppState.settingsSection`) lives.
+ * `openGithubSettings` (the header warning, the PR pane's notice) asks for
+ * "github", which is the first row of Integrations.
+ *
+ * A lookup rather than a conditional, so there is no fallback branch: adding
+ * a target to the store's `settingsSection` type without an entry here is a
+ * type error at the call site, not a silent jump to the top of the page. */
+const SECTION_FOR_TARGET: Record<"github", SettingsSection> = {
+  github: "integrations",
+};
+
+export function settingsSectionFor(
+  target: keyof typeof SECTION_FOR_TARGET,
+): SettingsSection {
+  return SECTION_FOR_TARGET[target];
 }
