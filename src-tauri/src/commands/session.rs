@@ -1326,37 +1326,168 @@ pub async fn start_session(
     Ok(session.info())
 }
 
-/// Pump PTY output into the scrollback buffer and out as events, until EOF.
-fn spawn_reader(app: AppHandle, session: Arc<Session>, mut reader: Box<dyn Read + Send>) {
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 4096];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) => break,
-                Err(e) => {
-                    tracing::warn!(
-                        "session {}/{}: PTY read error, ending session: {e}",
-                        session.project,
-                        session.feature
-                    );
-                    break;
-                }
-                Ok(n) => {
-                    let chunk = buf[..n].to_vec();
-                    {
-                        let mut inner = session.inner.lock();
-                        inner.buffer.push(&chunk);
-                    }
-                    let _ = app.emit(
-                        "session-output",
-                        OutputEvent {
-                            id: session.id.clone(),
-                            data: chunk,
-                        },
-                    );
+/// Size of one `read()` from the PTY. Also the "burst is drained" threshold:
+/// a read shorter than this means the PTY had nothing more queued at that
+/// instant, so the coalescer flushes instead of waiting for the deadline.
+const PTY_READ_BUF: usize = 4096;
+
+/// How long the coalescer waits for more bytes after a *full* read before
+/// flushing. A busy PTY (a build log, an agent dumping a file) answers this
+/// with more data almost every time, collapsing thousands of 4 KB reads into
+/// a handful of events. Idle-ish output pays at most this much latency, far
+/// below human perception. See [`spawn_reader`].
+const PTY_COALESCE_READY_DEADLINE: Duration = Duration::from_millis(4);
+
+/// Soft ceiling on one coalesced event. Reaching it flushes immediately rather
+/// than growing the batch: this bounds the IPC payload without ever *dropping*
+/// or splitting bytes. Flush timing is the only knob — the accumulator is a
+/// plain append-only `Vec`, so the emitted stream is byte-for-byte the
+/// concatenation of what was read, in order. That ordering guarantee is why
+/// batching here can't corrupt a terminal escape sequence: a sequence split
+/// across two reads is rejoined into the same event, and one split across two
+/// flushes is no different from today's split across two reads (xterm buffers
+/// partial sequences across `write()` calls).
+const PTY_COALESCE_MAX_BATCH: usize = 256 * 1024;
+
+/// Whether `fd` has data to read within `deadline`, i.e. another `read()`
+/// would return immediately. Returns `true` whenever `poll` returns nonzero,
+/// including `-1`: an error there (EINTR from a signal, `EINVAL`, …) is *not*
+/// "the stream is drained", and treating it as `false` would be harmless for a
+/// flush but would make the next `read()`'s outcome depend on `poll` rather than
+/// on the PTY. `poll(2)` leaves `revents` untouched on error (both Linux and
+/// macOS document this), so we can't read it to refine the answer — "ready, let
+/// the read report" is the safe interpretation, and a genuinely closed/hung-up
+/// fd still reads `Ok(0)`/`EIO` next, ending the session normally.
+#[cfg(unix)]
+fn fd_ready_within(fd: i32, deadline: Duration) -> bool {
+    // `poll`'s timeout is in whole milliseconds.
+    let timeout_ms = deadline.as_millis().min(i32::MAX as u128) as i32;
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `pfd` is a single initialized `pollfd` and `1` is its length;
+    // `poll` only reads/writes through those.
+    let n = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+    // `n > 0` = data ready; `n == 0` = deadline elapsed. `n == -1` (EINTR et al.)
+    // is treated as "ready" too — see the doc comment — so a signal can never
+    // make a batch look drained and drop the bytes already accumulated.
+    n != 0
+}
+
+/// Read `reader` to EOF, coalescing chunks and handing each batch to `emit`
+/// exactly once, in order. `ready(deadline)` answers whether more bytes are
+/// available within `deadline` (false = flush now); `on_read_error` fires once
+/// if a read fails (a warning hook — the loop then ends the same way as EOF).
+///
+/// The invariant this function exists to guarantee: **every byte read is passed
+/// to `emit` exactly once, in read order, in one contiguous slice per call.**
+/// Batching only decides *where* the boundaries between `emit` calls fall;
+/// it never drops, truncates, or reorders. That's what keeps terminal escape
+/// sequences intact (see [`PTY_COALESCE_MAX_BATCH`]). Extracted and generic so
+/// it can be tested without a live PTY or Tauri handle.
+fn pump_coalesced<R, Ready, Emit, OnErr>(
+    reader: &mut R,
+    ready: Ready,
+    mut emit: Emit,
+    on_read_error: OnErr,
+) where
+    R: Read,
+    Ready: Fn(Duration) -> bool,
+    Emit: FnMut(&[u8]),
+    OnErr: FnOnce(),
+{
+    let mut buf = [0u8; PTY_READ_BUF];
+    let mut acc: Vec<u8> = Vec::with_capacity(PTY_READ_BUF * 4);
+    let mut read_failed = false;
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Err(_) => {
+                read_failed = true;
+                break;
+            }
+            Ok(n) => {
+                acc.extend_from_slice(&buf[..n]);
+                // Keep batching only when the read filled the buffer (there may
+                // be more queued) and we're still under the ceiling, and only
+                // if more is actually ready before the deadline. Otherwise
+                // flush — a short read means the PTY is drained right now.
+                let keep_draining = n == buf.len() && acc.len() < PTY_COALESCE_MAX_BATCH;
+                let more_now = keep_draining && ready(PTY_COALESCE_READY_DEADLINE);
+                if !more_now {
+                    emit(&acc);
+                    acc.clear();
                 }
             }
         }
+    }
+    // EOF/error: whatever is still buffered must not be lost.
+    if !acc.is_empty() {
+        emit(&acc);
+    }
+    if read_failed {
+        on_read_error();
+    }
+}
+
+/// Pump PTY output into the scrollback buffer and out as events, until EOF.
+///
+/// Reads are coalesced: bytes are appended to `acc` in read order and emitted
+/// as one `session-output` event once the PTY momentarily runs dry (a short
+/// read), the ready-deadline passes without more data, or the batch ceiling is
+/// hit. Every byte read is emitted exactly once, in order — see
+/// [`PTY_COALESCE_MAX_BATCH`] for why that's the property that protects escape
+/// sequences. Without an fd to poll (no Unix), `ready` is always false, so a
+/// full read still flushes once per read (batches stay one read) rather than
+/// merging across reads — not byte-for-byte the old code path, but the same
+/// event granularity in practice and equally byte-exact.
+fn spawn_reader(app: AppHandle, session: Arc<Session>, mut reader: Box<dyn Read + Send>) {
+    std::thread::spawn(move || {
+        // The fd to poll for "more is immediately available". `as_raw_fd()` is
+        // the master's fd, not the reader's `try_clone_reader()` dup; for a PTY
+        // they share the same device queue, so "is the tty readable" is the same
+        // question either way. It also stays valid for this thread's lifetime:
+        // teardown drops the whole `Session` (this `Arc`), and even a closed fd
+        // only ever reads as "ready" above, so the next `read()` ends cleanly.
+        // `None` on a platform without it disables cross-read coalescing.
+        #[cfg(unix)]
+        let poll_fd: Option<i32> = session.master.lock().as_raw_fd();
+        #[cfg(not(unix))]
+        let poll_fd: Option<i32> = None;
+
+        pump_coalesced(
+            &mut reader,
+            |deadline| {
+                #[cfg(unix)]
+                if let Some(fd) = poll_fd {
+                    return fd_ready_within(fd, deadline);
+                }
+                let _ = deadline;
+                false
+            },
+            |chunk| {
+                {
+                    let mut inner = session.inner.lock();
+                    inner.buffer.push(chunk);
+                }
+                let _ = app.emit(
+                    "session-output",
+                    OutputEvent {
+                        id: session.id.clone(),
+                        data: chunk.to_vec(),
+                    },
+                );
+            },
+            || {
+                tracing::warn!(
+                    "session {}/{}: PTY read error, ending session",
+                    session.project,
+                    session.feature
+                );
+            },
+        );
 
         let code = match session.child.lock().wait() {
             Ok(status) => Some(status.exit_code().try_into().unwrap_or(i32::MAX)),
@@ -2170,5 +2301,181 @@ mod tests {
         let b = new_opencode2_token("proj/feat");
         assert_ne!(a, b);
         assert!(a.contains("proj/feat"));
+    }
+
+    // --- pump_coalesced: the "never drop or reorder a byte" invariant ---
+    //
+    // These feed a known byte stream through the coalescer with a `ready`
+    // predicate under our control and assert that concatenating every emitted
+    // batch reproduces the input *exactly*. That is the property that protects
+    // terminal escape sequences: batching may move the boundaries between
+    // events, but only a bug could lose or swap bytes, and that's what these
+    // catch.
+
+    /// A `Read` that yields the supplied bytes in increments of `step`
+    /// (`None` = one `read()` per supplied chunk), then EOF. This lets a test
+    /// control exactly where read boundaries fall.
+    struct ChunkedReader {
+        data: Vec<u8>,
+        pos: usize,
+        step: usize,
+    }
+    impl ChunkedReader {
+        fn stepped(data: Vec<u8>, step: usize) -> Self {
+            Self { data, pos: 0, step }
+        }
+    }
+    impl Read for ChunkedReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            let n = self.step.min(buf.len()).min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    /// Run `pump_coalesced` over `reader` with a `ready` that always returns
+    /// `more_ready`, returning every batch it emitted.
+    fn coalesce_reader<R: Read>(reader: &mut R, more_ready: bool) -> Vec<Vec<u8>> {
+        let mut emitted: Vec<Vec<u8>> = Vec::new();
+        pump_coalesced(
+            reader,
+            |_deadline| more_ready,
+            |chunk| emitted.push(chunk.to_vec()),
+            || panic!("no read error expected"),
+        );
+        emitted
+    }
+
+    fn joined(batches: &[Vec<u8>]) -> Vec<u8> {
+        batches.iter().flatten().copied().collect()
+    }
+
+    #[test]
+    fn coalesced_output_reproduces_the_input_byte_for_byte() {
+        // A stream of small chunks across an escape sequence, a UTF-8 glyph
+        // and a CRLF. Concatenating every emitted batch must equal the input.
+        let data: Vec<u8> = b"\x1b[38;5;196mhello\x1b[0m\r\nh\xc3\xa9llo \xe2\x9c\x93".to_vec();
+        let mut reader = ChunkedReader::stepped(data.clone(), 7);
+        let emitted = coalesce_reader(&mut reader, false);
+        assert_eq!(joined(&emitted), data);
+    }
+
+    #[test]
+    fn a_short_read_flushes_without_waiting_for_the_deadline() {
+        // `more_ready` is true, but each read is short — the coalescer must
+        // still flush per read, never hold one chunk for more the PTY isn't
+        // promising. The concatenation is unchanged.
+        let data = b"abcdef".to_vec();
+        let mut reader = ChunkedReader::stepped(data.clone(), 3);
+        let emitted = coalesce_reader(&mut reader, true);
+        assert_eq!(emitted.len(), 2);
+        assert_eq!(joined(&emitted), data);
+    }
+
+    #[test]
+    fn a_full_read_batches_with_more_when_ready() {
+        // Full 4 KiB reads with `ready` true merge into fewer, larger events —
+        // the whole point of the change — while staying byte-exact.
+        let data = vec![b'a'; PTY_READ_BUF * 4];
+        let mut reader = ChunkedReader::stepped(data.clone(), PTY_READ_BUF);
+        let emitted = coalesce_reader(&mut reader, true);
+        assert!(
+            emitted.len() < 4,
+            "full reads should coalesce, got {} events",
+            emitted.len()
+        );
+        assert_eq!(joined(&emitted), data);
+    }
+
+    #[test]
+    fn an_escape_sequence_split_across_the_4k_buffer_stays_intact() {
+        // Put a CSI sequence straddling the exact 4 KiB read boundary with more
+        // ready, so the two halves land in the same batch. The emitted stream
+        // must contain the sequence contiguously — never a dropped ESC/`[`.
+        let mut data = vec![b'x'; PTY_READ_BUF - 2];
+        data.extend_from_slice(b"\x1b[1;31mred\x1b[0m");
+        data.extend(vec![b'y'; PTY_READ_BUF]);
+        let mut reader = ChunkedReader::stepped(data.clone(), PTY_READ_BUF);
+        let emitted = coalesce_reader(&mut reader, true);
+        assert_eq!(joined(&emitted), data);
+        assert!(joined(&emitted).windows(6).any(|w| w == b"\x1b[1;31"));
+    }
+
+    #[test]
+    fn batching_bounds_a_batch_at_the_ceiling_without_dropping_bytes() {
+        // Far more than the ceiling, always "ready": every byte comes out
+        // exactly once, and no single batch exceeds the ceiling. The bound is
+        // `MAX_BATCH + PTY_READ_BUF - 1`, not `MAX_BATCH`: the ceiling is
+        // checked *before* a read is appended, so one read can push the batch
+        // past it (by up to `PTY_READ_BUF - 1`), which is exactly the "flush
+        // early, never truncate" behavior. Asserting `<= MAX_BATCH` would only
+        // pass because 256 KiB happens to be an exact multiple of 4096.
+        let data = vec![b'z'; PTY_COALESCE_MAX_BATCH * 2 + PTY_READ_BUF];
+        let mut reader = ChunkedReader::stepped(data.clone(), PTY_READ_BUF);
+        let emitted = coalesce_reader(&mut reader, true);
+        assert!(
+            emitted
+                .iter()
+                .all(|b| b.len() < PTY_COALESCE_MAX_BATCH + PTY_READ_BUF),
+            "a batch exceeded the ceiling bound"
+        );
+        assert_eq!(joined(&emitted), data);
+    }
+
+    /// Reader that yields `data` (in `None`-boundary chunks of `step`) then
+    /// returns an `io::Error` once, so tests can exercise the error path and
+    /// assert the already-accumulated bytes are still emitted.
+    struct ErrorAfter {
+        data: Vec<u8>,
+        pos: usize,
+        step: usize,
+        errored: bool,
+    }
+    impl Read for ErrorAfter {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if !self.errored && self.pos >= self.data.len() {
+                self.errored = true;
+                return Err(std::io::Error::other("boom"));
+            }
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            let n = self.step.min(buf.len()).min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_read_error_still_emits_the_accumulated_batch_and_reports_once() {
+        // This is the branch the old `a_trailing_partial_batch…` test *claimed*
+        // to cover but didn't (both its reads were short, so it always flushed
+        // in-loop). A mid-stream `Err` must (a) emit the bytes read before it —
+        // they were already read and must not be lost — and (b) call
+        // `on_read_error` exactly once.
+        let data = vec![b'q'; PTY_READ_BUF]; // one full read, then the error
+        let mut reader = ErrorAfter {
+            pos: 0,
+            step: PTY_READ_BUF,
+            data: data.clone(),
+            errored: false,
+        };
+        let mut emitted: Vec<Vec<u8>> = Vec::new();
+        let mut errors = 0u32;
+        pump_coalesced(
+            &mut reader,
+            // "ready" after the full read keeps the batch pending, so the
+            // error path (not the in-loop flush) is what emits it.
+            |_deadline| true,
+            |chunk| emitted.push(chunk.to_vec()),
+            || errors += 1,
+        );
+        assert_eq!(joined(&emitted), data);
+        assert_eq!(errors, 1, "on_read_error should fire exactly once");
     }
 }

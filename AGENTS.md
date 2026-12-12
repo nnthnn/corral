@@ -593,6 +593,34 @@ see: matching was a plain substring, so killing session `abc` also killed
   exit; `git_diff()` tolerates exit 1.
 - **PTY sessions:** drop the pty slave after spawn so the reader sees EOF on
   exit. Sessions keep a 256KB scrollback for terminal re-attach.
+- **Agent-PTY output is coalesced, and the coalescing must stay byte-exact.**
+  `session.rs::spawn_reader` batches `read()`s via `pump_coalesced`: bytes are
+  appended to a `Vec` **in read order** and flushed as one `session-output`
+  event on a short read, when a ~4 ms `poll(2)` deadline on the master fd
+  passes with nothing more ready, or at a 256 KB batch ceiling. The invariant
+  is *every byte read is emitted exactly once, in order, one contiguous slice
+  per event* — batching only moves where events end, so a terminal escape
+  sequence split across two reads is rejoined rather than corrupted, and one
+  split across two flushes behaves exactly like today's split across two
+  reads (xterm buffers partial sequences across `write()` calls). **Do not make
+  the coalescer drop, truncate, or re-encode partial bytes** (e.g. capping by
+  slicing the accumulator, or base64-ing a partial buffer) — that is the classic
+  way coalescing "loses escape characters" and mangles the display. The
+  `pump_coalesced` tests in `session.rs` assert the concatenation equals the
+  input for split-escape, full-read, ceiling, mid-stream-error, and short-read
+  cases; removing the trailing flush makes
+  `an_escape_sequence_split_across_the_4k_buffer_stays_intact` and
+  `batching_bounds_a_batch_at_the_ceiling_without_dropping_bytes` (plus
+  `a_read_error_still_emits_the_accumulated_batch_and_reports_once`) fail,
+  which is the intended regression guard. Counting signals: `fd_ready_within`
+  treats `poll == -1` (EINTR) as "ready", never "drained" — otherwise a signal
+  landing right after a full 4 KB read could make the flush-on-false path drop
+  bytes already accumulated. Interactive output pays no added
+  latency because a trickle that returns short reads flushes per read exactly as
+  before — only back-to-back full 4 KB reads coalesce. `pty_process.rs`'s
+  `stream_output` (Run/Setup logs) still does one chunk per read; it's the same
+  family (DEV-12) but not covered here.
+
 - **Every xterm `FitAddon` parent (the element passed to `term.open()`) must be
   `box-sizing: content-box`** — corral's `src/styles.css` provides
   `.xterm-fit` for exactly this, and all three terminals (the agent pane in
