@@ -21,6 +21,7 @@
 #
 # Flags:
 #   --no-push   write and commit the cask, but leave the push to you
+#               (`just release-cask --no-push`, or ./scripts/release-cask.sh --no-push)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -56,12 +57,31 @@ sha="$(shasum -a 256 "$dmg" | awk '{print $1}')"
 
 # The dmg has to be on the release already, or the cask ships a dead URL. Check
 # by hash too: a rebuilt dmg at the same version has different bytes, and the
-# released asset is the only thing users will actually download.
+# released asset is the only thing users will actually download — so a local
+# file that merely shares the asset's *name* would make every install fail with
+# "SHA256 mismatch", which reads as a corrupt download.
 command -v gh >/dev/null || fail "gh is required"
 tag="v$version"
-if ! gh release view "$tag" --repo "$TAP_OWNER/corral" --json assets \
-    --jq '.assets[].name' 2>/dev/null | grep -qx "$(basename "$dmg")"; then
-  fail "$(basename "$dmg") is not on release $tag yet — upload it first"
+asset="$(basename "$dmg")"
+# `digest` is "sha256:<hex>" (or null on a release gh didn't populate one for),
+# so ask for "name<TAB>digest" pairs and match the name here rather than
+# building a jq select with an interpolated name.
+asset_meta="$(gh release view "$tag" --repo "$TAP_OWNER/corral" --json assets \
+  --jq '.assets[] | "\(.name)\t\(.digest // "")"' 2>/dev/null || true)"
+released="$(printf '%s\n' "$asset_meta" | awk -F'\t' -v n="$asset" '$1 == n { print $2 }')"
+[[ -n "$released" ]] || fail "$asset is not on release $tag yet — upload it first"
+# `released` is "sha256:<hex>". A blank digest (release or gh predating GitHub
+# populating it) means the hash can't be confirmed; that's a warning, not a
+# reason to block the release.
+if [[ -z "$released" ]]; then
+  echo "warning: release $tag has no digest for $asset; cannot confirm it matches the local dmg" >&2
+elif [[ "$released" == "sha256:$sha" ]]; then
+  echo "release $tag: $asset matches the local dmg"
+else
+  fail "$asset on release $tag has a different hash than the local dmg
+  local:    $sha
+  released: ${released#sha256:}
+Re-upload the local dmg (gh release upload $tag --clobber <file>) or rebuild."
 fi
 
 workdir="$(mktemp -d)"
@@ -82,8 +102,7 @@ cask "corral" do
   version "$version"
   sha256 "$sha"
 
-  url "https://github.com/$TAP_OWNER/corral/releases/download/v#{version}/Corral_#{version}_aarch64.dmg",
-      verified: "github.com/$TAP_OWNER/corral/"
+  url "https://github.com/$TAP_OWNER/corral/releases/download/v#{version}/Corral_#{version}_aarch64.dmg"
   name "Corral"
   desc "Run parallel coding-agent sessions, each in its own git worktree"
   homepage "https://github.com/$TAP_OWNER/corral"
@@ -111,6 +130,16 @@ Homebrew clears the quarantine flag on cask installs, so Corral launches without
 the "unidentified developer" gate that the .dmg attached to a release hits (the
 macOS build is ad-hoc signed, not notarized). Apple Silicon only.
 README
+
+# Catch a bad stanza here, where the file is still generated, rather than after
+# a user runs `brew doctor`. `brew style` is offline and checks the cask's shape
+# (deprecated keys like the old `verified:` parameter included).
+if command -v brew >/dev/null; then
+  (cd "$workdir/tap" && brew style Casks/corral.rb) ||
+    fail "brew style rejected the generated cask; not publishing it"
+else
+  echo "note: brew not found, skipping the brew style check" >&2
+fi
 
 cd "$workdir/tap"
 if git diff --quiet && git diff --cached --quiet; then
