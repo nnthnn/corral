@@ -888,9 +888,6 @@ body.suspend-hover * {
    * shadow exception above: the full-page Settings header is a page-level
    * title, a size up from any section `heading` — not a token to reuse
    * elsewhere. */
-  /* The sheet's title strip (the design's "Settings" bar). It sits inside the
-   * framed panel, so it is a normal-weight bold line with a rule under it
-   * rather than a page-level headline. */
   /* The page title. DESIGN.md's one documented exception: the full-page
    * Settings header is a page-level title, a size up from any section
    * heading. */
@@ -899,15 +896,12 @@ body.suspend-hover * {
     font-size: 1.375rem;
     line-height: 1.2;
   }
-  /* `#settings-pane` (not this header) is the actual scroll container — see
-   * its own `overflow-auto` rule below — so `sticky` here pins the header to
-   * the top of that scroll, not the viewport. Needs its own opaque `bg-bg`
-   * (the pane's background doesn't paint "in front of" scrolled-under
-   * content) and a `z-10` above the form fields scrolling beneath it. */
   /* The page head: pinned to the top of the scrolling page, so the title,
-   * search and Save stay reachable from any section. Opaque, because sections
-   * scroll underneath it. Full width — it is the page's own bar, not a box
-   * floating over the content. */
+   * search and Save stay reachable from any section. `#settings-pane` is the
+   * scroll container, so `sticky` pins to the top of that scroll, not the
+   * viewport. Opaque (`bg-bg`) and `z-20`, because sections scroll
+   * underneath it. Full width: it is the page's own bar, not a box floating
+   * over the content. */
   #settings-pane .settings-header {
     @apply mb-0 border-b border-border bg-bg sticky top-0 z-20;
     padding: 16px 0;
@@ -921,8 +915,8 @@ body.suspend-hover * {
     margin-inline: auto;
     padding-inline: 2.5rem;
   }
-  /* Header order is `Settings · tabs · search · [Unsaved changes] Cancel ·
-     Save` — the dialogs' Cancel/confirm pairing, with Save as the rightmost
+  /* Header order is `Settings · search · [Unsaved changes] Cancel · Save`,
+     the dialogs' Cancel/confirm pairing, with Save as the rightmost
      thing on the row. The `ml-auto` that starts the right-hand group lives on
      Cancel's own class (`styles.cancelBtn`), so adding another button to the
      row can't steal it. */

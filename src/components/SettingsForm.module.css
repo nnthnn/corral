@@ -52,8 +52,11 @@
   margin-inline: auto;
   padding: 1.25rem 2.5rem 3rem;
   /* Fill the pane when the content is shorter than the window, so the page
-     background doesn't stop partway down and the sticky nav has travel room. */
-  min-height: calc(100vh - 61px);
+     background doesn't stop partway down and the sticky nav has travel room.
+     The header's measured height (`--settings-head-h`, published on the form
+     by the head-height effect), with its usual 61px as the fallback before
+     the first measurement. */
+  min-height: calc(100vh - var(--settings-head-h, 61px));
 }
 
 /* The table of contents stays put while the sections scroll past it, so a
@@ -466,6 +469,10 @@
   border-radius: 1px;
   background: currentColor;
 }
+/* Not dead: Cancel always carries `ml-auto` (`.cancelBtn`), so with the
+   marker in front of it both would have an auto left margin, split the free
+   space between them, and the marker would float mid-header. Zeroing
+   Cancel's margin while the marker leads the group keeps them together. */
 .unsaved + .cancelBtn {
   margin-left: 0;
 }

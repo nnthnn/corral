@@ -42,8 +42,6 @@ const MACOS_DEFAULTS = {
 };
 
 beforeEach(() => {
-  // jsdom has no layout, so no `scrollTo`: the section links scroll the pane.
-  HTMLElement.prototype.scrollTo ??= () => {};
   useStore.setState(useStore.getInitialState());
   vi.mocked(invoke).mockReset();
   // Answer the advisory mount-time fetch every test starts with. Tests that
@@ -481,6 +479,22 @@ describe("SettingsPanel", () => {
     expect(
       (screen.getByLabelText("Search settings") as HTMLInputElement).value,
     ).toBe("");
+  });
+
+  it("opens at the top, not where the last open was scrolled", () => {
+    // The pane outlives the form (only the form is keyed per open), so its
+    // scroll position would otherwise carry over into the next open.
+    useStore.setState({ settingsOpen: false });
+    const { rerender } = render(<SettingsPanel />);
+    const pane = document.getElementById("settings-pane") as HTMLElement;
+    const scroll = vi.spyOn(pane, "scrollTo");
+
+    act(() => {
+      useStore.setState({ settingsOpen: true });
+    });
+    rerender(<SettingsPanel />);
+
+    expect(scroll).toHaveBeenCalledWith({ top: 0, behavior: "instant" });
   });
 
   it("has a single Cancel button, in the header", () => {
@@ -1269,8 +1283,10 @@ describe("SettingsPanel", () => {
     const integrations = screen.getByRole("link", { name: "Integrations" });
 
     // Integrations can't reach the header (the page ends first): the jump's
-    // scroll stops at the bottom with Power's heading at the edge. It stays
-    // highlighted anyway, through the animation and after it comes to rest.
+    // scroll stops at the bottom, 1600, where Power's heading (4 × 400) sits
+    // at the edge and Integrations' (5 × 400) is still 400px down. Without
+    // the hold the spy would highlight Power here; with it, Integrations
+    // stays highlighted through the animation and after it comes to rest.
     act(() => {
       fireEvent.click(integrations);
     });

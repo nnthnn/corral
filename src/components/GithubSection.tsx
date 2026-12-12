@@ -102,8 +102,14 @@ export function GithubSection({
     };
   }, [project, recheck]);
 
-  const headline = githubHeadline(cap);
   const problem = !!cap && githubIsProblem(cap.state);
+  // `no_remote` is about the selected *project*, and it's benign: `gh` itself
+  // is installed and signed in. The left column already says the project has
+  // no GitHub remote, so the chip reports on `gh` alone and reads the same as
+  // `ready`, rather than a green check beside "No GitHub remote".
+  const ghHealthy =
+    !!cap && (cap.state === "ready" || cap.state === "no_remote");
+  const headline = ghHealthy ? null : githubHeadline(cap);
 
   return (
     <section

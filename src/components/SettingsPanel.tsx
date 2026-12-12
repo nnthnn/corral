@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { setSettingsSearch, settingsSearchValue } from "../lib/settings-search";
 import { useStore } from "../store";
 import { SettingsForm } from "./SettingsForm";
 
@@ -15,10 +14,6 @@ export function SettingsPanel() {
     setWasOpen(settingsOpen);
     if (settingsOpen) setOpenCount((n) => n + 1);
   }
-  // The search box isn't a setting — it's a way to find them — so a reopened
-  // Settings starts from the whole form rather than the last query's filter.
-  if (!settingsOpen && settingsSearchValue() !== "") setSettingsSearch("");
-
   // The whole window is replaced while Settings is up (the three panes are
   // hidden), so this is announced as a modal dialog rather than as one more
   // region of the worktree view. Its name comes from the form's own

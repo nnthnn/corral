@@ -668,7 +668,11 @@ export function SettingsForm() {
     setTimeout(() => setDiagState("idle"), 2000);
   }
 
-  // A reopen must not inherit the previous open's filter.
+  // The search box isn't a setting, it's a way to find them, so a reopened
+  // Settings starts from the whole form rather than the last query's filter.
+  // The query is module state (`settings-search.ts`), so it outlives this
+  // form; clearing it on unmount is the one place it resets. Covered by
+  // "starts from the whole form again when reopened".
   useEffect(() => () => setSettingsSearch(""), []);
 
   useEffect(() => {
@@ -969,6 +973,18 @@ export function SettingsForm() {
     },
     [armSettle],
   );
+
+  // Each open starts at the top. `#settings-pane` stays mounted between opens
+  // (only this form is keyed per open), so without this it kept the last
+  // open's scroll position, and a jump's smooth scroll still running at close
+  // carried on into the next open. `instant` also cancels that animation.
+  // Declared before the spy and the deep-link jump, so both measure the reset
+  // page.
+  useEffect(() => {
+    document
+      .getElementById("settings-pane")
+      ?.scrollTo({ top: 0, behavior: "instant" });
+  }, []);
 
   // Which section is in view, as the reader scrolls — the highlight follows
   // whichever section's top is at (or last passed) the bottom of the sticky
@@ -1373,7 +1389,8 @@ export function SettingsForm() {
                       }
                     />
                     <p className="hint">
-                      Point this at a v1 binary. Current opencode is v2.
+                      Blank runs <code>opencode</code> from PATH, which is v2 on
+                      current installs. Point this at a v1 binary.
                     </p>
                   </SettingsField>
                 )}

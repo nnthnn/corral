@@ -44,3 +44,11 @@ if (!("ResizeObserver" in globalThis)) {
 if (!Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
 }
+
+// jsdom has no element `scrollTo` either. Settings calls it on every open (to
+// start at the top) and on every section jump, so any test that opens
+// Settings, not just SettingsPanel's, needs it to exist. Tests that check the
+// scroll spy on it with `vi.spyOn(pane, "scrollTo")`.
+if (!Element.prototype.scrollTo) {
+  Element.prototype.scrollTo = () => {};
+}
