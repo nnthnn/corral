@@ -71,21 +71,30 @@ asset="$(basename "$dmg")"
 # `digest` is "sha256:<hex>" (or null on a release gh didn't populate one for),
 # so ask for "name<TAB>digest" pairs and match the name here rather than
 # building a jq select with an interpolated name.
-if ! asset_meta="$(gh release view "$tag" --repo "$TAP_OWNER/corral" --json assets \
-    --jq '.assets[] | "\(.name)\t\(.digest // "")"' 2>"$workdir/gh.err")"; then
+if ! probe_out="$(gh release view "$tag" --repo "$TAP_OWNER/corral" --json assets \
+    --jq '.assets[] | "\(.name)\t\(.digest // "")"' 2>&1)"; then
   # Don't fold this into the "upload it first" message below: a failed auth,
   # a rate limit or a missing release all look identical to a missing asset
-  # once stderr is discarded, and telling the user to re-upload a dmg that is
-  # already there sent them nowhere. `workdir` is created before this point.
-  fail "could not read the assets of release $tag: $(cat "$workdir/gh.err")"
+  # once gh's output is discarded, and telling the user to re-upload a dmg
+  # that is already there sent them nowhere. `workdir` is created before this
+  # point. Capture stdout and stderr together so gh's message is reported
+  # whatever stream it chose.
+  fail "could not read the assets of release $tag: ${probe_out:-gh printed nothing}"
 fi
+asset_meta="$probe_out"
+# Command substitution strips trailing newlines, so an empty listing arrives
+# here as the empty string. Say so explicitly: gh exiting 0 with no rows (a
+# release with no assets) is different from a listing that lacks our asset,
+# and only the latter should send the user to `gh release upload`.
+[[ -n "$asset_meta" ]] || fail "release $tag has no assets; upload $asset first"
 # awk exits 0 whether or not it matched, so ask it to say which case it was.
-match_line="$(printf '%s\n' "$asset_meta" | awk -F'\t' -v n="$asset" \
-  '$1 == n { print "found:" $2; hit = 1; exit } END { if (!hit) print "missing" }')"
-if [[ "$match_line" == missing ]]; then
-  fail "$asset is not on release $tag yet — upload it first"
-fi
-released="${match_line#found:}"
+match_line="$(printf '%s\n' "$asset_meta" | awk -F'\t' -v n="$asset" '
+  $1 == n { print "found:" $2; hit = 1; exit }
+  END { if (!hit) print "missing" }')"
+case "$match_line" in
+  missing) fail "$asset is not on release $tag yet — upload it first" ;;
+  *) released="${match_line#found:}" ;;
+esac
 # `released` is "sha256:<hex>". A blank digest (release or gh predating GitHub
 # populating it) means the hash can't be confirmed; that's a warning, not a
 # reason to block the release.
