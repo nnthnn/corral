@@ -54,12 +54,40 @@ export function matchSetting(
   return { shown: true, matched: haystack.slice(at, at + needle.length) };
 }
 
-/** The two Settings pages. "General" is what a new user adjusts in the first
- * week; "Advanced" holds the once-ever (or never) controls. */
-export type SettingsPage = "general" | "advanced";
+/** One group of settings — the unit the sidebar lists and the body renders as
+ * a titled card.
+ *
+ * This replaced two pages ("General"/"Advanced") with a tab strip. The pages
+ * split the same subject across two screens by *frequency of use*, which is
+ * not a property of the setting: "Power" was on the far page from "Agent" even
+ * though it governs the agent, and a user looking for the GitHub row had no
+ * way to guess it had been filed under Advanced. Sections group by subject, so
+ * everything about the agent is in one place, and the sidebar makes the whole
+ * set visible at once. */
+export type SettingsSection =
+  | "editor-terminal"
+  | "agent"
+  | "notifications"
+  | "workflow"
+  | "power"
+  | "integrations"
+  | "diagnostics";
 
-/** The page a store-addressable section lives on (`openGithubSettings` opens
- * Advanced for its GitHub section). */
-export function settingsPageForSection(section: "github"): SettingsPage {
-  return section === "github" ? "advanced" : "general";
+/** The sections, in sidebar order. Paired with their labels so the nav and
+ * the body can't disagree about what exists. */
+export const SETTINGS_SECTIONS: { id: SettingsSection; label: string }[] = [
+  { id: "editor-terminal", label: "Editor & Terminal" },
+  { id: "agent", label: "Agent" },
+  { id: "notifications", label: "Notifications" },
+  { id: "workflow", label: "Workflow" },
+  { id: "power", label: "Power" },
+  { id: "integrations", label: "Integrations" },
+  { id: "diagnostics", label: "Diagnostics" },
+];
+
+/** The section a store-addressable thing lives in — `openGithubSettings` (the
+ * header warning, the PR pane's notice) jumps to Integrations, where the
+ * GitHub row is. */
+export function settingsSectionFor(section: "github"): SettingsSection {
+  return section === "github" ? "integrations" : "editor-terminal";
 }

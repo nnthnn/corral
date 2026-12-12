@@ -7,7 +7,6 @@ import { MainHead } from "./MainHead";
 import { ProvisionPanel } from "./ProvisionPanel";
 import { PrPane } from "./PrPane";
 import { RunPanel } from "./RunPanel";
-import { SettingsPanel } from "./SettingsPanel";
 import { TabBar } from "./TabBar";
 
 export function MainPane() {
@@ -68,7 +67,6 @@ export function MainPane() {
             <PrPane wt={wt} active={activeTab === "pr" && !settingsOpen} />
           )}
         </div>
-        <SettingsPanel />
       </div>
     </main>
   );

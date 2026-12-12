@@ -654,19 +654,30 @@
 /* Layout overrides: deliberately left OUTSIDE any @layer block. Tailwind's
  * utility classes live in @layer utilities, which — per CSS cascade-layer
  * rules — always wins over @layer components regardless of specificity, but
- * loses to unlayered CSS regardless of specificity. `.app`'s own
- * grid-template-columns rule below is likewise plain unlayered CSS, so these
- * `body.*-collapsed .app` overrides win over it via ordinary cascade
- * specificity (a `body.*-collapsed .app` selector beats plain `.app`), not
- * via any layering trick. Collapse via width + overflow, not `display: none` — toggling display
- * alongside a grid-track resize left stale sidebar pixels on screen on this
- * webkit2gtk build (the DOM/CSS were confirmed correct — a pure compositor
- * repaint bug). Shrinking width to 0 is an ordinary reflow WebKit already
- * repaints correctly. */
+ * loses to unlayered CSS regardless of specificity. Collapse via width +
+ * overflow, not `display: none` — toggling display alongside a grid-track
+ * resize left stale sidebar pixels on screen on this webkit2gtk build (the
+ * DOM/CSS were confirmed correct — a pure compositor repaint bug). Shrinking
+ * width to 0 is an ordinary reflow WebKit already repaints correctly.
+ *
+ * The three-pane grid: `.app` is the ONLY rule that writes
+ * `grid-template-columns`. Everything else sets one column's variable:
+ *   --app-sidebar-col   the sidebar track (0 when collapsed)
+ *   --app-changes-col   the changes track (0 when collapsed)
+ *   --sidebar-floor     the sidebar's minimum width (macOS raises it; below)
+ * Each concern touches a different variable, so no two rules compete and
+ * their order doesn't matter. Writing the full template per state instead
+ * meant every state needed a macOS copy carrying the floor, and a missing
+ * copy didn't fail, it silently won. Don't add another
+ * `grid-template-columns` rule for `.app`: set a column variable. */
+:root {
+  --sidebar-floor: 0px;
+}
 .app {
-  grid-template-columns: var(--sidebar-width, 20rem) minmax(480px, 1fr) var(
-      --changes-width,
-      24rem
+  --app-sidebar-col: max(var(--sidebar-floor), var(--sidebar-width, 20rem));
+  --app-changes-col: var(--changes-width, 24rem);
+  grid-template-columns: var(--app-sidebar-col) minmax(480px, 1fr) var(
+      --app-changes-col
     );
 }
 body.resizing {
@@ -679,7 +690,7 @@ body.sidebar-collapsed .sidebar {
   border-right: none;
 }
 body.sidebar-collapsed .app {
-  grid-template-columns: 0 minmax(480px, 1fr) var(--changes-width, 24rem);
+  --app-sidebar-col: 0px;
 }
 body.changes-collapsed .changes {
   width: 0;
@@ -687,19 +698,21 @@ body.changes-collapsed .changes {
   border-left: none;
 }
 body.changes-collapsed .app {
-  grid-template-columns: var(--sidebar-width, 20rem) minmax(480px, 1fr) 0;
+  --app-changes-col: 0px;
 }
-body.sidebar-collapsed.changes-collapsed .app {
-  grid-template-columns: 0 minmax(480px, 1fr) 0;
+/* Settings is a full-window view, not a pane. `#settings-pane` is a sibling of
+ * the three panes rather than a child of `.main`, so nothing it inherits comes
+ * from `.app`'s grid — it is pinned to the window instead. That is the whole
+ * point: as a child of `.main` it took its width from one grid track, so every
+ * grid override (the macOS sidebar floor included) moved it. */
+#settings-pane {
+  position: fixed;
+  inset: 0;
 }
+body.settings-full .main,
 body.settings-full .sidebar,
-body.settings-full .changes,
-body.settings-full .main-head,
-body.settings-full .tab-bar {
+body.settings-full .changes {
   display: none;
-}
-body.settings-full .app {
-  grid-template-columns: 1fr;
 }
 /* WindowControls (the fallback close button on WMs that don't draw their
  * own decorations) is a fixed overlay pinned to the OS window's true
@@ -720,11 +733,19 @@ body.has-window-controls:not(.changes-collapsed) .changes-actions,
 body.has-window-controls:not(.changes-collapsed) .changes-head {
   padding-right: 2.75rem;
 }
-/* The settings header is flush against the window's top-right corner while
- * `settings-full` is active (sidebar/ChangesPane/main-head/tab-bar are all
- * hidden), so it needs the same close-button clearance as the headers above. */
-body.has-window-controls.settings-full .settings-header {
-  padding-right: 2.75rem;
+/* `#settings-pane` covers the window, so its header is flush against the
+ * top-right corner and needs the same close-button clearance as the headers
+ * above. It goes on the title *row*, not the header: the row is a centred column
+ * (`max-width: 72rem`), so padding the header shifted the whole row off the
+ * page below it by half the inset. The row's own right padding only grows past
+ * its usual 2.5rem when the window is too narrow for the centring margin to
+ * clear the button already. (`%` padding resolves against the header's
+ * width, so `(100% - 72rem) / 2` is that margin.) */
+body.has-window-controls #settings-pane .settings-title-row {
+  padding-right: max(
+    2.5rem,
+    calc(2.75rem + 2.5rem - max(0px, (100% - 72rem) / 2))
+  );
 }
 /* macOS's overlay title bar (lib.rs's `macos_title_bar` + `hidden_title`): the
  * real traffic lights float over the webview's top-left corner, in the
@@ -752,37 +773,28 @@ body.has-macos-overlay .sidebar-projects {
  * 200px, and the row is `justify-end` in an `overflow-hidden` column, so a
  * narrower sidebar clipped the rightmost buttons. Pin the sidebar's minimum
  * on macOS rather than raising the handle's floor, which would make a narrow
- * pane impossible to *reach* rather than just crowded. */
-body.has-macos-overlay .app {
-  grid-template-columns:
-    max(280px, var(--sidebar-width, 20rem)) minmax(480px, 1fr)
-    var(--changes-width, 24rem);
-}
-body.has-macos-overlay.sidebar-collapsed .app {
-  grid-template-columns: 0 minmax(480px, 1fr) var(--changes-width, 24rem);
-}
-/* Every collapsed variant of the base rules above needs a macOS counterpart
- * that carries the sidebar floor. A grid track's size comes only from
- * `grid-template-columns`, so `body.changes-collapsed .changes { width: 0 }`
- * does not shrink the track — without these two, collapsing the changes pane
- * on macOS left a dead column of --changes-width instead of giving the space
- * to the middle one.
+ * pane impossible to *reach* rather than just crowded.
  *
- * Add the `body.has-macos-overlay.<flags> .app` twin whenever you add a
- * `body.<flags> .app` grid rule above. */
-body.has-macos-overlay.changes-collapsed .app {
-  grid-template-columns:
-    max(280px, var(--sidebar-width, 20rem)) minmax(480px, 1fr)
-    0;
+ * Only the floor: `.app` applies it to the open sidebar, and collapsing
+ * still sets the column to 0 (see the three-pane grid comment above). */
+body.has-macos-overlay {
+  --sidebar-floor: 280px;
 }
-body.has-macos-overlay.sidebar-collapsed.changes-collapsed .app {
-  grid-template-columns: 0 minmax(480px, 1fr) 0;
-}
-/* Settings hides `.sidebar`, so the full-page title starts at the window's
- * top edge and has to clear the lights itself. */
-body.has-macos-overlay.settings-full .settings-header {
-  padding-left: calc(var(--macos-lights-width) + 0.75rem);
+/* `#settings-pane` covers the window (see its rule above), so the sidebar's
+ * column — and with it the lights — is not what the full-page title has to
+ * clear. The pane's own header starts at the window's top edge. */
+body.has-macos-overlay .settings-header {
   padding-top: calc(1.75rem + 8px);
+}
+/* The lights' clearance goes on the centred title row, same as the
+ * close-button rule above: on the header it pushed the row 57px right of the
+ * nav and cards below. Only grows past the row's usual 2.5rem when the
+ * centring margin alone doesn't clear the lights. */
+body.has-macos-overlay #settings-pane .settings-title-row {
+  padding-left: max(
+    2.5rem,
+    calc(var(--macos-lights-width) + 0.75rem - max(0px, (100% - 72rem) / 2))
+  );
 }
 /* With the sidebar collapsed its column is 0, so MainHead's header (also
  * 48px with `items-center`) is what sits under the lights. */
@@ -876,18 +888,38 @@ body.suspend-hover * {
    * shadow exception above: the full-page Settings header is a page-level
    * title, a size up from any section `heading` — not a token to reuse
    * elsewhere. */
+  /* The sheet's title strip (the design's "Settings" bar). It sits inside the
+   * framed panel, so it is a normal-weight bold line with a rule under it
+   * rather than a page-level headline. */
+  /* The page title. DESIGN.md's one documented exception: the full-page
+   * Settings header is a page-level title, a size up from any section
+   * heading. */
   #settings-pane h2 {
-    @apply m-0 font-bold;
-    font-size: 1.6rem;
+    @apply m-0 font-bold text-text;
+    font-size: 1.375rem;
+    line-height: 1.2;
   }
   /* `#settings-pane` (not this header) is the actual scroll container — see
    * its own `overflow-auto` rule below — so `sticky` here pins the header to
    * the top of that scroll, not the viewport. Needs its own opaque `bg-bg`
    * (the pane's background doesn't paint "in front of" scrolled-under
    * content) and a `z-10` above the form fields scrolling beneath it. */
+  /* The page head: pinned to the top of the scrolling page, so the title,
+   * search and Save stay reachable from any section. Opaque, because sections
+   * scroll underneath it. Full width — it is the page's own bar, not a box
+   * floating over the content. */
   #settings-pane .settings-header {
-    @apply pb-4 mb-0 border-b border-border bg-bg sticky top-0 z-10;
-    padding: 16px 28px 16px 20px;
+    @apply mb-0 border-b border-border bg-bg sticky top-0 z-20;
+    padding: 16px 0;
+  }
+  /* The bar's contents line up with the page below it (same measure and the
+   * same side padding), so the title starts above the nav column rather than
+   * off in a margin of its own. */
+  #settings-pane .settings-title-row {
+    width: 100%;
+    max-width: 72rem;
+    margin-inline: auto;
+    padding-inline: 2.5rem;
   }
   /* Header order is `Settings · tabs · search · [Unsaved changes] Cancel ·
      Save` — the dialogs' Cancel/confirm pairing, with Save as the rightmost

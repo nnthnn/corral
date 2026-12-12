@@ -51,12 +51,11 @@ describe("GithubSection", () => {
     render(<GithubSection />);
 
     await waitFor(() =>
-      expect(screen.getByText(/Signed in as octocat/)).toBeInTheDocument(),
+      expect(screen.getByText(/signed in as octocat/i)).toBeInTheDocument(),
     );
-    expect(screen.getByText("gh 2.105.0")).toBeInTheDocument();
-    // The version is its own right-aligned slot, not text trailing the
-    // sentence — it used to land wherever the sentence ended.
-    expect(screen.getByText("gh 2.105.0")).toHaveClass(styles.statusVersion);
+    // The chip says signed in; the line under it is which `gh` answered, in
+    // its own monospace detail slot rather than trailing a sentence.
+    expect(screen.getByText(/^gh 2\.105\.0/)).toHaveClass(styles.githubDetail);
     expect(screen.getByText(/is on GitHub/)).toBeInTheDocument();
   });
 
@@ -109,7 +108,7 @@ describe("GithubSection", () => {
     answer(cap(), cap());
     screen.getByText("Re-check").click();
     await waitFor(() =>
-      expect(screen.getByText(/Signed in as octocat/)).toBeInTheDocument(),
+      expect(screen.getByText(/signed in as octocat/i)).toBeInTheDocument(),
     );
     // The store's answer moves with the row, so the tab's notice and the
     // header warning stop contradicting it.

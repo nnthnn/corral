@@ -8,6 +8,7 @@ import { NewProjectDialog } from "./components/NewProjectDialog";
 import { ProjectSettingsDialog } from "./components/ProjectSettingsDialog";
 import { RemoveProjectDialog } from "./components/RemoveProjectDialog";
 import { RenameDialog } from "./components/RenameDialog";
+import { SettingsPanel } from "./components/SettingsPanel";
 import { Sidebar } from "./components/Sidebar";
 import { ToastHost } from "./components/ToastHost";
 import { WindowControls } from "./components/WindowControls";
@@ -97,6 +98,12 @@ export function App() {
       <Sidebar />
       <MainPane />
       <ChangesPane />
+      {/* A sibling of the panes, not a child of `MainPane`: Settings replaces
+       * the whole window, so its geometry must come from the window rather
+       * than from one column of `.app`'s three-pane grid. Inside `MainPane` it
+       * inherited that grid's track, and the macOS sidebar floor pushed it a
+       * track-width in from the left. */}
+      <SettingsPanel />
       <RenameDialog />
       <DeleteDialog />
       <ProjectSettingsDialog />

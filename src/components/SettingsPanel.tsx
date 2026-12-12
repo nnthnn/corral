@@ -19,14 +19,17 @@ export function SettingsPanel() {
   // Settings starts from the whole form rather than the last query's filter.
   if (!settingsOpen && settingsSearchValue() !== "") setSettingsSearch("");
 
-  // The whole window is replaced while Settings is up (the sidebar, header and
-  // tab strip are hidden), so the pane is announced as a modal dialog rather
-  // than as one more region of the worktree view. Its name comes from the
-  // form's own "Settings" heading, mounted inside it.
+  // The whole window is replaced while Settings is up (the three panes are
+  // hidden), so this is announced as a modal dialog rather than as one more
+  // region of the worktree view. Its name comes from the form's own
+  // "Settings" heading, mounted inside it.
+  //
+  // Placement comes from `#settings-pane` in styles.css (fixed, window-sized —
+  // it is a sibling of the panes in App.tsx, deliberately outside `.app`'s
+  // grid), not from utilities here.
   return (
     <div
       id="settings-pane"
-      className="tab-pane absolute inset-0"
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-heading"

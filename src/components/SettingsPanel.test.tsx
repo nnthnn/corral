@@ -42,6 +42,8 @@ const MACOS_DEFAULTS = {
 };
 
 beforeEach(() => {
+  // jsdom has no layout, so no `scrollTo`: the section links scroll the pane.
+  HTMLElement.prototype.scrollTo ??= () => {};
   useStore.setState(useStore.getInitialState());
   vi.mocked(invoke).mockReset();
   // Answer the advisory mount-time fetch every test starts with. Tests that
@@ -106,7 +108,7 @@ describe("SettingsPanel", () => {
     }));
     render(<SettingsPanel />);
     expect(
-      await screen.findByText(/enter the key again to restore it/),
+      await screen.findByText(/enter the key again to restore it/i),
     ).toBeInTheDocument();
 
     // Dismissing hides it until the panel is opened again.
@@ -114,7 +116,7 @@ describe("SettingsPanel", () => {
       screen.getByRole("button", { name: "Dismiss", hidden: true }),
     );
     expect(
-      screen.queryByText(/enter the key again to restore it/),
+      screen.queryByText(/enter the key again to restore it/i),
     ).not.toBeInTheDocument();
   });
 
@@ -130,7 +132,7 @@ describe("SettingsPanel", () => {
     expect(
       await screen.findByText(/This key is|Stored in an owner-only file/),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/enter the key again/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/enter the key again/i)).not.toBeInTheDocument();
   });
 
   it("lists the selectable harnesses without the retired OpenCode v1", () => {
@@ -214,6 +216,9 @@ describe("SettingsPanel", () => {
     }));
     mockInvoke({ save_settings: async () => undefined });
     render(<SettingsPanel />);
+    act(() => {
+      fireEvent.click(screen.getByRole("link", { name: "Power" }));
+    });
 
     const toggle = screen.getByRole("checkbox", {
       name: /embedded browser/i,
@@ -314,7 +319,7 @@ describe("SettingsPanel", () => {
     render(<SettingsPanel />);
 
     expect(
-      await screen.findByText(/“Nonexistent Mono” isn't among/),
+      await screen.findByText(/“Nonexistent Mono” isn't installed/),
     ).toBeInTheDocument();
   });
 
@@ -419,7 +424,7 @@ describe("SettingsPanel", () => {
     expect(screen.getByText("Unsaved changes")).toHaveClass(styles.unsaved);
   });
 
-  it("shows a save error on whichever page is open", () => {
+  it("shows a save error on whichever section is open", () => {
     useStore.setState({ settingsOpen: true });
     mockInvoke({
       save_settings: async () => {
@@ -428,10 +433,10 @@ describe("SettingsPanel", () => {
     });
     render(<SettingsPanel />);
 
-    // Start on Advanced, then save: the error used to render inside General's
-    // panel, invisible from here.
+    // Start on Power, then save: the error used to render inside the first
+    // page's panel, invisible from here.
     act(() => {
-      fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+      fireEvent.click(screen.getByRole("link", { name: "Power" }));
     });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     return screen.findByText("Error: disk full").then((error) => {
@@ -550,7 +555,7 @@ describe("SettingsPanel", () => {
     render(<SettingsPanel />);
 
     const input = screen.getByRole<HTMLInputElement>("combobox", {
-      name: "Terminal command",
+      name: "Terminal app",
     });
     expect(input).toHaveValue("Terminal");
     await vi.waitFor(() => {
@@ -661,7 +666,7 @@ describe("SettingsPanel", () => {
 
     // The field says "Terminal"; saving without touching it must leave the
     // stored `open` alone rather than writing the label.
-    expect(screen.getByLabelText("Terminal command")).toHaveValue("Terminal");
+    expect(screen.getByLabelText("Terminal app")).toHaveValue("Terminal");
     act(() => {
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
     });
@@ -914,7 +919,7 @@ describe("SettingsPanel", () => {
     render(<SettingsPanel />);
 
     act(() => {
-      fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+      fireEvent.click(screen.getByRole("link", { name: "Power" }));
     });
     const button = screen.getByRole("button", {
       name: /copy diagnostics/i,
@@ -925,25 +930,32 @@ describe("SettingsPanel", () => {
     expect(button.querySelector("svg")).toHaveClass(styles.diagnosticsIcon);
   });
 
-  it("opens on General and keeps both pages in the DOM, switching by tab", () => {
+  it("lists every section on one page, marking the one in view", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);
 
-    // General's own fields show; Advanced's don't.
+    // One scrolling page: Editor & Terminal's fields and Integrations' are
+    // both rendered, rather than one section swapped in at a time.
     expect(screen.getByLabelText("Editor command")).toBeVisible();
-    expect(document.querySelector('input[type="password"]')).not.toBeVisible();
+    expect(screen.getByLabelText("Linear API key")).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Editor & Terminal" }),
+    ).toHaveAttribute("aria-current", "location");
 
     act(() => {
-      fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
+      fireEvent.click(screen.getByRole("link", { name: "Integrations" }));
     });
 
-    expect(document.querySelector('input[type="password"]')).toBeVisible();
+    expect(screen.getByRole("link", { name: "Integrations" })).toHaveAttribute(
+      "aria-current",
+      "location",
+    );
     expect(
-      document.querySelector('input[list="editor-command-list"]'),
-    ).not.toBeVisible();
+      screen.getByRole("link", { name: "Editor & Terminal" }),
+    ).not.toHaveAttribute("aria-current");
   });
 
-  it("filters fields across both pages while searching", () => {
+  it("filters fields across every section while searching", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);
 
@@ -993,30 +1005,35 @@ describe("SettingsPanel", () => {
     stray.remove();
   });
 
-  it("names a checkbox by its own row, not the fieldset legend too", () => {
+  it("names each checkbox by its row's setting name", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);
 
-    // The legend is the visual heading; the `<label className="checkbox-row">`
-    // already names the control, so no second name is layered on top of it.
+    // The row's name is the checkbox's accessible name; the hint under it is
+    // explanation, not a second name.
     expect(
-      screen.getByRole("checkbox", { name: "Show a desktop notification" }),
+      screen.getByRole("checkbox", { name: "Desktop notification" }),
     ).toBeInTheDocument();
   });
 
-  it("points each page tab at its own panel", () => {
+  it("points each section link at its own section", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);
 
-    for (const [tab, panel] of [
-      ["General", "settings-page-general"],
-      ["Advanced", "settings-page-advanced"],
+    for (const [link, section] of [
+      ["Editor & Terminal", "settings-section-editor-terminal"],
+      ["Agent", "settings-section-agent"],
+      ["Notifications", "settings-section-notifications"],
+      ["Workflow", "settings-section-workflow"],
+      ["Power", "settings-section-power"],
+      ["Integrations", "settings-section-integrations"],
+      ["Diagnostics", "settings-section-diagnostics"],
     ] as const) {
-      expect(screen.getByRole("tab", { name: tab })).toHaveAttribute(
-        "aria-controls",
-        panel,
+      expect(screen.getByRole("link", { name: link })).toHaveAttribute(
+        "href",
+        `#${section}`,
       );
-      expect(document.getElementById(panel)).not.toBeNull();
+      expect(document.getElementById(section)).not.toBeNull();
     }
   });
 
@@ -1027,7 +1044,7 @@ describe("SettingsPanel", () => {
     expect(screen.getByLabelText("Search settings")).toHaveFocus();
   });
 
-  it("centres the search field between the tabs and Save", () => {
+  it("sits the search field right of the title", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);
 
@@ -1045,19 +1062,20 @@ describe("SettingsPanel", () => {
       });
     });
 
-    // The one matching setting keeps its own heading; the other groups'
-    // headings go with their fields instead of standing over empty columns.
+    // The one matching setting's section shows its title; every other
+    // section's card is hidden outright, so its title isn't standing over an
+    // empty panel.
     expect(screen.getByRole("heading", { name: "Agent" })).toBeVisible();
-    // Hidden headings leave the accessibility tree rather than just the view.
-    expect(
-      screen.queryByRole("heading", { name: "Workflow" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("heading", { name: "Power" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("heading", { name: "Diagnostics" }),
-    ).not.toBeInTheDocument();
+    for (const other of [
+      "Editor & Terminal",
+      "Workflow",
+      "Power",
+      "Diagnostics",
+    ]) {
+      expect(
+        screen.queryByRole("heading", { name: other }),
+      ).not.toBeInTheDocument();
+    }
   });
 
   it("doesn't match a setting on a word from another setting's hint", () => {
@@ -1073,66 +1091,148 @@ describe("SettingsPanel", () => {
     // "Harness" is the only label that contains the word; other settings stay
     // filtered out rather than surfacing through words in neighbouring hints.
     expect(screen.getByLabelText("Harness")).toBeVisible();
-    const worktreesRoot = [...document.querySelectorAll("fieldset")].filter(
-      (f) => f.querySelector("legend")?.textContent === "Worktrees root",
+    const worktreesRoot = [
+      ...document.querySelectorAll("[data-settings-field]"),
+    ].filter(
+      (f) =>
+        f.querySelector(`.${styles.fieldName}`)?.textContent ===
+        "Worktrees root",
     );
     expect(worktreesRoot).toHaveLength(1);
     expect(worktreesRoot[0]).toHaveAttribute("hidden");
   });
 
-  it("uses a setting name for each workflow toggle's legend", () => {
+  it("names each workflow toggle by its setting, with the sentence as its hint", () => {
     useStore.setState({ settingsOpen: true });
-    const { container } = render(<SettingsPanel />);
+    render(<SettingsPanel />);
 
-    // The heading names the setting; the checkbox keeps the full sentence,
-    // so the sentence no longer appears twice above itself.
-    // Legends in a flex-column fieldset don't surface as ARIA headings, so
-    // read them from the DOM.
-    const legends = [...container.querySelectorAll("legend")].map(
-      (l) => l.textContent,
-    );
-    expect(legends).toEqual(
-      expect.arrayContaining([
-        "Commit trailer",
-        "Permission prompts",
-        "Branch deletion",
-      ]),
-    );
     expect(
-      screen.getAllByText(
+      screen.getByRole("checkbox", { name: "Co-author trailer" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("checkbox", { name: "Delete branch with worktree" }),
+    ).toBeInTheDocument();
+    // The old full-sentence labels are gone, not repeated beside the box.
+    expect(
+      screen.queryByText(
         'Add "Co-Authored-By: Corral" to commits the agent creates',
       ),
-    ).toHaveLength(1);
+    ).not.toBeInTheDocument();
   });
 
-  it("puts the sound picker in its own field, next to its toggle", () => {
-    useStore.setState({ settingsOpen: true });
-    const { container } = render(<SettingsPanel />);
+  it("picks the sound, or none, from one dropdown", async () => {
+    useStore.setState((s) => ({
+      settingsOpen: true,
+      settings: { ...s.settings, sound_enabled: true, sound_choice: "moo" },
+    }));
+    mockInvoke({ save_settings: async () => undefined });
+    render(<SettingsPanel />);
 
-    const legends = [...container.querySelectorAll("legend")].map(
-      (l) => l.textContent,
-    );
-    expect(legends).toContain("Play a sound when an agent starts waiting");
-    expect(legends).toContain("Sound");
-    // The picker used to live inside the toggle's field, where its caption
-    // sat at the same weight as the toggle's sentence.
-    const soundField = [...container.querySelectorAll("fieldset")].find(
-      (f) => f.querySelector("legend")?.textContent === "Sound",
-    );
+    const picker = screen.getByRole("combobox", { name: "Sound" });
+    expect(picker).toHaveValue("moo");
+    // No separate on/off checkbox beside it.
     expect(
-      soundField
-        ?.querySelector("legend")
-        ?.parentElement?.querySelector("label"),
-    ).toBeNull();
+      screen.queryByRole("checkbox", { name: /sound/i }),
+    ).not.toBeInTheDocument();
+
+    // "None" turns sound off but keeps the last choice, so picking a sound
+    // again later doesn't fall back to the default.
+    act(() => {
+      fireEvent.change(picker, { target: { value: "none" } });
+    });
+    expect(
+      screen.getByRole("button", { name: "Preview this sound" }),
+    ).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() =>
+      expect(useStore.getState().settings.sound_enabled).toBe(false),
+    );
+    expect(useStore.getState().settings.sound_choice).toBe("moo");
   });
 
-  it("opens directly on Advanced for a deep-linked section", () => {
+  it("opens directly on the deep-linked section", async () => {
     useStore.setState({ settingsOpen: true, settingsSection: "github" });
     render(<SettingsPanel />);
 
-    expect(screen.getByRole("tab", { name: "Advanced" })).toHaveAttribute(
-      "aria-selected",
-      "true",
+    // The jump waits a frame for layout, then marks Integrations current.
+    await vi.waitFor(() =>
+      expect(
+        screen.getByRole("link", { name: "Integrations" }),
+      ).toHaveAttribute("aria-current", "location"),
+    );
+    // The request is a one-shot: the form consumes it, so the next open of
+    // Settings starts at the top.
+    expect(useStore.getState().settingsSection).toBeNull();
+  });
+  it("follows the scroll position when marking the current section", async () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    // jsdom has no layout: give the pane and the sections a vertical order by
+    // hand, then drive the scroll the effect listens for.
+    const pane = document.getElementById("settings-pane") as HTMLElement;
+    const sections = [
+      ...document.querySelectorAll<HTMLElement>('[id^="settings-section-"]'),
+    ];
+    const paneRect = vi
+      .spyOn(pane, "getBoundingClientRect")
+      .mockReturnValue({ top: 0 } as DOMRect);
+    vi.spyOn(pane, "scrollHeight", "get").mockReturnValue(3000);
+    vi.spyOn(pane, "clientHeight", "get").mockReturnValue(800);
+
+    // Section N sits 400px below the one above it, and scrolling moves every
+    // section up by the scroll offset — which is what the effect compares.
+    for (const [i, el] of sections.entries()) {
+      vi.spyOn(el, "getBoundingClientRect").mockImplementation(
+        () => ({ top: i * 400 - pane.scrollTop }) as DOMRect,
+      );
+    }
+
+    /** Scroll the pane and wait for the effect's rAF measurement. */
+    const scrollTo = (top: number) => {
+      Object.defineProperty(pane, "scrollTop", {
+        configurable: true,
+        value: top,
+      });
+      fireEvent.scroll(pane);
+    };
+
+    // At the top the first section is current, whatever its offset.
+    scrollTo(0);
+    await vi.waitFor(() =>
+      expect(
+        screen.getByRole("link", { name: "Editor & Terminal" }),
+      ).toHaveAttribute("aria-current", "location"),
+    );
+
+    // Scrolled past Agent's top (one section down): Agent is current, and it
+    // is the only one.
+    scrollTo(400);
+    await vi.waitFor(() =>
+      expect(screen.getByRole("link", { name: "Agent" })).toHaveAttribute(
+        "aria-current",
+        "location",
+      ),
+    );
+    expect(
+      screen.getByRole("link", { name: "Editor & Terminal" }),
+    ).not.toHaveAttribute("aria-current");
+
+    paneRect.mockRestore();
+  });
+
+  it("marks a clicked section current without waiting for a scroll", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    act(() => {
+      fireEvent.click(screen.getByRole("link", { name: "Power" }));
+    });
+
+    // The click path sets the section itself; no scroll event involved.
+    expect(screen.getByRole("link", { name: "Power" })).toHaveAttribute(
+      "aria-current",
+      "location",
     );
   });
 });
