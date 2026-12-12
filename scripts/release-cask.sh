@@ -154,20 +154,36 @@ macOS build is ad-hoc signed, not notarized). Apple Silicon only.
 README
 
 # Catch a malformed stanza here, where the file is still generated, rather than
-# after a user runs `brew doctor`. Note what this does and doesn't cover: it is
-# offline and checks the cask's RuboCop style, but it does NOT catch deprecated
-# DSL keys — `verified:` in the url stanza is a runtime `odeprecated` warning,
-# not a style offense, so `brew style` passes it silently. The template below is
-# the only thing keeping that parameter out.
+# after a user runs `brew doctor`. Note what this does and doesn't cover: it
+# checks the cask's RuboCop style, but it does NOT catch deprecated DSL keys —
+# `verified:` in the url stanza is a runtime `odeprecated` warning, not a style
+# offense, and a cask carrying it passes `brew style` clean (verified against
+# Homebrew on macOS). The template below is the only thing keeping that
+# parameter out.
 if command -v brew >/dev/null; then
-  (cd "$workdir/tap" && brew style Casks/corral.rb) ||
-    fail "brew style rejected the generated cask; not publishing it"
+  # Distinguish "the cask has offenses" from "brew style itself couldn't run":
+  # a stale cask tap or a flaky network is reported as rejected-by-style
+  # otherwise, which names a malformed stanza that isn't there.
+  style_out="$workdir/brew-style.log"
+  if ! (cd "$workdir/tap" && brew style Casks/corral.rb) >"$style_out" 2>&1; then
+    cat "$style_out" >&2
+    # RuboCop reports each offense as "path:line:col: Severity: [Cop]". Only
+    # that means the cask is bad; anything else (a message about fetching the
+    # cask tap, a Ruby exception, a timeout) is brew failing to run at all.
+    if grep -qE '^[^:]+:[0-9]+:[0-9]+: [A-Z]: ' "$style_out"; then
+      fail "brew style rejected the generated cask; not publishing it"
+    fi
+    fail "brew style could not run (network or tap problem?); not publishing"
+  fi
 else
   echo "note: brew not found, skipping the brew style check" >&2
 fi
 
 cd "$workdir/tap"
-if git diff --quiet && git diff --cached --quiet; then
+# `git diff` alone ignores untracked files, so a first run against a brand-new
+# tap (cask and README never committed) looked "already up to date" and exited
+# 0 having committed nothing. Status porcelain sees new files too.
+if [[ -z "$(git status --porcelain --untracked-files=all)" ]]; then
   echo "cask already at $version ($sha)"
 else
   git add Casks/corral.rb README.md
