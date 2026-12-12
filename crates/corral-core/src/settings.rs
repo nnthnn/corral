@@ -110,6 +110,15 @@ pub struct Settings {
     /// worktree's path (e.g. `ghostty`, `alacritty`, `kitty` on Linux, `open`
     /// on macOS — see `DEFAULT_TERMINAL_COMMAND`).
     pub terminal_command: String,
+    /// The editor the header's "Open with" split button opens by default,
+    /// recalled from the last pick in its menu — a command name from the
+    /// frontend's editor list (`zeditor`, `code`, …). Empty means "none picked
+    /// yet", and the button falls back to `editor_command`.
+    pub open_with_editor: String,
+    /// The terminal the "Open with" menu's terminal half opens by default,
+    /// same shape as `open_with_editor` (falls back to `terminal_command`
+    /// when empty).
+    pub open_with_terminal: String,
     /// Auto-stop a session once it's been continuously "waiting" for
     /// `idle_timeout_minutes` — a cost/resource guard for unattended
     /// parallel agents. Off by default: this ends a real process, so it
@@ -195,6 +204,8 @@ impl Default for Settings {
             caffeinate_enabled: true,
             worktrees_root: String::new(),
             terminal_command: DEFAULT_TERMINAL_COMMAND.into(),
+            open_with_editor: String::new(),
+            open_with_terminal: String::new(),
             idle_timeout_enabled: false,
             idle_timeout_minutes: 30,
             claude_executable_path: String::new(),
@@ -591,6 +602,8 @@ mod tests {
             caffeinate_enabled: false,
             worktrees_root: "~/elsewhere".into(),
             terminal_command: "alacritty".into(),
+            open_with_editor: "cursor".into(),
+            open_with_terminal: "kitty".into(),
             idle_timeout_enabled: true,
             idle_timeout_minutes: 45,
             claude_executable_path: "/opt/claude-nightly/bin/claude".into(),

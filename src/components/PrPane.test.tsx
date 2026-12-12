@@ -739,7 +739,9 @@ describe("PrPane", () => {
       ]),
     });
     render(<PrPane wt={wt} />);
-    expect(screen.getByText("Draft")).toBeInTheDocument();
+    expect(document.querySelector(".pr-status-badge.draft")).toHaveTextContent(
+      "draft",
+    );
   });
 
   it("shows the PR number next to the title", () => {
@@ -979,7 +981,11 @@ describe("PrPane", () => {
         }}
       />,
     );
-    expect(screen.getAllByText("Merged")).toHaveLength(2);
+    // The badge (lowercase) and the pane's verdict headline (a sentence).
+    expect(document.querySelectorAll(".pr-status-badge.merged")).toHaveLength(
+      1,
+    );
+    expect(screen.getByText("Merged")).toBeInTheDocument();
     expect(screen.queryByText("Checks failed")).not.toBeInTheDocument();
   });
 
@@ -1000,7 +1006,11 @@ describe("PrPane", () => {
       />,
     );
     // Once in the status chip, once as the verdict headline.
-    expect(screen.getAllByText("Merged")).toHaveLength(2);
+    // The badge (lowercase) and the pane's verdict headline (a sentence).
+    expect(document.querySelectorAll(".pr-status-badge.merged")).toHaveLength(
+      1,
+    );
+    expect(screen.getByText("Merged")).toBeInTheDocument();
     expect(screen.queryByText("Open pull request")).not.toBeInTheDocument();
   });
 
@@ -1091,7 +1101,11 @@ describe("PrPane", () => {
     render(<PrPane wt={wt} />);
     // The status chip plus the verdict headline — `details` is present, so
     // this also covers the merged arm winning over the empty-checks fallback.
-    expect(screen.getAllByText("Merged")).toHaveLength(2);
+    // The badge (lowercase) and the pane's verdict headline (a sentence).
+    expect(document.querySelectorAll(".pr-status-badge.merged")).toHaveLength(
+      1,
+    );
+    expect(screen.getByText("Merged")).toBeInTheDocument();
   });
 
   it("manual refresh re-fetches checks and forces the PR", async () => {
@@ -1824,7 +1838,7 @@ describe("PrPane loading vs failed vs none", () => {
     });
     render(<PrPane wt={wt} />);
     await vi.waitFor(() => expect(pr.syncPr).toHaveBeenCalled());
-    expect(screen.getAllByText("Merged").length).toBeGreaterThan(0);
+    expect(document.querySelector(".pr-status-badge.merged")).not.toBeNull();
     expect(
       screen.queryByRole("button", { name: "Comments" }),
     ).not.toBeInTheDocument();

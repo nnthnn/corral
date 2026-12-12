@@ -1,44 +1,31 @@
+import clsx from "clsx";
 import {
-  Code2,
-  Loader2,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
-  Play,
-  Plus,
-  RotateCw,
-  Square,
-  StepForward,
-  Terminal,
   Ticket,
-  Trash2,
   TriangleAlert,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
 import { usePrChecksPolling } from "../hooks/usePrChecksPolling";
-import {
-  agentButtonLabel,
-  openTerminal,
-  openZed,
-  startAgent,
-  stopAgent,
-} from "../lib/agent-actions";
 import {
   githubFor,
   githubHeadline,
   githubPrHint,
   openGithubSettings,
 } from "../lib/github";
+import { OPEN_WITH_GROUPS, openIn, openWithTargets } from "../lib/open-with";
 import { prRecordKnown, resolvePr } from "../lib/pr";
 import { toggleSetting } from "../lib/settings";
 import { useTicketSource } from "../lib/tickets";
-import { openDeleteDialog, openRenameDialog } from "../lib/worktrees";
+import { openRenameDialog } from "../lib/worktrees";
 import { currentWt, useStore } from "../store";
 import type { Worktree } from "../types";
-import { worktreeTitle, wtId } from "../utils";
+import { worktreeTitle } from "../utils";
 import { Button } from "./Button";
+import styles from "./MainHead.module.css";
+import { OpenWithMenu } from "./OpenWithMenu";
 import { PrStatusBadge } from "./PrStatusBadge";
 import { toggleSidebar } from "./Sidebar";
 import { Tooltip } from "./Tooltip";
@@ -53,62 +40,71 @@ function toggleChanges(): void {
   );
 }
 
+/** Shared wrapper class for both pane toggles: faint at rest, solid on
+ * hover/focus or while its pane is collapsed (see MainHead.module.css). */
+function toggleClass(collapsed: boolean): string {
+  return clsx(styles.quiet, collapsed && styles.collapsed);
+}
+
 /** Lives permanently in the main column's header — unlike the changes-pane
  * toggle, the sidebar has no chrome of its own once collapsed, so this is
  * the only way to reopen it (and stays put rather than moving to wherever
- * the sidebar's edge happens to be). */
+ * the sidebar's edge happens to be). Faint until hovered or focused (see the
+ * module's CSS), so it doesn't compete with the row's worktree actions. */
 function SidebarToggle() {
   const sidebarCollapsed = useStore((s) => s.settings.sidebar_collapsed);
   return (
-    <Tooltip
-      label={`${sidebarCollapsed ? "Show" : "Hide"} sidebar`}
-      placement="bottom"
-    >
-      <Button
-        variant="ghost"
-        square
-        aria-label="Toggle sidebar"
-        onClick={toggleSidebar}
+    <div className={toggleClass(sidebarCollapsed)}>
+      <Tooltip
+        label={`${sidebarCollapsed ? "Show" : "Hide"} sidebar`}
+        placement="bottom"
       >
-        {sidebarCollapsed ? (
-          <PanelLeftOpen size={16} />
-        ) : (
-          <PanelLeftClose size={16} />
-        )}
-      </Button>
-    </Tooltip>
+        <Button
+          variant="ghost"
+          square
+          aria-label="Toggle sidebar"
+          onClick={toggleSidebar}
+        >
+          {sidebarCollapsed ? (
+            <PanelLeftOpen size={16} />
+          ) : (
+            <PanelLeftClose size={16} />
+          )}
+        </Button>
+      </Tooltip>
+    </div>
   );
 }
 
 function ChangesToggle() {
   const changesCollapsed = useStore((s) => s.settings.changes_collapsed);
   return (
-    <Tooltip
-      label={`${changesCollapsed ? "Show" : "Hide"} changes pane`}
-      placement="bottom"
-    >
-      <Button
-        variant="ghost"
-        square
-        aria-label="Toggle changes pane"
-        onClick={toggleChanges}
+    <div className={toggleClass(changesCollapsed)}>
+      <Tooltip
+        label={`${changesCollapsed ? "Show" : "Hide"} changes pane`}
+        placement="bottom"
       >
-        {changesCollapsed ? (
-          <PanelRightOpen size={16} />
-        ) : (
-          <PanelRightClose size={16} />
-        )}
-      </Button>
-    </Tooltip>
+        <Button
+          variant="ghost"
+          square
+          aria-label="Toggle changes pane"
+          onClick={toggleChanges}
+        >
+          {changesCollapsed ? (
+            <PanelRightOpen size={16} />
+          ) : (
+            <PanelRightClose size={16} />
+          )}
+        </Button>
+      </Tooltip>
+    </div>
   );
 }
 
 export function MainHead() {
   const wt = useStore(currentWt);
-  const sessions = useStore((s) => s.sessions);
-  const id = wt ? wtId(wt) : null;
 
-  if (!wt || !id) {
+  if (!wt) {
     return (
       <header className={HEADER_CLASS} data-tauri-drag-region>
         <SidebarToggle />
@@ -124,9 +120,7 @@ export function MainHead() {
     );
   }
 
-  const running = sessions.get(id)?.running ?? false;
-
-  return <MainHeadActions wt={wt} id={id} running={running} />;
+  return <MainHeadActions wt={wt} />;
 }
 
 /** A small warning icon in the header when GitHub's PR features can't work
@@ -172,26 +166,46 @@ function GithubWarning({ wt }: { wt: Worktree }) {
   );
 }
 
-function MainHeadActions({
-  wt,
-  id,
-  running,
-}: {
-  wt: NonNullable<ReturnType<typeof currentWt>>;
-  id: string;
-  running: boolean;
-}) {
-  // Stopping the agent removes the Stop button, and the Start/Resume button
-  // takes its place at the same spot — suppress it briefly so a click that
-  // lands right after Stop can't instantly restart it. This used to clear
-  // only on `onMouseLeave`, which left the button permanently invisible
-  // whenever that event didn't fire (e.g. the pointer never actually left
-  // the button's bounds after the click) — the only way out was switching
-  // worktrees and back. A short timer clears it deterministically instead,
-  // regardless of pointer movement; `onMouseLeave` still clears it early for
-  // the common case of the pointer actually moving away.
-  const wasRunningRef = useRef(running);
-  const [suppressStart, setSuppressStart] = useState(false);
+/** The header's "Open with" control: one split button for every app this
+ * worktree can be handed to. The main half launches the editor (or terminal)
+ * picked last; the caret lists them all (`OPEN_WITH_GROUPS`).
+ *
+ * Replaces a pair of fixed "Open in Zed" / "Open terminal" buttons — each
+ * wired to a single Settings command — so trying another editor is a menu
+ * pick rather than a trip to Settings. */
+function OpenWith({ wt }: { wt: Worktree }) {
+  // Subscribe to the four strings, not to `openWithTargets`'s result: that
+  // returns a fresh object every call, and zustand would re-render forever.
+  const editorKey = useStore((s) => s.settings.open_with_editor);
+  const terminalKey = useStore((s) => s.settings.open_with_terminal);
+  const editorCommand = useStore((s) => s.settings.editor_command);
+  const terminalCommand = useStore((s) => s.settings.terminal_command);
+  const { editor, terminal } = openWithTargets({
+    editor_command: editorCommand,
+    terminal_command: terminalCommand,
+    open_with_editor: editorKey,
+    open_with_terminal: terminalKey,
+  });
+  // One button, two groups. The editor is the headline action; the terminal
+  // entries sit in the same menu, so this stays one control in the header
+  // rather than two pairs of split buttons.
+  const current = editor ?? terminal;
+  if (!current) return null;
+  return (
+    <OpenWithMenu
+      groups={OPEN_WITH_GROUPS}
+      current={current}
+      currentKind={editor ? "editor" : "terminal"}
+      onPick={(choice, kind) => openIn(wt, choice, kind)}
+    />
+  );
+}
+
+/** Worktree-level actions for the selected worktree. The terminal's own
+ * controls — Start/Resume, New session, Stop, Repaint — deliberately live in
+ * the tab bar instead (`AgentControls`), as does removing a worktree (the
+ * sidebar row's X), which shouldn't sit a stray click away from Stop. */
+function MainHeadActions({ wt }: { wt: Worktree }) {
   // The ticket button opens the picker, whose source is derived — so name it
   // for what it will actually search.
   const source = useTicketSource();
@@ -201,22 +215,9 @@ function MainHeadActions({
       : source.kind === "linear"
         ? "Attach Linear ticket"
         : "Attach ticket";
-  useEffect(() => {
-    if (wasRunningRef.current && !running) {
-      setSuppressStart(true);
-      const timer = setTimeout(() => setSuppressStart(false), 400);
-      wasRunningRef.current = running;
-      return () => clearTimeout(timer);
-    }
-    wasRunningRef.current = running;
-  }, [running]);
-  // `id` isn't read in the body — it's a reset trigger for switching worktrees.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional reset-on-key-change
-  useEffect(() => setSuppressStart(false), [id]);
   const prByWtId = useStore((s) => s.prByWtId);
   const prInfo = resolvePr(wt, prByWtId).info;
   usePrChecksPolling(wt, prInfo?.state === "open");
-  const starting = useStore((s) => s.startingIds.has(id));
 
   return (
     <header className={HEADER_CLASS} data-tauri-drag-region>
@@ -235,124 +236,30 @@ function MainHeadActions({
         nothing — no "Checking…" chip next to every branch with a remote. */}
       {prInfo && <PrStatusBadge info={prInfo} />}
       <div className="head-actions ml-auto flex gap-1.5 items-center shrink-0">
-        {running ? (
-          <Tooltip label="Stop agent">
+        <GithubWarning wt={wt} />
+        <div className={styles.quartet}>
+          <Tooltip label={ticketLabel}>
             <Button
               variant="ghost"
               icon
-              aria-label="Stop agent"
-              onClick={() => stopAgent(id)}
+              aria-label={ticketLabel}
+              onClick={() => useStore.setState({ linearDialogOpen: true })}
             >
-              <Square size={16} />
+              <Ticket size={16} />
             </Button>
           </Tooltip>
-        ) : suppressStart ? (
-          <Button
-            disabled
-            icon
-            className="opacity-0"
-            onMouseLeave={() => setSuppressStart(false)}
-          >
-            {wt.has_resumable_session ? (
-              <StepForward size={16} />
-            ) : (
-              <Play size={16} />
-            )}
-          </Button>
-        ) : starting ? (
-          <Tooltip label="Starting…">
-            <Button disabled icon aria-label="Starting">
-              <Loader2 size={16} className="animate-spin" />
+          <Tooltip label="Rename">
+            <Button
+              variant="ghost"
+              icon
+              aria-label="Rename worktree"
+              onClick={() => openRenameDialog(wt)}
+            >
+              <Pencil size={16} />
             </Button>
           </Tooltip>
-        ) : (
-          <>
-            <Tooltip label={agentButtonLabel(wt)}>
-              <Button
-                icon
-                aria-label={agentButtonLabel(wt)}
-                onClick={() => startAgent(wt)}
-              >
-                {wt.has_resumable_session ? (
-                  <StepForward size={16} />
-                ) : (
-                  <Play size={16} />
-                )}
-              </Button>
-            </Tooltip>
-            <Tooltip label="New session">
-              <Button
-                variant="ghost"
-                icon
-                aria-label="New session"
-                onClick={() => startAgent(wt, true)}
-              >
-                <Plus size={16} />
-              </Button>
-            </Tooltip>
-          </>
-        )}
-        <GithubWarning wt={wt} />
-        <Tooltip label={ticketLabel}>
-          <Button
-            variant="ghost"
-            icon
-            aria-label={ticketLabel}
-            onClick={() => useStore.setState({ linearDialogOpen: true })}
-          >
-            <Ticket size={16} />
-          </Button>
-        </Tooltip>
-        <Tooltip label="Rename">
-          <Button
-            variant="ghost"
-            icon
-            aria-label="Rename worktree"
-            onClick={() => openRenameDialog(wt)}
-          >
-            <Pencil size={16} />
-          </Button>
-        </Tooltip>
-        <Tooltip label="Open in Zed">
-          <Button
-            variant="ghost"
-            icon
-            aria-label="Open in Zed"
-            onClick={() => openZed(wt)}
-          >
-            <Code2 size={16} />
-          </Button>
-        </Tooltip>
-        <Tooltip label="Open terminal">
-          <Button
-            variant="ghost"
-            icon
-            aria-label="Open terminal"
-            onClick={() => openTerminal(wt)}
-          >
-            <Terminal size={16} />
-          </Button>
-        </Tooltip>
-        <Tooltip label="Repaint terminal (Ctrl/Cmd+Shift+R)">
-          <Button
-            variant="ghost"
-            icon
-            aria-label="Repaint terminal"
-            onClick={() => useStore.getState().sessionMgr?.repaintActive()}
-          >
-            <RotateCw size={16} />
-          </Button>
-        </Tooltip>
-        <Tooltip label="Remove">
-          <Button
-            variant="ghost"
-            icon
-            aria-label="Remove worktree"
-            onClick={() => openDeleteDialog(wt)}
-          >
-            <Trash2 size={16} />
-          </Button>
-        </Tooltip>
+          <OpenWith wt={wt} />
+        </div>
         <div className="ml-2">
           <ChangesToggle />
         </div>

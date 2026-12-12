@@ -307,10 +307,29 @@ fn app_log_tail() -> String {
 /// startup + failure cycles without making the paste unwieldy.
 const LOG_TAIL_LINES: usize = 400;
 
+/// Whether `command` is Zed (as `zeditor` or a path ending in it), which is the
+/// one editor here that takes `-n` for "new window".
+fn is_zed(command: &str) -> bool {
+    std::path::Path::new(command)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| name == "zeditor" || name == "zed")
+}
+
+/// Opens `path` in `editor_command`.
+///
+/// The name is historical: the header's "Open with" menu passes whichever
+/// editor the user picked (Zed, VS Code, Cursor, …), not only Zed. `-n` is
+/// Zed's "new window" flag and is harmless to the others here — editors that
+/// don't take a new-window flag mostly treat an unknown argument as a path,
+/// so it is only passed for Zed to avoid opening `<worktree>/../-n`.
 #[tauri::command]
 pub fn open_in_zed(path: String, editor_command: String) -> Result<(), String> {
-    std::process::Command::new(&editor_command)
-        .arg("-n")
+    let mut command = std::process::Command::new(&editor_command);
+    if is_zed(&editor_command) {
+        command.arg("-n");
+    }
+    command
         .arg(&path)
         .spawn()
         .map_err(|e| format!("failed to launch {editor_command}: {e}"))?;
@@ -440,11 +459,22 @@ pub async fn open_terminal(path: String, terminal_command: String) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::{
-        cleanup_stale_temp_files_in, save_pasted_image, save_text_attachment, terminal_args,
+        cleanup_stale_temp_files_in, is_zed, save_pasted_image, save_text_attachment, terminal_args,
     };
     #[cfg(target_os = "macos")]
     use super::{macos_terminal_app, macos_terminal_executable};
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn is_zed_recognises_only_zed_and_its_binary_name() {
+        assert!(is_zed("zeditor"));
+        assert!(is_zed("/usr/local/bin/zeditor"));
+        assert!(is_zed("/Applications/Zed.app/Contents/MacOS/zed"));
+        // `-n` is Zed-specific; the menu's other editors must not receive it.
+        assert!(!is_zed("code"));
+        assert!(!is_zed("/usr/local/bin/cursor"));
+        assert!(!is_zed("nvim"));
+    }
 
     #[test]
     fn terminal_args_uses_combined_working_directory_flag_for_ghostty_and_alacritty() {

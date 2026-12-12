@@ -21,7 +21,7 @@ beforeEach(() => {
 });
 
 describe("TabBar", () => {
-  it("shows no tabs when nothing is selected", () => {
+  it("shows no tabs and no controls when nothing is selected", () => {
     render(<TabBar />);
     expect(screen.queryByText("Agent")).not.toBeInTheDocument();
   });
@@ -47,6 +47,70 @@ describe("TabBar", () => {
     expect(screen.getAllByRole("button", { name: "Close tab" })).toHaveLength(
       1,
     );
+  });
+
+  it("renders the bar with the agent controls even when Agent is the only tab", () => {
+    // The bar stays mounted for a selected worktree so the pinned controls
+    // (Play / New session) always have a home.
+    useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
+    render(<TabBar />);
+    expect(screen.getByText("Agent")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Start agent" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "New session" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Repaint terminal" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows Stop in the bar once the session is running", () => {
+    useStore.setState({
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      sessions: new Map([
+        [
+          "corral/hulling",
+          {
+            id: "corral/hulling",
+            project: "corral",
+            feature: "hulling",
+            running: true,
+            exit_code: null,
+            killed: false,
+            waiting: true,
+            last_summary: null,
+          },
+        ],
+      ]),
+    });
+    render(<TabBar />);
+    expect(
+      screen.getByRole("button", { name: "Stop agent" }),
+    ).toBeInTheDocument();
+  });
+
+  it("renders nothing at all when no worktree is selected, even with no usable gh", () => {
+    useStore.setState({
+      github: {
+        project: "corral",
+        cap: {
+          state: "missing",
+          path: null,
+          version: null,
+          detail: "Not found on PATH.",
+          account: null,
+        },
+      },
+    });
+    const { container } = render(<TabBar />);
+    // The notice needs a worktree to describe, and the pinned agent controls
+    // need a session to act on, so with none selected the bar is absent rather
+    // than a strip of controls acting on nothing.
+    expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByText("GitHub CLI not found")).not.toBeInTheDocument();
   });
 
   it("switches the active tab on click", () => {

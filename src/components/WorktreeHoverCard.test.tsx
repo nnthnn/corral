@@ -1,11 +1,20 @@
-import { render, screen } from "@testing-library/react";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { statusOnlyRead } from "../lib/pr";
+import { showError, showSuccess } from "../lib/toasts";
 import { setWorktreeNote } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { GitStatus, Worktree } from "../types";
 import { WorktreeHoverCard } from "./WorktreeHoverCard";
 
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("../lib/toasts", () => ({
+  showError: vi.fn(),
+  showSuccess: vi.fn(),
+}));
 vi.mock("../lib/worktrees", () => ({
   setWorktreeNote: vi.fn().mockResolvedValue(undefined),
 }));
@@ -61,17 +70,154 @@ beforeEach(() => {
 });
 
 describe("WorktreeHoverCard", () => {
-  it("shows the feature slug in the header", () => {
+  it("shows the branch and short name in the facts block", () => {
     render(
       <WorktreeHoverCard
-        wt={wt({ slug: "My Feature", feature: "my-feature" })}
-        status="in-progress"
+        wt={wt({ feature: "my-feature", branch: "feat/my-feature" })}
         anchorRect={anchorRect}
         onMouseEnter={vi.fn()}
         onMouseLeave={vi.fn()}
       />,
     );
+    // No PR here, so the header row names the branch as the state too — hence
+    // matching the facts block's copy by its button role.
+    expect(screen.getAllByText("feat/my-feature").length).toBeGreaterThan(0);
+    expect(
+      screen.getByRole("button", { name: "Copy branch name feat/my-feature" }),
+    ).toBeInTheDocument();
     expect(screen.getByText("my-feature")).toBeInTheDocument();
+  });
+
+  it("shows the worktree's path", () => {
+    render(
+      <WorktreeHoverCard
+        wt={wt({ path: "/worktrees/corral/churning" })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    // `shortenPath` only shortens a `$HOME` prefix, so an absolute path is
+    // shown as-is here.
+    expect(screen.getByText("/worktrees/corral/churning")).toBeInTheDocument();
+  });
+
+  it("is wide enough to read, and capped to the viewport", () => {
+    render(
+      <WorktreeHoverCard
+        wt={wt()}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    const card = screen.getByRole("group");
+    // jsdom resolves `rem` against its default root size, so this comes back
+    // as px (26 × 16).
+    expect(card).toHaveStyle({ width: "416px" });
+    // `toHaveStyle` can't compare a `calc()` expression, so read it raw.
+    expect(card.style.maxWidth).toBe("calc(100vw - 2rem)");
+  });
+
+  it("copies the branch name when it's clicked", async () => {
+    // A long branch clips in the fixed-width row, so clicking is how you get
+    // the whole name out.
+    render(
+      <WorktreeHoverCard
+        wt={wt({ branch: "feat/a-very-long-branch-that-clips" })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Copy branch name feat/a-very-long-branch-that-clips",
+      }),
+    );
+    expect(writeText).toHaveBeenCalledWith(
+      "feat/a-very-long-branch-that-clips",
+    );
+    // The confirmation lands after the clipboard promise resolves.
+    await vi.waitFor(() =>
+      expect(showSuccess).toHaveBeenCalledWith(
+        "Copied feat/a-very-long-branch-that-clips",
+      ),
+    );
+  });
+
+  it("reports a clipboard failure instead of failing silently", async () => {
+    vi.mocked(writeText).mockRejectedValueOnce(new Error("denied"));
+    render(
+      <WorktreeHoverCard
+        wt={wt({ branch: "feat/churning" })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Copy branch name feat/churning" }),
+    );
+    await vi.waitFor(() =>
+      expect(showError).toHaveBeenCalledWith(
+        expect.stringContaining("Wouldn't copy the branch name"),
+      ),
+    );
+  });
+
+  it("truncates a long branch name in the dense facts row, where clicking copies it", () => {
+    render(
+      <WorktreeHoverCard
+        wt={wt({
+          branch: "feat/a-very-long-and-entirely-unreadable-branch-name",
+        })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    const branch = screen.getByRole("button", {
+      name: "Copy branch name feat/a-very-long-and-entirely-unreadable-branch-name",
+    });
+    // One line by design now (the card's reference block); clicking it copies
+    // the full name. No tooltip — the pointer cursor is the cue.
+    expect(branch).toHaveClass("truncate");
+  });
+
+  it("is not announced as a tooltip, so its controls stay focusable", () => {
+    // Regression: `role="tooltip"` makes browsers strip interactivity from
+    // descendants, which put the branch copy button out of reach of the
+    // keyboard — and jsdom would never notice.
+    const { container } = render(
+      <WorktreeHoverCard
+        wt={wt()}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    const card = screen.getByRole("group");
+    expect(card).not.toHaveAttribute("role", "tooltip");
+    expect(container.querySelector('[role="tooltip"]')).toBeNull();
+    const copy = screen.getByRole("button", {
+      name: "Copy branch name feat/churning",
+    });
+    expect(card).toContainElement(copy);
+  });
+
+  it("doesn't take the row's pointer cursor", () => {
+    // Regression: the card is a DOM child of a `cursor-pointer` row, so plain
+    // text in it used to show a hand.
+    render(
+      <WorktreeHoverCard
+        wt={wt()}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("group")).toHaveClass("cursor-default");
   });
 
   it("hides the base-conflict warning once the worktree is merged", () => {
@@ -83,10 +229,8 @@ describe("WorktreeHoverCard", () => {
       onMouseEnter: vi.fn(),
       onMouseLeave: vi.fn(),
     };
-    const warning = /Would conflict with the base branch/;
-    const { rerender } = render(
-      <WorktreeHoverCard {...props} status="committed" />,
-    );
+    const warning = /Conflicts with the base branch/;
+    const { rerender } = render(<WorktreeHoverCard {...props} />);
     expect(screen.getByText(warning)).toBeInTheDocument();
 
     // A merged squash-merged PR can still "conflict" with the base it landed
@@ -108,7 +252,7 @@ describe("WorktreeHoverCard", () => {
         ],
       ]),
     });
-    rerender(<WorktreeHoverCard {...props} status="merged" />);
+    rerender(<WorktreeHoverCard {...props} />);
     expect(screen.queryByText(warning)).not.toBeInTheDocument();
   });
 
@@ -143,22 +287,46 @@ describe("WorktreeHoverCard", () => {
             modified: 1,
           }),
         })}
-        status="in-progress"
         anchorRect={anchorRect}
         onMouseEnter={vi.fn()}
         onMouseLeave={vi.fn()}
       />,
     );
+    // No `store.changes` here, so the base's name isn't known and the copy
+    // falls back rather than inventing one.
     expect(
-      screen.getByText(/Would conflict with the base branch/),
+      screen.getByText("Conflicts with the base branch."),
     ).toBeInTheDocument();
+    expect(screen.getByText("Rebase to resolve.")).toBeInTheDocument();
   });
 
-  it("shows branch-vs-base diff totals in the header", () => {
+  it("names the base branch in the conflict warning when it's known", () => {
+    const target = wt({
+      status: status({ conflicts_with_base: true, has_remote: true }),
+    });
+    useStore.setState({
+      worktrees: [target],
+      selectedId: "corral/churning",
+      changes: { base: "main", files: [] },
+    });
+    render(
+      <WorktreeHoverCard
+        wt={target}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Conflicts with main.")).toBeInTheDocument();
+  });
+
+  it("shows the line counts once", () => {
+    // Regression: an earlier revision printed the same `added`/`removed` set
+    // twice. Now the only copy is in the facts block, and the working-tree
+    // state row below it carries no line counts at all.
     render(
       <WorktreeHoverCard
         wt={wt({ status: status({ base_added: 40, base_removed: 5 }) })}
-        status="committed"
         anchorRect={anchorRect}
         onMouseEnter={vi.fn()}
         onMouseLeave={vi.fn()}
@@ -168,13 +336,191 @@ describe("WorktreeHoverCard", () => {
     expect(screen.getByText("-5")).toBeInTheDocument();
   });
 
+  it("puts the headline above the facts block", () => {
+    render(
+      <WorktreeHoverCard
+        wt={wt({
+          feature: "pruning",
+          title: "Fix Clipped Merging Label",
+          branch: "feat/fix-clipped-merging-label",
+        })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    const title = screen.getByText("Fix Clipped Merging Label");
+    const branch = screen.getByRole("button", {
+      name: "Copy branch name feat/fix-clipped-merging-label",
+    });
+    // `compareDocumentPosition` bit 4 is DOCUMENT_POSITION_FOLLOWING.
+    expect(title.compareDocumentPosition(branch) & 4).toBeTruthy();
+  });
+
+  it("headlines the worktree's own name when there is no PR", () => {
+    render(
+      <WorktreeHoverCard
+        wt={wt({ feature: "churning", title: "Rotate the Feed Auger" })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Rotate the Feed Auger")).toBeInTheDocument();
+  });
+
+  it("shows the PR number, state, and title when one is known", () => {
+    const info = {
+      number: 60,
+      url: "https://github.com/x/y/pull/60",
+      state: "open" as const,
+      is_draft: false,
+      version: null,
+      review_decision: "APPROVED",
+    };
+    useStore.setState({
+      worktrees: [{ ...wt(), pr_state: info }],
+      prByWtId: new Map([
+        [
+          "corral/churning",
+          {
+            read: {
+              info,
+              details: {
+                number: 60,
+                head_sha: null,
+                title: "Fix Clipped Merging Label",
+                body: "",
+                author: "me",
+                review_decision: "APPROVED",
+                comments: [],
+                reviews: [],
+              },
+            },
+          },
+        ],
+      ]),
+    });
+    render(
+      <WorktreeHoverCard
+        wt={wt()}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("open")).toBeInTheDocument();
+    expect(screen.getByText("Approved")).toBeInTheDocument();
+    const title = screen.getByText("Fix Clipped Merging Label");
+    const numberLink = screen.getByRole("button", { name: /#60/ });
+    // Header badge + number come first; the PR title is the headline below.
+    expect(numberLink.compareDocumentPosition(title) & 4).toBeTruthy();
+  });
+
+  it("shows the PR description's first prose paragraph, not a heading", () => {
+    const info = {
+      number: 60,
+      url: "https://github.com/x/y/pull/60",
+      state: "open" as const,
+      is_draft: false,
+      version: null,
+      review_decision: "",
+    };
+    const target = wt();
+    useStore.setState({
+      worktrees: [target],
+      prByWtId: new Map([
+        [
+          "corral/churning",
+          {
+            read: {
+              info,
+              details: {
+                number: 60,
+                head_sha: null,
+                title: "Fix Clipped Merging Label",
+                body: "## Summary\n\nStops the label clipping on long branch names.",
+                author: "me",
+                review_decision: "",
+                comments: [],
+                reviews: [],
+              },
+            },
+          },
+        ],
+      ]),
+    });
+    render(
+      <WorktreeHoverCard
+        wt={target}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByText("Stops the label clipping on long branch names."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Summary")).not.toBeInTheDocument();
+  });
+
+  it("renders the branch at label size so it truncates less", () => {
+    render(
+      <WorktreeHoverCard
+        wt={wt()}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    // The branch button itself is monospace too, so climb past it to the
+    // facts row that owns the type size.
+    const facts = screen
+      .getByRole("button", { name: "Copy branch name feat/churning" })
+      .closest(".flex.flex-col") as HTMLElement;
+    expect(facts).toHaveClass("text-[12px]");
+  });
+
+  it("falls back to the PR number without details for a merged PR", () => {
+    // `resolvePr` withholds details for a resolved PR, so there is no title to
+    // headline — the card shows the state and the worktree's own name.
+    const info = {
+      number: 61,
+      url: "https://github.com/x/y/pull/61",
+      state: "merged" as const,
+      is_draft: false,
+      version: null,
+      review_decision: "",
+    };
+    // The card reads `pr_state` off the worktree it is given, so that object
+    // must be the one carrying it.
+    const target = wt({ status: status({ has_remote: true }), pr_state: info });
+    useStore.setState({ worktrees: [target] });
+    render(
+      <WorktreeHoverCard
+        wt={target}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("merged")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /#61/ })).toBeInTheDocument();
+    // The facts block's short name — the headline is also "churning", hence
+    // the selector.
+    expect(
+      screen.getByText("churning", {
+        selector: ".bg-bg\\/60 span",
+      }),
+    ).toBeInTheDocument();
+  });
+
   it("shows the last commit message", () => {
     render(
       <WorktreeHoverCard
         wt={wt({
           status: status({ last_commit_message: "Fix the retry logic" }),
         })}
-        status="committed"
         anchorRect={anchorRect}
         onMouseEnter={vi.fn()}
         onMouseLeave={vi.fn()}
@@ -190,7 +536,6 @@ describe("WorktreeHoverCard", () => {
     render(
       <WorktreeHoverCard
         wt={wt({ status: status({ last_commit_time: twoDaysAgo }) })}
-        status="committed"
         anchorRect={anchorRect}
         onMouseEnter={vi.fn()}
         onMouseLeave={vi.fn()}
@@ -222,7 +567,6 @@ describe("WorktreeHoverCard", () => {
     render(
       <WorktreeHoverCard
         wt={target}
-        status="in-progress"
         anchorRect={anchorRect}
         onMouseEnter={vi.fn()}
         onMouseLeave={vi.fn()}
@@ -231,7 +575,7 @@ describe("WorktreeHoverCard", () => {
     expect(screen.getByText("#42")).toBeInTheDocument();
   });
 
-  it("shows the full git-stat breakdown, including conflicts", () => {
+  it("summarises working-tree state, including conflicts, without repeating line counts", () => {
     render(
       <WorktreeHoverCard
         wt={wt({
@@ -242,11 +586,12 @@ describe("WorktreeHoverCard", () => {
             ahead: 1,
             behind: 2,
             conflicts: 1,
+            // Working-tree line counts: deliberately not rendered — the facts
+            // block's delta (branch-vs-base) is the only line-count figure.
             added: 40,
             removed: 5,
           }),
         })}
-        status="in-progress"
         anchorRect={anchorRect}
         onMouseEnter={vi.fn()}
         onMouseLeave={vi.fn()}
@@ -257,42 +602,145 @@ describe("WorktreeHoverCard", () => {
     expect(screen.getByText("3 untracked")).toBeInTheDocument();
     expect(screen.getByText("↑1")).toBeInTheDocument();
     expect(screen.getByText("↓2")).toBeInTheDocument();
-    expect(screen.getByText("1 conflict")).toBeInTheDocument();
+    // No conflict line here: `conflicts` is a working-tree count, and the
+    // warning panel below the blurb is its home.
+    expect(screen.queryByText(/1 conflict/)).not.toBeInTheDocument();
+    // staged 1 + modified 2 + untracked 3.
+    expect(screen.getByText("6 uncommitted")).toBeInTheDocument();
+    expect(screen.queryByText("+40")).not.toBeInTheDocument();
+  });
+
+  it("keeps the +/- counts apart instead of letting them run together", () => {
+    // Regression: the two tinted spans sat flush once the space text node
+    // between them was removed, rendering "+118-1".
+    render(
+      <WorktreeHoverCard
+        wt={wt({ status: status({ base_added: 118, base_removed: 1 }) })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    const adds = screen.getByText("+118");
+    const dels = screen.getByText("-1");
+    // Both live in one gap-separated inline row.
+    const row = adds.parentElement!;
+    expect(row).toContainElement(dels);
+    expect(row).toHaveClass("gap-1");
+  });
+
+  it("shows the branch-vs-base delta on the branch row", () => {
+    render(
+      <WorktreeHoverCard
+        wt={wt({ status: status({ base_added: 1556, base_removed: 417 }) })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("+1556")).toBeInTheDocument();
+    expect(screen.getByText("-417")).toBeInTheDocument();
+  });
+
+  it("uses the Changes pane's totals — dirty files included — when this is the selected worktree", () => {
+    // The Changes pane's "vs main" adds every changed file, uncommitted ones
+    // included, so it can exceed `status.base_added`. The extra line must say
+    // so, or the two figures read as a contradiction.
+    const file = {
+      path: "src/a.rs",
+      status: "modified",
+      old_path: null,
+      staged: false,
+      sync_state: "uncommitted" as const,
+      dirty: true,
+      added: 40,
+      removed: 5,
+    };
+    const target = wt({ status: status({ base_added: 10, base_removed: 1 }) });
+    useStore.setState({
+      worktrees: [target],
+      selectedId: "corral/churning",
+      changes: { base: "main", files: [file] },
+    });
+    render(
+      <WorktreeHoverCard
+        wt={target}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
     expect(screen.getByText("+40")).toBeInTheDocument();
     expect(screen.getByText("-5")).toBeInTheDocument();
+    // The uncommitted-files note is now part of the state row inside the
+    // facts block.
+    // Named by metric, not by count — see the row's comment about the
+    // "9 files vs main" / "9 uncommitted" collision.
+    expect(screen.getByText("vs main")).toBeInTheDocument();
+  });
+
+  it("never borrows another worktree's branch totals", () => {
+    // `store.changes` belongs to the selected worktree only. A card for a
+    // different row must fall back to that row's own committed delta.
+    useStore.setState({
+      worktrees: [wt()],
+      selectedId: "corral/elsewhere",
+      changes: {
+        base: "main",
+        files: [
+          {
+            path: "src/a.rs",
+            status: "modified",
+            old_path: null,
+            staged: false,
+            sync_state: "uncommitted",
+            dirty: true,
+            added: 900,
+            removed: 900,
+          },
+        ],
+      },
+    });
+    render(
+      <WorktreeHoverCard
+        wt={wt({ status: status({ base_added: 7, base_removed: 3 }) })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("+7")).toBeInTheDocument();
+    expect(screen.queryByText("+900")).not.toBeInTheDocument();
+    expect(screen.queryByText(/vs main/)).not.toBeInTheDocument();
   });
 
   it("shows a warning when the branch would conflict with the base branch", () => {
     render(
       <WorktreeHoverCard
         wt={wt({ status: status({ conflicts_with_base: true }) })}
-        status="in-progress"
         anchorRect={anchorRect}
         onMouseEnter={vi.fn()}
         onMouseLeave={vi.fn()}
       />,
     );
+    // Headline + action note, split across elements by design.
     expect(
-      screen.getByText(
-        "Would conflict with the base branch — rebase to resolve",
-      ),
+      screen.getByText("Conflicts with the base branch."),
     ).toBeInTheDocument();
+    expect(screen.getByText("Rebase to resolve.")).toBeInTheDocument();
   });
 
   it("doesn't show the conflict warning when the branch wouldn't conflict", () => {
     render(
       <WorktreeHoverCard
         wt={wt({ status: status({ conflicts_with_base: false }) })}
-        status="in-progress"
         anchorRect={anchorRect}
         onMouseEnter={vi.fn()}
         onMouseLeave={vi.fn()}
       />,
     );
     expect(
-      screen.queryByText(
-        "Would conflict with the base branch — rebase to resolve",
-      ),
+      screen.queryByText(/Conflicts with the base branch/),
     ).not.toBeInTheDocument();
   });
 
@@ -317,7 +765,6 @@ describe("WorktreeHoverCard", () => {
     render(
       <WorktreeHoverCard
         wt={wt()}
-        status="in-progress"
         anchorRect={anchorRect}
         onMouseEnter={vi.fn()}
         onMouseLeave={vi.fn()}
@@ -341,12 +788,60 @@ describe("WorktreeHoverCard", () => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
+  it("collapses an empty note behind an Add note button", () => {
+    render(
+      <WorktreeHoverCard
+        wt={wt({ note: "" })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: /Add note/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("textbox", { name: "Worktree note" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("reveals the field when Add note is clicked, as a bare underlined line", () => {
+    render(
+      <WorktreeHoverCard
+        wt={wt({ note: "" })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Add note/ }));
+    const input = screen.getByRole("textbox", { name: "Worktree note" });
+    expect(input).toHaveClass("border-b", "bg-transparent");
+    expect(input).not.toHaveClass("border");
+    expect(input).not.toHaveClass("rounded-sm");
+  });
+
+  it("shows the field by default when the worktree already has a note", () => {
+    render(
+      <WorktreeHoverCard
+        wt={wt({ note: "waiting on CI" })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    const input = screen.getByRole("textbox", { name: "Worktree note" });
+    expect(input).toHaveValue("waiting on CI");
+    expect(
+      screen.queryByRole("button", { name: /Add note/ }),
+    ).not.toBeInTheDocument();
+  });
+
   it("saves the note on blur, but not if it's unchanged", async () => {
     const target = wt({ note: "old note" });
     render(
       <WorktreeHoverCard
         wt={target}
-        status="in-progress"
         anchorRect={anchorRect}
         onMouseEnter={vi.fn()}
         onMouseLeave={vi.fn()}
@@ -371,7 +866,6 @@ describe("WorktreeHoverCard", () => {
     const { unmount } = render(
       <WorktreeHoverCard
         wt={target}
-        status="in-progress"
         anchorRect={anchorRect}
         onMouseEnter={vi.fn()}
         onMouseLeave={vi.fn()}
@@ -392,7 +886,6 @@ describe("WorktreeHoverCard", () => {
     render(
       <WorktreeHoverCard
         wt={wt({ status: status({ commits_ahead_of_base: 2 }) })}
-        status="committed"
         anchorRect={anchorRect}
         onMouseEnter={vi.fn()}
         onMouseLeave={vi.fn()}
@@ -408,7 +901,6 @@ describe("WorktreeHoverCard", () => {
     render(
       <WorktreeHoverCard
         wt={remoteWt}
-        status="committed"
         anchorRect={anchorRect}
         onMouseEnter={vi.fn()}
         onMouseLeave={vi.fn()}
@@ -429,7 +921,6 @@ describe("WorktreeHoverCard", () => {
     render(
       <WorktreeHoverCard
         wt={remoteWt}
-        status="committed"
         anchorRect={anchorRect}
         onMouseEnter={vi.fn()}
         onMouseLeave={vi.fn()}

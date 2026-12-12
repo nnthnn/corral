@@ -22,6 +22,28 @@ use tauri::{AppHandle, Emitter, Manager};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CachedPr {
     pub info: PrInfo,
+    /// The branch checked out when this PR was read (`GitStatus.branch`).
+    ///
+    /// Load-bearing, not diagnostic: the cache is keyed `project/feature`, but
+    /// `feature` is only a worktree's folder name and is reused — remove
+    /// `corral/doctoring`, create a new worktree with the same name on a
+    /// different branch, and the old entry still matches the key. Nothing else
+    /// catches it: `read_pr_status`'s `same_lineage` only compares commits, so
+    /// a branch cut from the same merge-base as a long-merged PR passes it, and
+    /// `apply_result` deliberately keeps the last value when `gh` errors, so the
+    /// stale entry can survive the removal, the re-creation, and every failed
+    /// re-poll. `PrPollCache::get_for_branch` refuses a mismatch, which turns
+    /// "wrong PR shown as this worktree's" into "no PR known yet".
+    ///
+    /// What this does *not* cover: re-creating a worktree with the same
+    /// `feature`, which always gets the same `feat/<feature>` branch name. That
+    /// case is left to `retain_live` (which drops the entry on the next tick
+    /// while the worktree is gone) and to the backend's `same_lineage` check
+    /// (which rejects a PR whose head isn't on this branch's history). Both
+    /// are best-effort, so a re-creation during a window where `gh` keeps
+    /// failing can still show the old PR; closing that needs an identity the
+    /// name doesn't carry, not another name comparison.
+    pub branch: String,
     pub checks: Option<ChecksSummary>,
 }
 
@@ -32,8 +54,27 @@ pub struct CachedPr {
 pub struct PrPollCache(Mutex<HashMap<String, CachedPr>>);
 
 impl PrPollCache {
+    /// The raw entry, ignoring `branch`. Test-only: every production reader
+    /// goes through `get_for_branch`, and this exists so a test can assert
+    /// that an entry is still cached on the *wrong* branch (what
+    /// `get_for_branch` refusing it is protecting against). Anything reading
+    /// this in production would reintroduce the stale-PR bug it fixed.
+    #[cfg(test)]
     pub fn get(&self, id: &str) -> Option<CachedPr> {
         self.0.lock().unwrap().get(id).cloned()
+    }
+
+    /// The cached entry for `id`, but only if it was read on `branch` — see
+    /// `CachedPr::branch`. Returns `None` for a reused `project/feature` whose
+    /// current branch differs, so the PR can't be reattached to a worktree it
+    /// never belonged to.
+    pub fn get_for_branch(&self, id: &str, branch: &str) -> Option<CachedPr> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(id)
+            .filter(|entry| entry.branch == branch)
+            .cloned()
     }
 
     fn insert(&self, id: &str, value: CachedPr) {
@@ -71,7 +112,7 @@ const POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// no live checks to show. A transient `gh pr checks` failure keeps the last
 /// known-good summary rather than blanking it (same best-effort philosophy as
 /// `apply_result`'s error arm).
-fn poll_worktree(cache: &PrPollCache, id: &str, path: &Path) -> bool {
+fn poll_worktree(cache: &PrPollCache, id: &str, path: &Path, branch: &str) -> bool {
     // Status only: this poll lights the sidebar badge and nothing else — the
     // frontend's own `pr_read` fills the details — so it skips the details
     // fields rather than paying `gh` to serialise a title/body/comment block
@@ -82,12 +123,14 @@ fn poll_worktree(cache: &PrPollCache, id: &str, path: &Path) -> bool {
             Ok(runs) => Some(checks::summarize_checks(&runs)),
             Err(e) => {
                 tracing::warn!("pr_poll: gh pr checks failed for {id}: {e}");
-                cache.get(id).and_then(|c| c.checks)
+                // Branch-checked: an entry read on another branch is not this
+                // worktree's previous summary to fall back on.
+                cache.get_for_branch(id, branch).and_then(|c| c.checks)
             }
         },
         _ => None,
     };
-    apply_result(cache, id, result, checks)
+    apply_result(cache, id, branch, result, checks)
 }
 
 /// Merges one worktree's freshly-fetched PR state (plus its CI summary, if
@@ -100,6 +143,7 @@ fn poll_worktree(cache: &PrPollCache, id: &str, path: &Path) -> bool {
 fn apply_result(
     cache: &PrPollCache,
     id: &str,
+    branch: &str,
     result: corral_core::error::Result<Option<PrInfo>>,
     checks: Option<ChecksSummary>,
 ) -> bool {
@@ -112,8 +156,18 @@ fn apply_result(
             } else {
                 None
             };
-            let next = CachedPr { info, checks };
-            let changed = cache.get(id).as_ref() != Some(&next);
+            let next = CachedPr {
+                info,
+                branch: branch.to_string(),
+                checks,
+            };
+            // Compare against the *branch-checked* entry, not the raw one:
+            // a stale entry from a reused id would otherwise compare equal
+            // (same info) and report "unchanged", so no `fs-changed` fires and
+            // the frontend never picks up the corrected value — the entry
+            // would be silently left on the old branch while `list_worktrees`
+            // refuses to show it, leaving the row with no PR at all.
+            let changed = cache.get_for_branch(id, branch).as_ref() != Some(&next);
             cache.insert(id, next);
             changed
         }
@@ -147,7 +201,12 @@ fn poll_once(cache: &PrPollCache) -> usize {
         .filter(|wt| wt.status.as_ref().is_some_and(|s| s.has_remote))
         .filter(|wt| {
             let id = corral_core::agent_session::key(&wt.project, &wt.feature);
-            poll_worktree(cache, &id, &wt.path)
+            // A worktree with no git status has no branch to confirm the PR
+            // against, so it is skipped rather than cached unverifiable.
+            let Some(branch) = wt.status.as_ref().map(|s| s.branch.as_str()) else {
+                return false;
+            };
+            poll_worktree(cache, &id, &wt.path, branch)
         })
         .count();
 
@@ -187,9 +246,16 @@ mod tests {
         }
     }
 
+    /// The branch the sample PR was read on.
+    const BRANCH: &str = "feat/hulling";
+
     /// A cached entry with no CI summary — the shape most tests start from.
     fn cached(info: PrInfo) -> CachedPr {
-        CachedPr { info, checks: None }
+        CachedPr {
+            info,
+            branch: BRANCH.to_string(),
+            checks: None,
+        }
     }
 
     fn summary(pending: u32, failed: u32) -> ChecksSummary {
@@ -224,7 +290,7 @@ mod tests {
     #[test]
     fn apply_result_inserts_on_a_found_pr() {
         let cache = PrPollCache::default();
-        let changed = apply_result(&cache, "corral/hulling", Ok(Some(sample())), None);
+        let changed = apply_result(&cache, "corral/hulling", BRANCH, Ok(Some(sample())), None);
         assert!(changed);
         assert_eq!(cache.get("corral/hulling"), Some(cached(sample())));
     }
@@ -235,6 +301,7 @@ mod tests {
         apply_result(
             &cache,
             "corral/hulling",
+            BRANCH,
             Ok(Some(sample())),
             Some(summary(2, 1)),
         );
@@ -254,6 +321,7 @@ mod tests {
         apply_result(
             &cache,
             "corral/hulling",
+            BRANCH,
             Ok(Some(merged)),
             Some(summary(2, 0)),
         );
@@ -269,12 +337,14 @@ mod tests {
             "corral/hulling",
             CachedPr {
                 info: sample(),
+                branch: BRANCH.to_string(),
                 checks: Some(summary(2, 0)),
             },
         );
         let changed = apply_result(
             &cache,
             "corral/hulling",
+            BRANCH,
             Ok(Some(sample())),
             Some(summary(0, 0)),
         );
@@ -288,7 +358,7 @@ mod tests {
     fn apply_result_removes_on_no_pr_found() {
         let cache = PrPollCache::default();
         cache.insert("corral/hulling", cached(sample()));
-        let changed = apply_result(&cache, "corral/hulling", Ok(None), None);
+        let changed = apply_result(&cache, "corral/hulling", BRANCH, Ok(None), None);
         assert!(changed);
         assert_eq!(cache.get("corral/hulling"), None);
     }
@@ -300,6 +370,7 @@ mod tests {
         let changed = apply_result(
             &cache,
             "corral/hulling",
+            BRANCH,
             Err(corral_core::error::Error::Gh {
                 command: "gh pr view".to_string(),
                 stderr: "rate limited".to_string(),
@@ -310,6 +381,92 @@ mod tests {
         // Best-effort: a transient `gh` failure shouldn't clobber the last
         // known-good state with nothing.
         assert_eq!(cache.get("corral/hulling"), Some(cached(sample())));
+    }
+
+    #[test]
+    fn get_for_branch_refuses_a_pr_read_on_a_different_branch() {
+        // The reused `project/feature` case: `corral/doctoring` is removed and
+        // re-created on a new branch while `gh` is failing, so nothing has
+        // rewritten this entry. Attaching it would headline the card with the
+        // old worktree's PR.
+        let cache = PrPollCache::default();
+        apply_result(&cache, "corral/doctoring", BRANCH, Ok(Some(sample())), None);
+
+        assert_eq!(
+            cache
+                .get_for_branch("corral/doctoring", BRANCH)
+                .map(|c| c.info.number),
+            Some(42),
+            "the same branch still gets its PR"
+        );
+        assert_eq!(
+            cache.get_for_branch("corral/doctoring", "feat/different-work"),
+            None,
+            "a different branch must not inherit it"
+        );
+        // The unchecked lookup still sees it, so nothing silently dropped the
+        // entry — only the branch-checked path refuses it.
+        assert!(cache.get("corral/doctoring").is_some());
+    }
+
+    #[test]
+    fn apply_result_records_the_branch_it_read_on() {
+        let cache = PrPollCache::default();
+        apply_result(
+            &cache,
+            "corral/hulling",
+            "feat/other",
+            Ok(Some(sample())),
+            None,
+        );
+        assert_eq!(
+            cache.get("corral/hulling").map(|c| c.branch),
+            Some("feat/other".to_string())
+        );
+    }
+
+    #[test]
+    fn apply_result_reports_a_change_when_the_cached_entry_is_on_another_branch() {
+        // Regression: the write-back compared against the unchecked `get`, so
+        // an entry left over from a reused id compared equal (same info) and
+        // reported "unchanged" — no `fs-changed`, so the frontend never
+        // reloaded, while `list_worktrees` refused to show the entry. The row
+        // then had no PR until an unrelated change happened to tick.
+        let cache = PrPollCache::default();
+        cache.insert(
+            "corral/doctoring",
+            CachedPr {
+                info: sample(),
+                branch: "feat/old-work".to_string(),
+                checks: None,
+            },
+        );
+
+        let changed = apply_result(&cache, "corral/doctoring", BRANCH, Ok(Some(sample())), None);
+
+        assert!(
+            changed,
+            "replacing another branch's entry must report a change so the UI refreshes"
+        );
+        assert_eq!(
+            cache.get("corral/doctoring").map(|c| c.branch),
+            Some(BRANCH.to_string())
+        );
+    }
+
+    #[test]
+    fn apply_result_still_reports_no_change_for_the_same_entry() {
+        // The counterpart: an identical re-poll must stay quiet, or every tick
+        // would force a full frontend reload.
+        let cache = PrPollCache::default();
+        apply_result(&cache, "corral/hulling", BRANCH, Ok(Some(sample())), None);
+        assert!(!apply_result(
+            &cache,
+            "corral/hulling",
+            BRANCH,
+            Ok(Some(sample())),
+            None
+        ));
     }
 
     #[test]
@@ -329,7 +486,7 @@ mod tests {
     #[test]
     fn apply_result_is_a_noop_when_nothing_was_cached_and_none_is_found() {
         let cache = PrPollCache::default();
-        let changed = apply_result(&cache, "corral/hulling", Ok(None), None);
+        let changed = apply_result(&cache, "corral/hulling", BRANCH, Ok(None), None);
         assert!(!changed);
     }
 }

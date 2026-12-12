@@ -12,7 +12,9 @@ import {
   useStore,
   worktreeTabIds,
 } from "../store";
+import type { GithubCapability } from "../types";
 import { wtId } from "../utils";
+import { AgentControls } from "./AgentControls";
 import { BullSpinner } from "./BullSpinner";
 import { LassoSpinner } from "./LassoSpinner";
 import { WagonWheelSpinner } from "./spinners";
@@ -64,7 +66,12 @@ export function TabBar() {
 
   // The PR tab is offered only for a known PR (`worktreeTabIds`); the notice
   // is the one thing to add even when nothing else is showing.
-  if (tabIds.length <= 1 && !githubWhy) return null;
+  //
+  // With a worktree selected, the bar always renders — even when the only tab
+  // is Agent — because it also pins the agent controls (`AgentControls`) to
+  // its right edge. With none selected there's nothing to show: the notice
+  // below needs a worktree to describe, so it can't stand in for the tabs.
+  if (!wt) return null;
 
   return (
     <nav className={clsx(NAV_CLASS, "items-center")}>
@@ -128,18 +135,33 @@ export function TabBar() {
           </div>
         );
       })}
-      {githubWhy && !prInfo && (
-        <Tooltip label="GitHub features aren't available — open the explanation">
-          <button
-            type="button"
-            onClick={() => useStore.setState({ activeTab: "pr" })}
-            className="ml-auto inline-flex min-w-0 cursor-pointer items-center gap-1.5 border-none bg-transparent pl-3 text-left text-sub text-warning [font:inherit] hover:text-text"
-          >
-            <GitPullRequest size={13} className="shrink-0" />
-            <span className="truncate">{githubHeadline(githubWhy)}</span>
-          </button>
-        </Tooltip>
-      )}
+      <AgentControls wt={wt} />
+      {githubWhy && !prInfo && <GithubNotice why={githubWhy} />}
     </nav>
+  );
+}
+
+/** The one-line "why there's no PR tab" notice, rendered at the end of the
+ * strip when GitHub is the reason (missing/signed-out `gh`, or a repo with no
+ * GitHub remote). The PR tab used to just never appear in that case —
+ * indistinguishable from "no PR opened yet" (DEV-69).
+ *
+ * One notice explains *why* GitHub work is unavailable, and clicking it opens
+ * the PR pane's fuller version — a pane that can't otherwise be reached
+ * without a PR. The rule is the shared `githubPrHint`, derived by `TabBar`
+ * from the same three inputs `PrPane` asks `useGithubPrHint` for, so the
+ * notice and the pane can't disagree. */
+function GithubNotice({ why }: { why: GithubCapability }) {
+  return (
+    <Tooltip label="GitHub features aren't available — open the explanation">
+      <button
+        type="button"
+        onClick={() => useStore.setState({ activeTab: "pr" })}
+        className="ml-auto inline-flex min-w-0 cursor-pointer items-center gap-1.5 border-none bg-transparent pl-3 text-left text-sub text-warning [font:inherit] hover:text-text"
+      >
+        <GitPullRequest size={13} className="shrink-0" />
+        <span className="truncate">{githubHeadline(why)}</span>
+      </button>
+    </Tooltip>
   );
 }

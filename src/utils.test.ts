@@ -4,6 +4,7 @@ import {
   adjacentWorktreeId,
   clampWidth,
   deriveLifecycleState,
+  firstProseParagraph,
   formatBytes,
   highlightMatch,
   insertWorktree,
@@ -428,6 +429,63 @@ describe("clampWidth", () => {
   it("rounds a fractional width to a whole pixel", () => {
     expect(clampWidth(395.26171875, 200, 500)).toBe(395);
     expect(clampWidth(395.5, 200, 500)).toBe(396);
+  });
+});
+
+describe("firstProseParagraph", () => {
+  it("skips a heading and returns the paragraph under it", () => {
+    // The bug: a description starting "## Summary" rendered as the bare word
+    // "Summary", because a heading is text once its `##` is stripped.
+    expect(
+      firstProseParagraph(
+        "## Summary\n\nFixes the merge label clipping when the branch name is long.",
+      ),
+    ).toBe("Fixes the merge label clipping when the branch name is long.");
+  });
+
+  it("skips lists, quotes, tables, fenced code, and HTML before prose", () => {
+    const md = [
+      "## What changed",
+      "",
+      "- one",
+      "- two",
+      "",
+      "> quoted",
+      "",
+      "| a | b |",
+      "",
+      "```",
+      "code",
+      "```",
+      "",
+      "<details>",
+      "",
+      "The real first paragraph.",
+    ].join("\n");
+    expect(firstProseParagraph(md)).toBe("The real first paragraph.");
+  });
+
+  it("joins a wrapped paragraph into one run of text", () => {
+    expect(
+      firstProseParagraph("A sentence that was\nwrapped in the source."),
+    ).toBe("A sentence that was wrapped in the source.");
+  });
+
+  it("clamps like summarizeText", () => {
+    const long = `${"word ".repeat(80)}`;
+    const out = firstProseParagraph(long, 40);
+    expect(out?.length).toBeLessThanOrEqual(40);
+    expect(out?.endsWith("…")).toBe(true);
+  });
+
+  it("falls back to the whole body when every paragraph is structural", () => {
+    // Bullets kept as-is: this is a best-effort summary, and rewriting a
+    // list into prose would say something the author didn't write.
+    expect(firstProseParagraph("- only\n- a list")).toBe("- only - a list");
+  });
+
+  it("returns null for an empty body", () => {
+    expect(firstProseParagraph("   \n\n  ")).toBeNull();
   });
 });
 

@@ -5,6 +5,7 @@ import type { GithubSlot } from "../store";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { MainHead } from "./MainHead";
+import styles from "./MainHead.module.css";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -58,14 +59,45 @@ describe("MainHead", () => {
     );
   });
 
-  it("shows the crumb and Start button for a selected idle worktree, without the raw branch name", () => {
+  it("keeps the pane toggles faint at rest, and solid while their pane is collapsed", () => {
+    // Visual weight control: both toggles are rare actions, so their wrapper
+    // carries the module's `quiet` class (opacity 0.25) until hovered/focused
+    // — or permanently once the pane is gone, since that's when the button
+    // carries information.
+    const { container } = render(<MainHead />);
+    const wrappers = container.querySelectorAll(`.${styles.quiet}`);
+    expect(wrappers).toHaveLength(2);
+    for (const el of wrappers) expect(el).not.toHaveClass(styles.collapsed);
+
+    act(() =>
+      useStore.setState((s) => ({
+        settings: { ...s.settings, sidebar_collapsed: true },
+      })),
+    );
+    expect(
+      screen
+        .getByRole("button", { name: "Toggle sidebar" })
+        .closest(`.${styles.quiet}`),
+    ).toHaveClass(styles.collapsed);
+  });
+
+  it("shows the crumb for a selected worktree, without the raw branch name", () => {
     useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
     render(<MainHead />);
     expect(screen.getByText("hulling")).toBeInTheDocument();
     expect(screen.queryByText("feat/hulling")).not.toBeInTheDocument();
+  });
+
+  it("leaves the agent controls to the tab bar", () => {
+    // Start/Resume, New session, Stop and Repaint are pinned to the tab bar's
+    // right edge (AgentControls), next to the tab they act on.
+    useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
+    render(<MainHead />);
     expect(
-      screen.getByRole("button", { name: "Start agent" }),
-    ).toBeInTheDocument();
+      screen.queryByRole("button", {
+        name: /Start agent|Resume agent|New session|Repaint terminal/,
+      }),
+    ).not.toBeInTheDocument();
   });
 
   it("shows the title instead of the slug when a title is set", () => {
@@ -83,146 +115,85 @@ describe("MainHead", () => {
     expect(screen.getByText("Fix Login Timeout")).toBeInTheDocument();
   });
 
-  it("starts the agent on click", async () => {
-    useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
-    vi.mocked(invoke).mockResolvedValueOnce({
-      id: "corral/hulling",
-      project: "corral",
-      feature: "hulling",
-      running: true,
-      exit_code: null,
-      killed: false,
-      waiting: true,
-      last_summary: null,
-    });
-    render(<MainHead />);
-    fireEvent.click(screen.getByRole("button", { name: "Start agent" }));
-    expect(invoke).toHaveBeenCalledWith("start_session", {
-      project: "corral",
-      feature: "hulling",
-      fresh: false,
-    });
-  });
-
-  it("shows Stop instead of Start when the session is running", () => {
+  it("records an editor picked from the Open with menu as an editor", async () => {
+    // Regression: the group was inferred from the choice's key, so picking
+    // from the caret recorded whatever `EDITOR_CHOICES` happened to say about
+    // that key rather than which group the entry came from — and a key in both
+    // groups is resolved by the wrong list. Terminals having been picked last
+    // is what makes the main half a terminal.
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
-      sessions: new Map([
-        [
-          "corral/hulling",
-          {
-            id: "corral/hulling",
-            project: "corral",
-            feature: "hulling",
-            running: true,
-            exit_code: null,
-            killed: false,
-            waiting: true,
-            last_summary: null,
-          },
-        ],
-      ]),
+      settings: {
+        ...useStore.getState().settings,
+        // A remembered terminal, so the main half starts on the terminal group.
+        open_with_terminal: "iterm2",
+      },
     });
     render(<MainHead />);
-    expect(
-      screen.getByRole("button", { name: "Stop agent" }),
-    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose app to open in" }),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: /VS Code/ }));
+
+    expect(useStore.getState().settings.open_with_editor).toBe("code");
+    expect(useStore.getState().settings.open_with_terminal).toBe("iterm2");
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        "open_in_zed",
+        expect.objectContaining({ editorCommand: "code" }),
+      ),
+    );
+  });
+
+  it("no longer offers Start on the selected worktree", () => {
+    // Agent lifecycle moved to AgentControls in the tab bar; see its own
+    // suite for starting/stopping.
+    useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
+    render(<MainHead />);
     expect(
       screen.queryByRole("button", { name: "Start agent" }),
     ).not.toBeInTheDocument();
   });
 
-  it("shows the Start/Resume button again a short while after stopping, even without the pointer ever leaving it", async () => {
-    // Regression test: suppressStart used to clear only on `onMouseLeave`,
-    // which left the button invisible forever if that event never fired —
-    // the only escape was switching worktrees and back.
-    useStore.setState({
-      worktrees: [wt],
-      selectedId: "corral/hulling",
-      sessions: new Map([
-        [
-          "corral/hulling",
-          {
-            id: "corral/hulling",
-            project: "corral",
-            feature: "hulling",
-            running: true,
-            exit_code: null,
-            killed: false,
-            waiting: true,
-            last_summary: null,
-          },
-        ],
-      ]),
-    });
-    vi.useFakeTimers();
-    try {
-      render(<MainHead />);
-      expect(
-        screen.getByRole("button", { name: "Stop agent" }),
-      ).toBeInTheDocument();
-
-      act(() => {
-        useStore.setState({
-          sessions: new Map([
-            [
-              "corral/hulling",
-              {
-                id: "corral/hulling",
-                project: "corral",
-                feature: "hulling",
-                running: false,
-                exit_code: 0,
-                killed: true,
-                waiting: false,
-                last_summary: null,
-              },
-            ],
-          ]),
-        });
-      });
-      // Immediately after stopping, the real Start/Resume button is
-      // suppressed (an invisible disabled placeholder sits in its place).
-      expect(
-        screen.queryByRole("button", { name: "Start agent" }),
-      ).not.toBeInTheDocument();
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(400);
-      });
-      // No mouseleave ever fired — the timer alone must clear it.
-      expect(
-        screen.getByRole("button", { name: "Start agent" }),
-      ).toBeInTheDocument();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("renders Rename, Remove, New session, Zed, and Shell as icon-only buttons with tooltips", () => {
+  it("renders Rename and a single Open-with split button", () => {
     useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
     render(<MainHead />);
     expect(
       screen.getByRole("button", { name: "Rename worktree" }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Remove worktree" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "New session" }),
-    ).toBeInTheDocument();
+    // One control for every editor/terminal, not a fixed "Open in Zed" plus
+    // a separate "Open terminal".
     expect(
       screen.getByRole("button", { name: "Open in Zed" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Open terminal" }),
+      screen.getByRole("button", { name: "Choose app to open in" }),
     ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Open terminal" }),
+    ).not.toBeInTheDocument();
     expect(screen.queryByText("Rename")).not.toBeInTheDocument();
-    expect(screen.queryByText("Remove")).not.toBeInTheDocument();
-    expect(screen.queryByText("New session")).not.toBeInTheDocument();
-    expect(screen.queryByText("Zed")).not.toBeInTheDocument();
-    expect(screen.queryByText("Shell")).not.toBeInTheDocument();
+  });
+
+  it("wraps the worktree actions in the faint-at-rest group", () => {
+    useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
+    render(<MainHead />);
+    const group = screen
+      .getByRole("button", { name: "Rename worktree" })
+      .closest(`.${styles.quartet}`);
+    expect(group).not.toBeNull();
+    expect(group).toContainElement(
+      screen.getByRole("button", { name: "Choose app to open in" }),
+    );
+  });
+
+  it("has no trash button — removing lives with the sidebar row, away from Stop", () => {
+    useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
+    render(<MainHead />);
+    expect(
+      screen.queryByRole("button", { name: /Remove worktree/ }),
+    ).not.toBeInTheDocument();
   });
 
   it("starts checks polling for an open PR known only from the poll's pr_state", async () => {
@@ -347,16 +318,19 @@ describe("MainHead PR state badge (DEV-29)", () => {
     return render(<MainHead />);
   }
 
-  it("shows a Merged badge beside the branch name", () => {
+  it("shows a merged badge beside the branch name", () => {
     const { container } = selectWith(pr("merged"));
-    expect(container.querySelector(".pr-status-badge.merged")).not.toBeNull();
-    expect(screen.getByText("Merged")).toBeInTheDocument();
+    const badge = container.querySelector(".pr-status-badge.merged");
+    expect(badge).not.toBeNull();
+    // Lowercase: the badge is a label, not prose (see PR_STATUS_LABEL).
+    expect(badge).toHaveTextContent("merged");
   });
 
-  it("shows Draft, not Open, for a draft PR", () => {
+  it("shows draft, not open, for a draft PR", () => {
     const { container } = selectWith(pr("open", true));
-    expect(container.querySelector(".pr-status-badge.draft")).not.toBeNull();
-    expect(screen.getByText("Draft")).toBeInTheDocument();
+    const badge = container.querySelector(".pr-status-badge.draft");
+    expect(badge).not.toBeNull();
+    expect(badge).toHaveTextContent("draft");
   });
 
   it("renders no badge for a worktree without a PR", () => {

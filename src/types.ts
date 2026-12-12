@@ -312,6 +312,12 @@ export interface Settings {
   caffeinate_enabled: boolean;
   worktrees_root: string;
   terminal_command: string;
+  /** The editor the header's "Open with" split button opens by default,
+   * recalled from the last menu pick. Empty = never picked; falls back to
+   * `editor_command`. */
+  open_with_editor: string;
+  /** The terminal half's last pick, same shape as `open_with_editor`. */
+  open_with_terminal: string;
   idle_timeout_enabled: boolean;
   idle_timeout_minutes: number;
   /** Path or command name used to spawn agent sessions. Empty = default

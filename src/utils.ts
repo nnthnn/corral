@@ -227,6 +227,44 @@ export function summarizeText(raw: string, maxLen = SUMMARY_MAX_LEN): string {
   return `${stripped.slice(0, maxLen - 1).trimEnd()}…`;
 }
 
+/** The opening prose of a PR description, for a one-line summary.
+ *
+ * `summarizeText` alone wasn't enough: a description starting with
+ * `## Summary` rendered as the literal word "Summary", because a heading is a
+ * line of text once the `#`s are stripped — not a section marker. This takes
+ * the **first paragraph** (a run of non-blank lines) that isn't a heading,
+ * list, table row, code fence, image, or bare HTML, then runs it through
+ * `summarizeText` for the inline formatting.
+ *
+ * Deliberately a heuristic, not a parser: the goal is "the first sentence the
+ * author actually wrote", and skipping structural lines gets that for the
+ * overwhelming majority of descriptions. Falls back to the whole description
+ * when every paragraph is structural. */
+export function firstProseParagraph(
+  markdown: string,
+  maxLen = 220,
+): string | null {
+  const text = markdown.replace(/\r\n?/g, "\n");
+  const paragraphs = text.split(/\n\s*\n/);
+  const structural =
+    /^\s*(#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\||```|~~~|!\[|<\/?[a-z])/i;
+  for (const paragraph of paragraphs) {
+    const body = paragraph.trim();
+    if (!body) continue;
+    // Join the paragraph's lines: a wrapped sentence must not read as two.
+    const lines = body
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const first = lines[0] ?? "";
+    if (structural.test(first)) continue;
+    const summary = summarizeText(lines.join(" "), maxLen);
+    if (summary) return summary;
+  }
+  const whole = summarizeText(text, maxLen);
+  return whole || null;
+}
+
 /** Merges the backend's alphabetical project list with a user-customized
  * drag-to-reorder order: listed projects keep that order, anything new (or
  * from before `project_order` existed) falls back to alphabetical, appended
