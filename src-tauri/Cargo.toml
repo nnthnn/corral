@@ -40,6 +40,14 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 fontdb = "0.24"
 tracing-appender = { workspace = true }
 
+# `poll(2)` on the agent PTY's fd lets `spawn_reader` coalesce back-to-back
+# `read()`s into one `session-output` event without ever holding bytes past a
+# short deadline — see `commands/session.rs`. Pinned under `cfg(unix)` (both
+# supported platforms are Unix); it is already in the tree via
+# `portable-pty`/`nix`, so this only makes it nameable.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # Only used by the bundled-Linux content-serving workaround (see `lib.rs`).
 # Target-gated so macOS/Windows don't compile two unused crates — and so
 # Cargo's unused-dependency lint doesn't flag them there.

@@ -729,6 +729,7 @@ dependencies = [
  "fontdb",
  "ignore",
  "image",
+ "libc",
  "notify",
  "notify-rust",
  "parking_lot",
