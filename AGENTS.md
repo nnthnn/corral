@@ -111,10 +111,12 @@ corral/
 │   │                               #   by bundling commands, via `--config`
 │   └── tauri.conf.json            # productName "corral", id dev.corral.desktop
 └── src/ + index.html              # React 19 + Zustand + Tailwind v4 frontend (Vite)
-    ├── App.tsx                     # 3-pane shell: Sidebar, MainPane, ChangesPane
+    ├── App.tsx                     # 3-pane shell: Sidebar, MainPane, ChangesPane,
+    │                                #   plus full-window SettingsPanel beside them
     ├── store.ts                    # Zustand store — single source of frontend state
     ├── components/                 # Sidebar, MainPane, ChangesPane, RunPanel,
-    │                                #   ProvisionPanel, SettingsPanel, TerminalHost
+    │                                #   ProvisionPanel, SettingsPanel (one scrolling
+    │                                #   page of sections), TerminalHost
     │                                #   (xterm.js), DiffViewer, dialogs, etc.
     ├── hooks/                      # useGlobalShortcuts, useHoverIntent, useDialogRef
     └── lib/                        # tauri.ts invoke wrappers, actions, event listeners
@@ -1043,6 +1045,24 @@ see: matching was a plain substring, so killing session `abc` also killed
   default (`css.modules` off) — it returns a proxy, not the real scoped name.
   Import the same `*.module.css` in the test and assert against
   `styles.xxx`, never a hardcoded class-name string.
+- **Agent skills live in `.agents/skills/<name>/SKILL.md`.** They're **tracked
+  in the repo**, not generated and not a tool cache — so they reach every
+  worktree and survive a fresh clone. Unlike `.claude`, which is a *symlink*
+  back to the main repo's copy (see Conventions) and so is shared rather than
+  versioned, `.agents/` is real files in this repo: editing one here changes
+  it for everyone, so treat a change to a skill like a change to this file.
+  Today there is one, `add-setting`, which walks a setting through its six
+  stops (Rust `Settings` struct → TS type → store default → form row → tests →
+  `just run` and look). Name it here when you add another.
+  - **A skill is a checklist, not a second spec.** Where a skill and this file
+    (or `rules/`) say the same thing, those stay authoritative — they're
+    enforced by `just ci`, a skill is not. `add-setting` deliberately restates
+    the path because it's the step people skip, not because it's a competing
+    source of truth; if the two drift, fix the file/rule and point the skill
+    at it.
+  - Skills are written for an agent to read cold, so they can be long and
+    procedural in a way this file shouldn't be. Keep project facts that
+    matter to *humans* (invariants, gotchas, why) here instead of only there.
 
 ## Environment
 

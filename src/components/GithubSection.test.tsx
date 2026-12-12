@@ -51,12 +51,11 @@ describe("GithubSection", () => {
     render(<GithubSection />);
 
     await waitFor(() =>
-      expect(screen.getByText(/Signed in as octocat/)).toBeInTheDocument(),
+      expect(screen.getByText(/signed in as octocat/i)).toBeInTheDocument(),
     );
-    expect(screen.getByText("gh 2.105.0")).toBeInTheDocument();
-    // The version is its own right-aligned slot, not text trailing the
-    // sentence — it used to land wherever the sentence ended.
-    expect(screen.getByText("gh 2.105.0")).toHaveClass(styles.statusVersion);
+    // The chip says signed in; the line under it is which `gh` answered, in
+    // its own monospace detail slot rather than trailing a sentence.
+    expect(screen.getByText(/^gh 2\.105\.0/)).toHaveClass(styles.githubDetail);
     expect(screen.getByText(/is on GitHub/)).toBeInTheDocument();
   });
 
@@ -91,6 +90,21 @@ describe("GithubSection", () => {
     expect(screen.queryByText(/GitHub CLI not found/)).not.toBeInTheDocument();
   });
 
+  it("reports gh as healthy when the only answer is 'no GitHub remote'", async () => {
+    // `no_remote` is benign: gh is installed and signed in, the project just
+    // isn't on GitHub. The chip reports on gh, not on the project.
+    answer(cap({ state: "no_remote", account: null }), cap());
+    render(<GithubSection />);
+
+    const chip = await screen.findByText(/^signed in$/i);
+    expect(chip).toHaveClass(styles.githubChipOk);
+    expect(screen.queryByText("No GitHub remote")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Installed and signed in"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/^gh 2\.105\.0/)).toHaveClass(styles.githubDetail);
+  });
+
   it("scopes to the selected project and omits the repo line without one", async () => {
     answer(cap(), cap());
     render(<GithubSection />);
@@ -109,7 +123,7 @@ describe("GithubSection", () => {
     answer(cap(), cap());
     screen.getByText("Re-check").click();
     await waitFor(() =>
-      expect(screen.getByText(/Signed in as octocat/)).toBeInTheDocument(),
+      expect(screen.getByText(/signed in as octocat/i)).toBeInTheDocument(),
     );
     // The store's answer moves with the row, so the tab's notice and the
     // header warning stop contradicting it.

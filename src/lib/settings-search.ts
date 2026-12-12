@@ -54,12 +54,50 @@ export function matchSetting(
   return { shown: true, matched: haystack.slice(at, at + needle.length) };
 }
 
-/** The two Settings pages. "General" is what a new user adjusts in the first
- * week; "Advanced" holds the once-ever (or never) controls. */
-export type SettingsPage = "general" | "advanced";
+/** One group of settings — the unit the sidebar lists and the body renders as
+ * a titled card.
+ *
+ * This replaced two pages ("General"/"Advanced") with a tab strip. The pages
+ * split the same subject across two screens by *frequency of use*, which is
+ * not a property of the setting: "Power" was on the far page from "Agent" even
+ * though it governs the agent, and a user looking for the GitHub row had no
+ * way to guess it had been filed under Advanced. Sections group by subject, so
+ * everything about the agent is in one place, and the sidebar makes the whole
+ * set visible at once. */
+export type SettingsSection =
+  | "editor-terminal"
+  | "agent"
+  | "notifications"
+  | "workflow"
+  | "power"
+  | "integrations"
+  | "diagnostics";
 
-/** The page a store-addressable section lives on (`openGithubSettings` opens
- * Advanced for its GitHub section). */
-export function settingsPageForSection(section: "github"): SettingsPage {
-  return section === "github" ? "advanced" : "general";
+/** The sections, in sidebar order. Paired with their labels so the nav and
+ * the body can't disagree about what exists. */
+export const SETTINGS_SECTIONS: { id: SettingsSection; label: string }[] = [
+  { id: "editor-terminal", label: "Editor & Terminal" },
+  { id: "agent", label: "Agent" },
+  { id: "notifications", label: "Notifications" },
+  { id: "workflow", label: "Workflow" },
+  { id: "power", label: "Power" },
+  { id: "integrations", label: "Integrations" },
+  { id: "diagnostics", label: "Diagnostics" },
+];
+
+/** Where each deep-link target (`AppState.settingsSection`) lives.
+ * `openGithubSettings` (the header warning, the PR pane's notice) asks for
+ * "github", which is the first row of Integrations.
+ *
+ * A lookup rather than a conditional, so there is no fallback branch: adding
+ * a target to the store's `settingsSection` type without an entry here is a
+ * type error at the call site, not a silent jump to the top of the page. */
+const SECTION_FOR_TARGET: Record<"github", SettingsSection> = {
+  github: "integrations",
+};
+
+export function settingsSectionFor(
+  target: keyof typeof SECTION_FOR_TARGET,
+): SettingsSection {
+  return SECTION_FOR_TARGET[target];
 }

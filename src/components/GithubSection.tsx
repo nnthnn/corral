@@ -1,5 +1,5 @@
 import { Check, ExternalLink, TriangleAlert } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import {
   fetchGithubCapability,
   forgetGithubCapability,
@@ -7,22 +7,16 @@ import {
   githubIsProblem,
   githubStatusLine,
 } from "../lib/github";
-import {
-  matchSetting,
-  type SettingsPage,
-  settingsPageForSection,
-  useSearchQuery,
-} from "../lib/settings-search";
+import { matchSetting, useSearchQuery } from "../lib/settings-search";
 import { invoke } from "../lib/tauri";
 import { currentWt, useStore } from "../store";
 import type { GithubCapability } from "../types";
 import { Button } from "./Button";
 import styles from "./SettingsForm.module.css";
 
-/** The group this section belongs to in Settings, and the words it answers
- * to in search — kept next to the component so a renamed section can't drift
- * away from what a search for it should find. */
-const GITHUB_GROUP = "diagnostics";
+/** The words this section answers to in search, kept next to the component
+ * so a renamed section can't drift away from what a search for it should
+ * find. Its group comes from the form (`group`), which owns the headings. */
 const GITHUB_KEYWORDS = "github gh";
 
 /** Settings' GitHub section: what corral found, and what to do about it.
@@ -39,32 +33,21 @@ const GITHUB_KEYWORDS = "github gh";
  * re-check, because signing in happens in a terminal. It never stores a token
  * and never requires `gh`. */
 export function GithubSection({
-  page,
-  searching,
   group,
 }: {
-  /** Which Settings page is showing, so the "open GitHub settings" request
-   * only scrolls once this section is visible. */
-  page?: SettingsPage;
-  /** Search shows both pages, so the section is visible regardless. */
-  searching?: boolean;
-  /** The settings group this section belongs to, for the form's heading
-   * visibility (see `GroupHeading`). */
+  /** The Settings section this row sits in (`"integrations"`), tagged on the
+   * row as `data-settings-field` so the form can hide that section's heading
+   * when a search leaves nothing under it. */
   group?: string;
 }) {
-  // Search also decides whether the section itself survives: it belongs to
-  // the Diagnostics group, so a query that matches neither it nor the Copy
-  // button must hide it too (see `data-settings-field` below). This section
-  // mounts unconditionally (its probes feed the header warning), so unlike the
-  // fieldsets it has to filter itself.
+  // This row isn't a `SettingsField` (it mounts unconditionally, since its
+  // probes feed the header warning), so it applies search itself: hidden
+  // when the query matches none of its keywords.
   const matched = matchSetting(GITHUB_KEYWORDS, useSearchQuery()).shown;
-  const visible =
-    (searching || page === settingsPageForSection("github")) && matched;
   const headingId = useId();
-  const sectionRef = useRef<HTMLElement>(null);
   // The repo the *selected* worktree belongs to. A worktree's remotes are the
   // project's, so this answers "is this project on GitHub?" without flipping
-  // as the user switches pens — and with nothing selected, the row is omitted
+  // as the user switches pens. With nothing selected the line is omitted
   // rather than guessing about some other project.
   const project = useStore((s) => currentWt(s)?.project ?? null);
   const [cap, setCap] = useState<GithubCapability | null>(null);
@@ -95,29 +78,15 @@ export function GithubSection({
     }
   }, []);
 
-  // `openGithubSettings` (the header warning, the PR tab's notice) sets
-  // `settingsSection`, and `SettingsForm` turns that into "open on the
-  // Advanced page" and clears it. This section lives on that page, and the
-  // page switch is a `hidden` attribute rather than a remount, so wait until
-  // the section is actually visible before scrolling — a hidden element
-  // measures zero. `visible` is the dependency because it flips when
-  // `SettingsForm` pages over, and the request itself lives in the store.
-  useEffect(() => {
-    const section = sectionRef.current;
-    // A search leaves the section mounted and visible but unrelated to the
-    // request, so it must not swallow it.
-    if (!section || !visible || searching) return;
-    if (useStore.getState().settingsSection !== "github") return;
-    useStore.setState({ settingsSection: null });
-    section.scrollIntoView({ block: "start" });
-    void recheck();
-  }, [recheck, visible, searching]);
+  // A deep link here (`openGithubSettings`) needs nothing from this
+  // component: `SettingsForm` owns the request (it scrolls to Integrations
+  // and clears it), and the effect below already re-checks `gh` on every open
+  // of Settings, which is when a deep link arrives.
 
-  // Ask once per project, and every time Settings opens: the `gh` verdict can
-  // go stale while the dialog is closed (a user signing in in a terminal, an
-  // install, or a repo gaining a remote), and this is the surface that should
-  // be right when it appears. The machine-wide half doesn't change with the
-  // project; only the remote line does.
+  // Ask every time Settings opens: the `gh` verdict can go stale while the
+  // dialog is closed (a user signing in in a terminal, an install, or a repo
+  // gaining a remote). The machine-wide half doesn't change with the project;
+  // only the remote line does.
   useEffect(() => {
     void recheck();
     if (!project) {
@@ -133,97 +102,106 @@ export function GithubSection({
     };
   }, [project, recheck]);
 
-  const headline = githubHeadline(cap);
   const problem = !!cap && githubIsProblem(cap.state);
+  // `no_remote` is about the selected *project*, and it's benign: `gh` itself
+  // is installed and signed in. The left column already says the project has
+  // no GitHub remote, so the chip reports on `gh` alone and reads the same as
+  // `ready`, rather than a green check beside "No GitHub remote".
+  const ghHealthy =
+    !!cap && (cap.state === "ready" || cap.state === "no_remote");
+  const headline = ghHealthy ? null : githubHeadline(cap);
 
   return (
     <section
-      ref={sectionRef}
-      data-settings-field={group ? GITHUB_GROUP : undefined}
+      data-settings-field={group ?? undefined}
       hidden={group ? !matched : undefined}
       aria-labelledby={headingId}
       className={styles.githubSection}
     >
-      <h3 id={headingId} className={styles.columnHeading}>
-        GitHub
-      </h3>
-      <p className={styles.statusRow}>
+      {/* A settings row, like the field rows around it: name and explanation
+          in the left column, the live state and its action in the right. */}
+      <div className={styles.fieldLabel}>
+        <h3 id={headingId} className={styles.fieldName}>
+          GitHub
+        </h3>
+        <p className={styles.fieldHint}>
+          PRs, CI checks and merge run on the <code>gh</code> CLI. Corral never
+          stores a GitHub token.
+        </p>
+        {/* Whether *this* project can use any of that, so "my repo isn't on
+            GitHub" reads differently from "my gh is broken". */}
+        {project && repoOnGithub !== null && (
+          <p className={styles.fieldHint}>
+            {repoOnGithub ? (
+              <>
+                <code>{project}</code> is on GitHub, so its worktrees get a PR
+                tab.
+              </>
+            ) : (
+              <>
+                <code>{project}</code> has no GitHub remote, so its worktrees
+                have no PR tab. Everything else works normally.
+              </>
+            )}
+          </p>
+        )}
+      </div>
+      <div className={styles.githubStatus}>
         {!cap ? (
           <span className="text-muted">{checking ? "Checking…" : "—"}</span>
         ) : (
           <>
-            {problem ? (
-              <TriangleAlert size={14} className="text-warning" />
-            ) : (
-              <Check size={14} className="text-success" />
-            )}
-            {/* One line, three slots: what this says, the detail, and the
-                version pinned to the right edge. The version used to trail the
-                sentence with a `·` separator, so it landed wherever the
-                sentence happened to end and its `code` box sat off the text
-                baseline — a badge floating in the middle of a paragraph. */}
-            <span className={styles.statusLine}>
-              <span className="min-w-0">
-                <span className="font-medium">{headline}</span>
-                {" — "}
-                {githubStatusLine(cap)}
-              </span>
-              {cap.version && (
-                <code className={styles.statusVersion}>gh {cap.version}</code>
+            {/* The verdict as a tinted chip, then the detail it refers to. */}
+            <span
+              className={
+                problem ? styles.githubChipProblem : styles.githubChipOk
+              }
+            >
+              {problem ? (
+                <TriangleAlert size={11} aria-hidden />
+              ) : (
+                <Check size={11} aria-hidden />
               )}
+              {headline ??
+                (cap.account ? `signed in as ${cap.account}` : "signed in")}
             </span>
+            {/* Healthy: the chip already says signed in, so the line under it
+                is just which `gh` answered. A problem gets what was found and
+                the backend's fix ("Not found on PATH. Install it from…"),
+                in prose rather than the version line's monospace. */}
+            {headline === null ? (
+              <span className={styles.githubDetail}>
+                {[cap.version && `gh ${cap.version}`, cap.path]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </span>
+            ) : (
+              <span className={styles.githubFix}>
+                {problem && cap.detail ? cap.detail : githubStatusLine(cap)}
+              </span>
+            )}
+            <Button
+              type="button"
+              variant="default"
+              className="mt-1"
+              onClick={() => void recheck()}
+              disabled={checking}
+            >
+              {checking ? "Checking…" : "Re-check"}
+            </Button>
           </>
         )}
-      </p>
-      <div className={styles.statusActions}>
-        <Button
-          type="button"
-          variant="ghost"
-          className="px-2 py-1 text-sub"
-          onClick={() => void recheck()}
-          disabled={checking}
-        >
-          {checking ? "Checking…" : "Re-check"}
-        </Button>
-        <a
-          href="https://cli.github.com"
-          target="_blank"
-          rel="noreferrer"
-          className={styles.sectionLink}
-        >
-          Install gh <ExternalLink size={12} />
-        </a>
+        {cap?.state === "missing" && (
+          <a
+            href="https://cli.github.com"
+            target="_blank"
+            rel="noreferrer"
+            className={styles.sectionLink}
+          >
+            Install gh <ExternalLink size={12} />
+          </a>
+        )}
       </div>
-      <p className="hint">
-        {problem ? (
-          <>
-            {cap?.detail} The PR tab, CI checks, merge, and the GitHub issue
-            picker need an authenticated <code>gh</code>; worktrees, agents,
-            Run, and diffs don't. corral never stores a GitHub token.
-          </>
-        ) : (
-          <>
-            The PR tab, CI checks, and merge run on the <code>gh</code> CLI and
-            need a GitHub remote. corral never stores a GitHub token, and
-            everything else in corral works without <code>gh</code>.
-          </>
-        )}
-      </p>
-      {project && repoOnGithub !== null && (
-        <p className="hint">
-          {repoOnGithub ? (
-            <>
-              <code>{project}</code> is on GitHub — its worktrees can open and
-              track pull requests.
-            </>
-          ) : (
-            <>
-              <code>{project}</code> has no GitHub remote, so its worktrees have
-              no PR tab; everything else works normally.
-            </>
-          )}
-        </p>
-      )}
     </section>
   );
 }

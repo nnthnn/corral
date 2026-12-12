@@ -15,60 +15,286 @@
   }
 }
 
+/* Settings is a page, not a dialog: it scrolls as one document, with the head
+   pinned at its top and every section listed below. There is no inner scroll
+   area and no box drawn around the whole page — the pane is the scroller. */
 .form {
   @apply flex flex-col;
+  /* The right-hand column of every settings row. Declared once here so the
+     field rows, the GitHub row, and the Diagnostics row can't disagree. */
+  --settings-control-col: 280px;
 }
 
+.frame {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+/* The body: a narrow nav on the left, the selected section on the right.
+ *
+ * One column of stacked cards rather than the old three-column grid. The grid
+ * balanced columns *by height* — "Agent" collected every leftover toggle and
+ * ran twice as long as its neighbours — so reading order jumped between
+ * unrelated subjects at every row. Stacking one column keeps a subject
+ * contiguous, and puts each label beside its own control.
+ *
+ * The page has a fixed measure and centres: on a wide window, letting the rows
+ * run the full width would put a control a hand's width away from its own
+ * label, so the column pair stays close together and the page reads as one. */
 .body {
-  @apply w-full flex flex-col gap-4;
-  padding: 20px;
+  display: grid;
+  grid-template-columns: 11rem minmax(0, 1fr);
+  align-items: start;
+  gap: 2.5rem;
+  width: 100%;
+  max-width: 72rem;
+  margin-inline: auto;
+  padding: 1.25rem 2.5rem 3rem;
+  /* Fill the pane when the content is shorter than the window, so the page
+     background doesn't stop partway down and the sticky nav has travel room.
+     The header's measured height (`--settings-head-h`, published on the form
+     by the head-height effect), with its usual 61px as the fallback before
+     the first measurement. */
+  min-height: calc(100vh - var(--settings-head-h, 61px));
 }
 
-/* One Settings page. Both pages live in the DOM so a page switch never
-   re-runs the form's mount effects (font list, Linear key state, capability
-   probes) — `hidden` is what moves between them. `display: contents` lets the
-   page's own layout (the three-column grid, then full-width groups below it)
-   behave exactly as it did when it sat directly in `.body`. */
-.page {
-  display: contents;
+/* The table of contents stays put while the sections scroll past it, so a
+   jump target is always one click away.
+ *
+ * The sticky belongs on the *column*, not the list: a sticky element can only
+ * travel inside its parent's box, and the nav is exactly as tall as its own
+ * content, so sticking the list did nothing. The column is a grid item that
+ * spans the full body height, which gives the list room to stick. */
+/* The table of contents rides along with the page.
+ *
+ * `--settings-head-h` is set from the header's measured height by the form
+ * (see `SettingsForm`), so the offset tracks the real bar instead of a
+ * hard-coded 57px: any change to the header (a larger font, a row that wraps,
+ * another platform's metrics) would otherwise slide the first entries under
+ * it. Fallback is 0 so a first paint before measurement hides nothing. */
+.body > nav {
+  position: sticky;
+  /* Below the measured head, plus a little air so the stuck nav doesn't sit
+     flush against the header's rule. */
+  top: calc(var(--settings-head-h, 0px) + 17px);
+  align-self: start;
+  /* Nudge down 1px to sit level with the content column's first row. */
+  padding-top: 1px;
 }
-.page[hidden] {
+
+.navList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A section name: plain text, so the section cards are what the eye lands on.
+   The selected one gets a filled pill — a background, not a weight change, so
+   the list doesn't shift sideways as the selection moves. */
+.navItem {
+  display: block;
+  width: 100%;
+  padding: 5px 10px;
+  text-decoration: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-muted);
+  font: inherit;
+  font-size: var(--text-sub);
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+}
+.navItem:hover {
+  color: var(--color-text);
+}
+.navItemActive,
+.navItemActive:hover {
+  background: var(--color-surface-2);
+  color: var(--color-text);
+}
+/* While searching, a section with no hits fades rather than disappearing: the
+   nav keeps its shape, so the list doesn't reflow on every keystroke. */
+.navItemEmpty {
+  opacity: 0.35;
+}
+
+/* The sections: one per subject, stacked. Each is a row of (heading in the
+   left column | card), so the heading lines up with the card's first row the
+   way the design shows it. */
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  min-width: 0;
+}
+
+/* A section: its heading, then its card, stacked. */
+.section {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.section[hidden] {
   display: none;
 }
 
-/* The page switcher, in the header between the title and the search field. */
-.pageTabs {
-  @apply flex items-center gap-1;
-}
-
-/* The shared `.tab` is a bottom-bordered strip tab (set flush against a
-   content area, tabs of the main pane). The header has no such strip, so reset
-   the border and sit these as small pills. */
-.pageTab {
-  @apply rounded-md border-b-0 py-1 px-3;
-}
-.pageTab.active {
-  @apply border-b-0;
-}
-
-/* One setting: a `<fieldset>` so search can hide the whole group (label,
-   control, hints) and highlight a label cleanly. Its `min-width: 0` matters
-   in the three-column grid — a fieldset's default `min-inline-size: auto`
-   would otherwise refuse to shrink below its content's intrinsic width and
-   blow the column out. No border/padding: it must look exactly like the
-   plain `<label>` rows it replaced. */
-.field {
-  @apply flex min-w-0 flex-col gap-1.5;
-  border: 0;
+/* The heading: left column, level with the card's first row. */
+.sectionTitle {
+  margin: 0 0 8px;
   padding: 0;
+  color: var(--color-text);
+  /* The design's section headings are a size up from the row labels below
+     them, semibold. */
+  font-size: var(--text-heading);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+/* The card: one border around the whole group of rows, and a hairline
+   between rows. Drawing the outline on the card (not per row) keeps the
+   corners clean and means a hidden row can't break it. */
+.sectionCard {
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  /* A panel, not an outline: the card carries its own surface so it reads as
+     a raised group against the page background. */
+  background: var(--color-surface);
+  overflow: hidden;
+}
+
+/* One setting row: the label column (name + hint) on the left, the control
+   on the right. `minmax(0, 1fr) var(--settings-control-col)` gives the label
+   every spare pixel and pins every control to the same 280px column, so the
+   controls end exactly at the card's right padding.
+ *
+ * Placement is by explicit line numbers (see `.fieldLabel`, `.fieldControl`,
+ * `.fieldNote`), not `grid-area` names: an area name the container doesn't
+ * declare silently creates implicit tracks. */
+.field {
+  --settings-col-gap: 24px;
+  --settings-row-pad-y: 12px;
+  --settings-row-pad-x: 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--settings-control-col);
+  /* Row 1: label | control. Row 2: note, under the label only.
+     Explicit lines, not grid-area: an unknown area name silently
+     creates implicit tracks (what broke GitHub/Diagnostics). */
+  /* Controls centre on the name+hint pair; warnings/errors sit in
+     their own row below, so a control never shifts when one appears. */
+  align-items: center;
+  column-gap: var(--settings-col-gap);
+  padding: var(--settings-row-pad-y) var(--settings-row-pad-x);
+  border: 0;
+  border-bottom: 1px solid var(--color-border);
   margin: 0;
+}
+.field:last-child {
+  border-bottom: 0;
 }
 .field[hidden] {
   display: none;
 }
 
-/* The label text that gives each control its accessible name without
-   repeating the fieldset legend on screen. */
+/* The label column: the setting's name with its explanation under it. An
+   ordinary grid item, so it sits beside the control rather than above it. */
+.fieldLabel {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 0;
+  font-size: var(--text-sub);
+  /* The name's line box, so the control column lines up with it. */
+  line-height: 20px;
+}
+/* The control column: one control, or a small cluster of them, ending at the
+   card's right edge. Checkboxes and other single-glyph controls align right
+   and centre vertically on the row. */
+.fieldControl {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  gap: 8px;
+  /* A single-line control sits level with the label's first line, not with
+     the middle of the label-plus-hint block. */
+  min-height: 20px;
+}
+.fieldControl :global(input[type="text"]),
+.fieldControl :global(input:not([type])),
+.fieldControl :global(input[type="password"]),
+.fieldControl :global(select) {
+  width: 100%;
+}
+/* Only a multi-line box gets the tall floor and a resize grip. */
+.fieldControl :global(textarea) {
+  width: 100%;
+  min-height: 5.5rem;
+  resize: vertical;
+}
+/* A row holding a textarea spans both columns: the label and hint sit above,
+   the box runs the full card width underneath. Squeezing a multi-line box into
+   the control column made it a narrow slot that clipped its own text.
+   `:has()` is supported by the webkit2gtk and WKWebView we ship on. If it ever
+   isn't, nothing errors: the textarea just stays in the 280px control column. */
+.field:has(textarea) {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* Single column: label, then the box, then any note, stacked. */
+.field:has(textarea) > .fieldLabel {
+  grid-column: 1;
+  grid-row: 1;
+}
+.field:has(textarea) > .fieldControl {
+  grid-column: 1;
+  grid-row: 2;
+  margin-top: 8px;
+  max-width: none;
+}
+.field:has(textarea) > .fieldNote {
+  grid-column: 1;
+  grid-row: 3;
+}
+
+/* Warnings and errors for a row, in their own grid row below the control so
+   their appearing can't move it. */
+.fieldNote {
+  grid-column: 1;
+  grid-row: 2;
+  margin-top: 6px;
+  min-width: 0;
+}
+/* A plain notice in the note row reads like a warning: muted prose, not the
+   red of `.onWarning`, for things that are informational (a missing font, a
+   key left behind by an older build). */
+.fieldNoteText {
+  display: block;
+  color: var(--color-muted);
+  font-size: var(--text-caption);
+  line-height: 1.4;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--color-surface-2) 55%, transparent);
+  border: 1px solid var(--color-border);
+}
+
+/* Text for assistive tech only: the name `wrapControl` points a control's
+   `aria-labelledby` at, kept off screen because the visible name is in the
+   other grid column. */
 .visuallyHidden {
   position: absolute;
   width: 1px;
@@ -78,15 +304,51 @@
   white-space: nowrap;
 }
 
-/* The searchable label, styled like the `#settings-pane label` rows it
-   replaced. It names the setting and the `.hint` under it explains it, so the
-   two must not read at the same weight — that is what made every row look like
-   a list of equally-important grey sentences. The label takes the body text
-   colour (still a step under a column heading, which is semibold); the hint
-   stays muted. */
-.fieldLabel {
-  @apply text-text text-sub;
-  padding: 0;
+/* The label and its hint must not read at the same weight: the name takes the
+   text colour, the explanation stays muted. */
+/* The setting's name, and the explanation under it — the design's two-line
+   left column ("Editor command" / "Runs when you press the editor button"). */
+.fieldName {
+  color: var(--color-text);
+  font-size: var(--text-body);
+  font-weight: 500;
+  line-height: 1.35;
+}
+.fieldHint {
+  color: var(--color-muted);
+  font-size: var(--text-caption);
+  line-height: 1.4;
+}
+/* The hint column carries the explanatory copy, including warnings. Long
+   unbreakable tokens (a `--dangerously-skip-permissions` flag) must wrap rather
+   than push the box past its column and over the next row. */
+/* Code inside a hint or the on-warning rides the text baseline. The global
+   `code` rule is an `inline-block` with `overflow-x: auto`, and an
+   inline-block whose overflow isn't `visible` takes its baseline from its
+   bottom edge, so the word sat a few pixels above the sentence around it. */
+.fieldHint :global(code),
+.fieldHint :global(.warn) :global(code),
+.fieldHint :global(.error) :global(code),
+.onWarning :global(code) {
+  display: inline;
+  overflow: visible;
+  vertical-align: baseline;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* In a hint, code is a faint tint on the word, the same as `.hint code`, not
+   the bordered chip the global rule draws for standalone commands. */
+.fieldHint :global(code) {
+  padding: 0 0.2em;
+  border: 0;
+  border-radius: 0.2em;
+  background: color-mix(in srgb, var(--color-surface-2) 60%, transparent);
+  font-size: 0.95em;
+}
+.fieldHint :global(.warn),
+.fieldHint :global(.error) {
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 /* The match itself gets the themed highlight, not a browser-y yellow. */
 .fieldLabel mark {
@@ -96,7 +358,7 @@
 
 /* The header search: one pill, icon and input inline.
  *
- * Every property here is plain CSS on purpose. `#settings-pane input` in
+ * Every property here is plain CSS on purpose. `:global(#settings-pane) input` in
  * styles.css (`@apply rounded-md border border-border bg-bg …`, plus
  * `padding: 8px 12px`) outranks any class selector on the header's own
  * `input`, and Tailwind utilities don't override it either — so the input is
@@ -106,17 +368,21 @@
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  /* Centred between the title/tabs on the left and the Save button on the
-     right, rather than flushed against the tabs: `margin-inline: auto` takes
-     the free space on both sides. */
-  flex: 0 1 18rem;
+  /* Immediately right of the title (the design's layout), so the row reads
+     "Settings, then find something in it". The free space is taken by the
+     right-hand group's `ml-auto`, not by centring this one: a centred field
+     drifted sideways whenever the unsaved marker appeared. */
+  flex: 0 1 22.5rem;
   min-width: 10rem;
-  margin-inline: auto;
+  /* A clear step away from the title, so the two don't read as one label. */
+  margin-left: 0.75rem;
+  margin-right: auto;
   height: 2rem;
-  padding: 0 0.5rem;
+  padding: 0 0.625rem;
   border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  background: var(--color-bg);
+  border-radius: var(--radius-md);
+  /* The bar is page-coloured; the field is the raised surface in it. */
+  background: var(--color-surface);
   color: var(--color-muted);
   font-size: var(--text-sub);
 }
@@ -129,7 +395,7 @@
 /* The search input inside the pill: no chrome of its own, and no focus ring
  * of its own either — the pill's `:focus-within` border is the focus signal,
  * so a second ring inside it would read as two nested inputs. The global
- * `#settings-pane input` form-control styling is opted out at the source
+ * `:global(#settings-pane) input` form-control styling is opted out at the source
  * (`.settings-search-input` exclusion in styles.css); this is only what a
  * borderless, transparent field still needs. */
 .search input,
@@ -166,40 +432,11 @@
   margin: 0;
 }
 
-.columns {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 20px;
-}
-
-@media (max-width: 1080px) {
-  .columns {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 640px) {
-  .columns {
-    grid-template-columns: 1fr;
-  }
-}
-
-.column {
-  @apply flex flex-col gap-4;
-}
-
-.column :global(.hint) + label,
-.column :global(.warn) + label {
-  margin-top: 0.5rem;
-}
-
-.columnHeading {
-  @apply m-0 text-text font-semibold text-heading;
-}
-
+/* Both header buttons are plain `.btn`s: the shared 6px/12px padding and
+   `sub` type, ~32px tall. The Save button used to add its own padding, which
+   made it visibly taller than Cancel beside it. */
 .saveBtn {
-  @apply inline-flex items-center gap-2 text-body;
-  padding: 8px 20px;
+  @apply inline-flex items-center gap-2;
 }
 
 /* Cancel is the first thing in the right-hand group (see the `ml-auto` rule
@@ -209,26 +446,35 @@
   @apply ml-auto;
 }
 
-/* The unsaved-changes marker: muted text, not a badge — it's a state, not an
-   alert, and a chip would compete with the Save button it refers to.
+/* The unsaved-changes marker: a small worn-gold square and label just left
+   of Cancel, the same `warning` tone the app uses for dirty git state.
  *
- * Positioned, not laid out: as a flex sibling it widened the right-hand group,
- * and the search field's `margin-inline: auto` re-centred it in the smaller
- * space — the field slid sideways the moment you typed. Out of flow, the
- * header's flex sizing never changes and the marker lands in space that was
- * already empty. `right` is measured from the row's edge to Cancel's left
- * edge, so the marker ends just left of the buttons. */
+ * In flow, as the first item of the right-hand group: it takes the group's
+ * `margin-left: auto`, so appearing grows the group leftwards into free space
+ * and never moves Cancel or Save. The search field doesn't move either: its
+ * own `margin-right: auto` only shares the leftover space. */
 .unsaved {
-  @apply text-muted text-sub;
-  position: absolute;
-  right: var(--settings-actions-width);
-  pointer-events: none;
+  @apply inline-flex items-center gap-1.5;
+  margin-left: auto;
+  color: var(--color-warning);
+  font-size: var(--text-caption);
   white-space: nowrap;
-  /* Fades in as it appears: the marker is the loudest "something is different"
-     cue in the header, and popping it in at full strength while the user is
-     mid-keystroke reads as an alarm. `forwards` is irrelevant — it's removed
-     from the DOM when it isn't dirty. */
+  pointer-events: none;
   animation: unsaved-in 160ms ease-out both;
+}
+.unsaved::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+  background: currentColor;
+}
+/* Not dead: Cancel always carries `ml-auto` (`.cancelBtn`), so with the
+   marker in front of it both would have an auto left margin, split the free
+   space between them, and the marker would float mid-header. Zeroing
+   Cancel's margin while the marker leads the group keeps them together. */
+.unsaved + .cancelBtn {
+  margin-left: 0;
 }
 
 @keyframes unsaved-in {
@@ -242,10 +488,10 @@
   }
 }
 
-/* Narrow headers can't fit the marker between the search field and the
-   buttons; rather than overlap either, it goes away — Save and Cancel are the
+/* Narrow headers can't fit the marker beside the search field and the
+   buttons; rather than squeeze either, it goes away. Save and Cancel are the
    feedback that matters, and the marker is supplementary. */
-@media (max-width: 1180px) {
+@media (max-width: 760px) {
   .unsaved {
     display: none;
   }
@@ -259,17 +505,6 @@
   }
 }
 
-/* The header row: the positioning context for the unsaved marker. */
-.titleRow {
-  position: relative;
-  /* Cancel's rendered width plus the `gap-3` before Save. An estimate is fine
-     as long as it errs small: the marker is out of flow, so a value that is
-     too big only parks it further from the buttons (the broad version read as
-     a stray label floating in the middle of the header), while the media
-     query below catches the case where it would run into the search field. */
-  --settings-actions-width: calc(5.25rem + 0.75rem);
-}
-
 .checkIcon {
   animation: check-pop 300ms ease-out;
 }
@@ -281,22 +516,40 @@
   @apply flex items-center gap-2;
 }
 
+/* The sound picker and its preview button: the select fills the control
+   column like every other select, with the button beside it. */
 .soundRow {
   @apply flex items-center gap-2;
+  width: 100%;
 }
-
 .soundRow select {
   flex: 1;
 }
 
-/* Diagnostics action at the bottom of the form: a button plus its hint,
-   visually separated from the preferences above since it doesn't change
-   anything. Its own divider is the `.diagnostics` half of the
-   `.githubSection > h3, .diagnostics` rule further down, so the GitHub
-   section after it (which divides with its own `h3`) spaces out identically. */
+/* Non-field content inside a card (the diagnostics action): the same
+   two-column geometry and row divider as `.field`, so it lines up with the
+   settings around it. Placement is explicit for the same reason as `.field`
+   above. */
 .diagnostics {
-  @apply flex flex-col items-start gap-1;
-  margin-top: 4px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--settings-control-col);
+  align-items: center;
+  column-gap: var(--settings-col-gap, 24px);
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--color-border);
+  margin: 0;
+}
+/* Like `.field:last-child`: the card's own border closes the last row, so a
+   divider here drew a second line just above the card's bottom edge. */
+.diagnostics:last-child {
+  border-bottom: 0;
+}
+.diagnostics .fieldLabel :global(h3) {
+  color: var(--color-text);
+  font-size: var(--text-sub);
+  font-weight: 500;
+  line-height: 20px;
+  margin: 0;
 }
 
 /* Outlined button, the same affordance as the other bordered actions in this
@@ -315,41 +568,68 @@
   margin-right: 6px;
 }
 
-/* The GitHub section: a state row + actions + hint. Colocated because only
-   this form renders it (the shared `.hint`/`.warn` copy still comes from the
-   global sheet). */
+/* The GitHub row: a two-column settings row (name + explanation | live state
+   and its action), the same geometry as the field rows above and below it. */
 .githubSection {
-  @apply flex flex-col gap-2;
-}
-.githubSection > h3,
-.diagnostics {
-  padding-top: 16px;
-  border-top: 1px solid var(--color-border);
-}
-
-.statusRow {
-  @apply m-0 flex items-start gap-2 text-body;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--settings-control-col);
+  align-items: center;
+  column-gap: var(--settings-col-gap, 24px);
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--color-border);
+  margin: 0;
 }
 
-/* The description and the version badge, on one baseline-aligned row: the
-   sentence takes the room and the version sits at the far right, instead of
-   trailing the sentence and changing the row's shape as the text length does. */
-.statusLine {
-  @apply flex min-w-0 flex-1 items-center gap-2;
+.githubStatus {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
 }
 
-.statusVersion {
-  @apply ml-auto shrink-0;
-  align-self: center;
+/* The verdict as a tinted chip. Green when `gh` is usable, warning-toned when
+   something needs fixing, so the state reads before the words do. */
+.githubChipOk,
+.githubChipProblem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-label);
+  font-weight: 500;
+  line-height: 1;
+}
+.githubChipOk {
+  color: var(--color-success);
+  background: color-mix(in srgb, var(--color-success) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-success) 35%, transparent);
+}
+.githubChipProblem {
+  color: var(--color-warning);
+  background: color-mix(in srgb, var(--color-warning) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 35%, transparent);
 }
 
-.statusRow svg {
-  margin-top: 2px;
-  flex-shrink: 0;
+/* What's wrong and how to fix it, when `gh` isn't usable: a sentence, so the
+   body face, not the version line's monospace. */
+.githubFix {
+  color: var(--color-muted);
+  font-size: var(--text-caption);
+  line-height: 1.4;
 }
 
-.statusActions {
-  @apply flex items-center gap-3;
+/* The line under the chip when `gh` is healthy: which `gh` answered, as
+   `gh <version> · <path>`, in monospace. */
+.githubDetail {
+  color: var(--color-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .sectionLink {
@@ -358,4 +638,141 @@
 
 .sectionLink:hover {
   @apply text-text;
+}
+
+/* A narrow window can't afford a nav column beside the content: put the
+   section names across the top as a scrolling row instead. */
+@media (max-width: 720px) {
+  .body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .body > nav {
+    position: static;
+  }
+  .navList {
+    flex-direction: row;
+    overflow-x: auto;
+    gap: 4px;
+  }
+  .navItem {
+    width: auto;
+    white-space: nowrap;
+  }
+}
+/* Too narrow for a 280px control beside the label: stack them. */
+@media (max-width: 560px) {
+  .field,
+  .githubSection,
+  .diagnostics {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 8px;
+  }
+  /* One column: the control moves under the label, and any note under that.
+     The rows have to be reassigned explicitly — leaving `.fieldControl` in
+     row 1 would stack it on top of the label. */
+  .fieldControl,
+  .githubStatus {
+    grid-column: 1;
+    grid-row: 2;
+    justify-content: flex-start;
+  }
+  .fieldNote {
+    grid-row: 3;
+  }
+  .inlineFields {
+    justify-content: flex-start;
+  }
+}
+
+/* Checkboxes: the native control, tinted with the accent instead of the
+   browser's blue, and sized to sit on the row's centre line. */
+:global(#settings-pane) input[type="checkbox"] {
+  accent-color: var(--color-primary);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: 0 0 auto;
+}
+
+/* The one-line caveat under a toggle that is on. Deliberately not a bordered
+   box: it is a note, not an alert, and a box here competes with the row. */
+.onWarning {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 4px;
+  color: #e0705f;
+  font-size: var(--text-caption);
+  line-height: 1.3;
+}
+.onWarning > :global(svg) {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+.onWarning :global(code) {
+  border: 0;
+  background: none;
+  padding: 0;
+  /* The flag itself in the text colour, so the literal you'd type stands out
+     from the red sentence around it. */
+  color: var(--color-text);
+  font-size: 0.92em;
+  white-space: normal;
+}
+
+/* Small numeric fields with a unit after them, instead of a full-width box.
+   The spinner arrows are hidden: they are fiddly at this size and the value
+   is typed. */
+.inlineFields {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  justify-content: flex-end;
+  width: 100%;
+}
+/* The global `#settings-pane label` rule stacks a caption above its control;
+   these inline labels are the opposite (caption beside a small field), so the
+   direction is reset explicitly. */
+/* Number fields (font size, scrollback) start at the control column's left
+   edge, the same edge the full-width inputs and selects above them start on,
+   so the column reads as one straight line. Toggle clusters (auto-stop) keep
+   the right alignment, with the other checkboxes. */
+.inlineFieldsStart {
+  justify-content: flex-start;
+}
+.inlineField {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-muted);
+  font-size: var(--text-sub);
+  white-space: nowrap;
+}
+.inlineField input[type="number"] {
+  width: 62px;
+  min-width: 52px;
+  max-width: 72px;
+  text-align: center;
+  padding: 4px 6px;
+}
+.unit {
+  color: var(--color-muted);
+}
+:global(#settings-pane) input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+:global(#settings-pane) input[type="number"]::-webkit-outer-spin-button,
+:global(#settings-pane) input[type="number"]::-webkit-inner-spin-button {
+  appearance: none;
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* Command and path values are identifiers, not prose. */
+:global(#settings-pane) input:global(.settings-mono) {
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
 }
