@@ -353,6 +353,7 @@ bump type *flags:
 # Point the Homebrew cask at the dmg `just bundle` just built and publish it to
 # the tap. Run AFTER uploading the dmg to the GitHub release: the cask's sha256
 # is computed from the local artifact, so the two must be the same bytes.
+# `just release-cask --no-push` stops short of the push.
 # See scripts/release-cask.sh.
-release-cask:
-    ./scripts/release-cask.sh
+release-cask *args:
+    ./scripts/release-cask.sh {{args}}

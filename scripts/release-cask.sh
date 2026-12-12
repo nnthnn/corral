@@ -21,6 +21,7 @@
 #
 # Flags:
 #   --no-push   write and commit the cask, but leave the push to you
+#               (`just release-cask --no-push`, or ./scripts/release-cask.sh --no-push)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -54,18 +55,59 @@ dmg="$DMG/Corral_${version}_aarch64.dmg"
 sha="$(shasum -a 256 "$dmg" | awk '{print $1}')"
 [[ -n "$sha" ]] || fail "could not hash $dmg"
 
-# The dmg has to be on the release already, or the cask ships a dead URL. Check
-# by hash too: a rebuilt dmg at the same version has different bytes, and the
-# released asset is the only thing users will actually download.
-command -v gh >/dev/null || fail "gh is required"
-tag="v$version"
-if ! gh release view "$tag" --repo "$TAP_OWNER/corral" --json assets \
-    --jq '.assets[].name' 2>/dev/null | grep -qx "$(basename "$dmg")"; then
-  fail "$(basename "$dmg") is not on release $tag yet — upload it first"
-fi
-
+# The scratch dir is created up front because the gh probe below needs a place
+# to keep gh's stderr, so its failure can be reported instead of discarded.
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
+
+# The dmg has to be on the release already, or the cask ships a dead URL. Check
+# by hash too: a rebuilt dmg at the same version has different bytes, and the
+# released asset is the only thing users will actually download — so a local
+# file that merely shares the asset's *name* would make every install fail with
+# "SHA256 mismatch", which reads as a corrupt download.
+command -v gh >/dev/null || fail "gh is required"
+tag="v$version"
+asset="$(basename "$dmg")"
+# `digest` is "sha256:<hex>" (or null on a release gh didn't populate one for),
+# so ask for "name<TAB>digest" pairs and match the name here rather than
+# building a jq select with an interpolated name.
+if ! probe_out="$(gh release view "$tag" --repo "$TAP_OWNER/corral" --json assets \
+    --jq '.assets[] | "\(.name)\t\(.digest // "")"' 2>&1)"; then
+  # Don't fold this into the "upload it first" message below: a failed auth,
+  # a rate limit or a missing release all look identical to a missing asset
+  # once gh's output is discarded, and telling the user to re-upload a dmg
+  # that is already there sent them nowhere. `workdir` is created before this
+  # point. Capture stdout and stderr together so gh's message is reported
+  # whatever stream it chose.
+  fail "could not read the assets of release $tag: ${probe_out:-gh printed nothing}"
+fi
+asset_meta="$probe_out"
+# Command substitution strips trailing newlines, so an empty listing arrives
+# here as the empty string. Say so explicitly: gh exiting 0 with no rows (a
+# release with no assets) is different from a listing that lacks our asset,
+# and only the latter should send the user to `gh release upload`.
+[[ -n "$asset_meta" ]] || fail "release $tag has no assets; upload $asset first"
+# awk exits 0 whether or not it matched, so ask it to say which case it was.
+match_line="$(printf '%s\n' "$asset_meta" | awk -F'\t' -v n="$asset" '
+  $1 == n { print "found:" $2; hit = 1; exit }
+  END { if (!hit) print "missing" }')"
+case "$match_line" in
+  missing) fail "$asset is not on release $tag yet — upload it first" ;;
+  *) released="${match_line#found:}" ;;
+esac
+# `released` is "sha256:<hex>". A blank digest (release or gh predating GitHub
+# populating it) means the hash can't be confirmed; that's a warning, not a
+# reason to block the release.
+if [[ -z "$released" ]]; then
+  echo "warning: release $tag has no digest for $asset; cannot confirm it matches the local dmg" >&2
+elif [[ "$released" == "sha256:$sha" ]]; then
+  echo "release $tag: $asset matches the local dmg"
+else
+  fail "$asset on release $tag has a different hash than the local dmg
+  local:    $sha
+  released: ${released#sha256:}
+Re-upload the local dmg (gh release upload $tag --clobber <file>) or rebuild."
+fi
 
 if gh repo view "$TAP_SLUG" >/dev/null 2>&1; then
   gh repo clone "$TAP_SLUG" "$workdir/tap" -- --quiet
@@ -82,8 +124,7 @@ cask "corral" do
   version "$version"
   sha256 "$sha"
 
-  url "https://github.com/$TAP_OWNER/corral/releases/download/v#{version}/Corral_#{version}_aarch64.dmg",
-      verified: "github.com/$TAP_OWNER/corral/"
+  url "https://github.com/$TAP_OWNER/corral/releases/download/v#{version}/Corral_#{version}_aarch64.dmg"
   name "Corral"
   desc "Run parallel coding-agent sessions, each in its own git worktree"
   homepage "https://github.com/$TAP_OWNER/corral"
@@ -112,8 +153,37 @@ the "unidentified developer" gate that the .dmg attached to a release hits (the
 macOS build is ad-hoc signed, not notarized). Apple Silicon only.
 README
 
+# Catch a malformed stanza here, where the file is still generated, rather than
+# after a user runs `brew doctor`. Note what this does and doesn't cover: it
+# checks the cask's RuboCop style, but it does NOT catch deprecated DSL keys —
+# `verified:` in the url stanza is a runtime `odeprecated` warning, not a style
+# offense, and a cask carrying it passes `brew style` clean (verified against
+# Homebrew on macOS). The template below is the only thing keeping that
+# parameter out.
+if command -v brew >/dev/null; then
+  # Distinguish "the cask has offenses" from "brew style itself couldn't run":
+  # a stale cask tap or a flaky network is reported as rejected-by-style
+  # otherwise, which names a malformed stanza that isn't there.
+  style_out="$workdir/brew-style.log"
+  if ! (cd "$workdir/tap" && brew style Casks/corral.rb) >"$style_out" 2>&1; then
+    cat "$style_out" >&2
+    # RuboCop reports each offense as "path:line:col: Severity: [Cop]". Only
+    # that means the cask is bad; anything else (a message about fetching the
+    # cask tap, a Ruby exception, a timeout) is brew failing to run at all.
+    if grep -qE '^[^:]+:[0-9]+:[0-9]+: [A-Z]: ' "$style_out"; then
+      fail "brew style rejected the generated cask; not publishing it"
+    fi
+    fail "brew style could not run (network or tap problem?); not publishing"
+  fi
+else
+  echo "note: brew not found, skipping the brew style check" >&2
+fi
+
 cd "$workdir/tap"
-if git diff --quiet && git diff --cached --quiet; then
+# `git diff` alone ignores untracked files, so a first run against a brand-new
+# tap (cask and README never committed) looked "already up to date" and exited
+# 0 having committed nothing. Status porcelain sees new files too.
+if [[ -z "$(git status --porcelain --untracked-files=all)" ]]; then
   echo "cask already at $version ($sha)"
 else
   git add Casks/corral.rb README.md
