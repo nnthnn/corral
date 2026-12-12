@@ -1291,7 +1291,11 @@ describe("SettingsPanel", () => {
       fireEvent.click(integrations);
     });
     scrollTo(1500);
+    // Still inside the settle window: these events are the jump animating,
+    // not the reader, so they must not hand the highlight back yet. Without
+    // this assertion the test passes whether or not the settle check exists.
     scrollTo(1600);
+    expect(integrations).toHaveAttribute("aria-current", "location");
     await act(settle);
     expect(integrations).toHaveAttribute("aria-current", "location");
 
