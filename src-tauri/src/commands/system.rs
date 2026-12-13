@@ -81,7 +81,9 @@ fn init_notification_bundle(app: &tauri::AppHandle) {
 /// round trip to the notification daemon, and a non-`async` command body runs
 /// inline on the GTK main thread — so a wedged or busy daemon (config reload,
 /// rate limiting, several sessions finishing a turn at once) froze the whole
-/// window, not just the toast. Only the send moves: the error is flattened to a
+/// window, not just the toast. macOS needed nothing: its `show()` only clones
+/// the notification, and the actual post already happens on the action thread
+/// below (or in `Drop`). Only the send moves: the error is flattened to a
 /// `String` inside the closure so no `notify_rust::Error` has to cross a thread
 /// boundary, `init_notification_bundle` stays here (it's a cheap once-per-
 /// process initialiser, and its macOS `set_application` lookup is not

@@ -480,9 +480,15 @@ see: matching was a plain substring, so killing session `abc` also killed
   costs more than the work). The `browser_*` window commands are a third
   case: `browser_ui_ready`/`browser_ui_bounds`/`browser_refresh_titles` are
   `async` + `spawn_blocking` because their bodies have to wait on the webview
-  (see the `getter!` note below). Synchronous **and still wrong** — next
-  candidates, all of which do real I/O inline: none left from the
-  2026-11-26 sweep; add one here when you find the next.
+  (see the `getter!` note below). Synchronous **and still wrong**, all doing
+  real I/O inline on the main thread but each cheap and off any tight path:
+  `project_icon` (icon-directory scan + `fs::read` + base64 up to
+  `MAX_ICON_BYTES`, an animated GIF can be ~1 MB), `save_project_settings`
+  and `rerun_provision` (a whole-file `projects.json` read, the latter via
+  `project_settings::get`), and `start_run` (that read plus, when the command
+  changed, a locked read-modify-write). All four are per-gesture, not
+  per-event, so none freezes a loop; convert them if one starts being called
+  from a watcher or a list. Add the next one here when you find it.
   **Already fixed** (do not re-list them here): `revert_file`, `memory_usage`,
   `resolve_run_command` and `list_run_targets` are `async` +
   `spawn_blocking` — DEV-58 / DEV-62 / DEV-59, the last two because run

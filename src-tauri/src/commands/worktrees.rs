@@ -217,6 +217,22 @@ pub async fn read_worktree_file(
 /// Also drops the worktree's cached [`crate::files_cache::FilesIndexCache`]
 /// entry: this is what the watcher calls when git metadata changes, and the
 /// Files tree's tracked/untracked/ignored split is derived from exactly that.
+///
+/// `git::status` runs first and unbracketed, and the invalidate is a separate
+/// short lock afterwards. That order matters because `list_worktree_dir`
+/// holds the same mutex for the whole `FilesIndex::load` (a full `git` scan
+/// of the worktree). Invalidate-first made the loss window — the stretch
+/// where a rebuild would re-insert an index built from the *old* tree,
+/// defeating the point of this call — span that scan's duration; last, the
+/// window is just the status scan, which reads nothing from the cache.
+/// Rebuilding between the two only costs a wasted load. Each lock is now
+/// held for a map lookup either way.
+///
+/// What this does *not* remove is the race with an expand already in flight:
+/// a `get_or_build` that started before the invalidate can still insert a
+/// stale index after it, and the watcher has no "a git change just landed"
+/// marker to retry against. That window is the load's own duration and ends
+/// that way whether the invalidate comes first or last.
 #[tauri::command]
 pub async fn refresh_worktree_status(
     cache: tauri::State<'_, crate::files_cache::FilesIndexCache>,
@@ -227,8 +243,9 @@ pub async fn refresh_worktree_status(
     let cache = cache.inner().clone();
     let key = corral_core::agent_session::key(&project, &feature);
     tauri::async_runtime::spawn_blocking(move || {
+        let status = corral_core::git::status(&path).ok();
         cache.invalidate(&key);
-        corral_core::git::status(&path).ok()
+        status
     })
     .await
     .map_err(|e| e.to_string())
