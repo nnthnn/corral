@@ -76,8 +76,20 @@ fn init_notification_bundle(app: &tauri::AppHandle) {
 /// stack of them. `None` means the platform can't do that — macOS'
 /// `notify_rust` has no notion of a replaceable notification — and the
 /// frontend then suppresses the follow-up rather than posting a second one.
+///
+/// `async` + `spawn_blocking`: on Linux `Notification::show` is a blocking DBus
+/// round trip to the notification daemon, and a non-`async` command body runs
+/// inline on the GTK main thread — so a wedged or busy daemon (config reload,
+/// rate limiting, several sessions finishing a turn at once) froze the whole
+/// window, not just the toast. macOS needed nothing: its `show()` only clones
+/// the notification, and the actual post already happens on the action thread
+/// below (or in `Drop`). Only the send moves: the error is flattened to a
+/// `String` inside the closure so no `notify_rust::Error` has to cross a thread
+/// boundary, `init_notification_bundle` stays here (it's a cheap once-per-
+/// process initialiser, and its macOS `set_application` lookup is not
+/// thread-specific), and the action-waiting thread is still spawned after.
 #[tauri::command]
-pub fn send_notification(
+pub async fn send_notification(
     app: tauri::AppHandle,
     title: String,
     body: String,
@@ -87,10 +99,38 @@ pub fn send_notification(
     #[cfg(target_os = "macos")]
     init_notification_bundle(&app);
 
+    let (key, handle) = tauri::async_runtime::spawn_blocking(move || {
+        show_notification(&title, &body, icon.as_deref(), replace_key.as_deref())
+    })
+    .await
+    .map_err(|e| format!("failed to show notification: {e}"))??;
+
+    let app = app.clone();
+    std::thread::spawn(move || {
+        handle.wait_for_action(|action| {
+            if action == "default" {
+                focus_main_window(&app);
+            }
+        });
+    });
+
+    Ok(key)
+}
+
+/// Builds and shows the banner on the calling thread. Split out of
+/// `send_notification` so the blocking send runs inside `spawn_blocking`.
+/// Returns the server-assigned replaceable id (Linux only) together with the
+/// handle whose `wait_for_action` the caller parks on a thread.
+fn show_notification(
+    title: &str,
+    body: &str,
+    icon: Option<&str>,
+    replace_key: Option<&str>,
+) -> Result<(Option<String>, notify_rust::NotificationHandle), String> {
     let mut notification = notify_rust::Notification::new();
-    notification.summary(&title);
-    notification.body(&body);
-    if let Some(icon) = icon.as_deref() {
+    notification.summary(title);
+    notification.body(body);
+    if let Some(icon) = icon {
         notification.icon(icon);
     }
     // "default" is the action the notification daemon fires when the body is
@@ -105,7 +145,7 @@ pub fn send_notification(
     // caller and is deliberately ignored (the alert posts as a new banner)
     // rather than failing the whole notification.
     #[cfg(target_os = "linux")]
-    if let Some(key) = replace_key.as_deref().and_then(|k| k.parse::<u32>().ok()) {
+    if let Some(key) = replace_key.and_then(|k| k.parse::<u32>().ok()) {
         notification.id(key);
     }
     #[cfg(not(target_os = "linux"))]
@@ -121,16 +161,7 @@ pub fn send_notification(
     #[cfg(not(target_os = "linux"))]
     let key = None;
 
-    let app = app.clone();
-    std::thread::spawn(move || {
-        handle.wait_for_action(|action| {
-            if action == "default" {
-                focus_main_window(&app);
-            }
-        });
-    });
-
-    Ok(key)
+    Ok((key, handle))
 }
 
 /// Sets the application icon's badge (the red counter dot next to the Dock
@@ -226,8 +257,19 @@ fn focus_main_window(app: &tauri::AppHandle) {
 /// its path, so it can be inserted into a terminal as a real file path (the
 /// same way an OS-level file drop is handled) instead of trying to push raw
 /// image bytes through a terminal keystroke.
+///
+/// `async` + `spawn_blocking`: Ctrl+V is an interactive path, and the PNG
+/// encode + write + stale-file sweep otherwise ran inline on the GTK main
+/// thread — the same thread that has to repaint the terminal. The body lives
+/// in `write_pasted_image` so tests can call it directly.
 #[tauri::command]
-pub fn save_pasted_image(bytes: Vec<u8>) -> Result<String, String> {
+pub async fn save_pasted_image(bytes: Vec<u8>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || write_pasted_image(&bytes))
+        .await
+        .map_err(|e| format!("failed to save pasted image: {e}"))?
+}
+
+fn write_pasted_image(bytes: &[u8]) -> Result<String, String> {
     cleanup_stale_temp_files_in(
         &std::env::temp_dir(),
         "corral-paste-",
@@ -241,7 +283,7 @@ pub fn save_pasted_image(bytes: Vec<u8>) -> Result<String, String> {
         .str_err()?
         .as_nanos();
     let path = std::env::temp_dir().join(format!("corral-paste-{nanos}.png"));
-    std::fs::write(&path, &bytes).str_err()?;
+    std::fs::write(&path, bytes).str_err()?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -249,8 +291,17 @@ pub fn save_pasted_image(bytes: Vec<u8>) -> Result<String, String> {
 /// temp file and returns its path, so "Add to chat" can hand it to the agent
 /// as a referenced file — same reasoning as `save_pasted_image` — instead of
 /// pasting the whole thing inline and flooding the terminal with text.
+///
+/// `async` + `spawn_blocking` for the same reason as `save_pasted_image`: it
+/// sits on the interactive "Add to chat" path.
 #[tauri::command]
-pub fn save_text_attachment(text: String) -> Result<String, String> {
+pub async fn save_text_attachment(text: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || write_text_attachment(&text))
+        .await
+        .map_err(|e| format!("failed to save text attachment: {e}"))?
+}
+
+fn write_text_attachment(text: &str) -> Result<String, String> {
     cleanup_stale_temp_files_in(
         &std::env::temp_dir(),
         "corral-attach-",
@@ -578,7 +629,8 @@ pub async fn open_terminal(path: String, terminal_command: String) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::{
-        cleanup_stale_temp_files_in, is_zed, save_pasted_image, save_text_attachment, terminal_args,
+        cleanup_stale_temp_files_in, is_zed, terminal_args, write_pasted_image,
+        write_text_attachment,
     };
     #[cfg(target_os = "macos")]
     use super::{macos_terminal_app, macos_terminal_executable};
@@ -756,8 +808,8 @@ mod tests {
     #[test]
     fn save_pasted_image_writes_bytes_to_a_unique_temp_path() {
         let bytes = vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4];
-        let path1 = save_pasted_image(bytes.clone()).unwrap();
-        let path2 = save_pasted_image(bytes.clone()).unwrap();
+        let path1 = write_pasted_image(&bytes).unwrap();
+        let path2 = write_pasted_image(&bytes).unwrap();
 
         assert_ne!(path1, path2, "each paste should get a unique filename");
         assert_eq!(std::fs::read(&path1).unwrap(), bytes);
@@ -769,8 +821,8 @@ mod tests {
 
     #[test]
     fn save_text_attachment_writes_text_to_a_unique_temp_path() {
-        let path1 = save_text_attachment("log line 1".to_string()).unwrap();
-        let path2 = save_text_attachment("log line 2".to_string()).unwrap();
+        let path1 = write_text_attachment("log line 1").unwrap();
+        let path2 = write_text_attachment("log line 2").unwrap();
 
         assert_ne!(path1, path2, "each attach should get a unique filename");
         assert_eq!(std::fs::read_to_string(&path1).unwrap(), "log line 1");

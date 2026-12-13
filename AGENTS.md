@@ -480,14 +480,25 @@ see: matching was a plain substring, so killing session `abc` also killed
   costs more than the work). The `browser_*` window commands are a third
   case: `browser_ui_ready`/`browser_ui_bounds`/`browser_refresh_titles` are
   `async` + `spawn_blocking` because their bodies have to wait on the webview
-  (see the `getter!` note below). Synchronous **and still wrong** — next
-  candidates, all of which do real I/O inline: `branch_changes`, `file_diff`,
-  `list_worktree_dir`, `read_worktree_file`, `send_notification` (blocking
-  DBus), `save_pasted_image`, `save_text_attachment`.
+  (see the `getter!` note below). Synchronous **and still wrong**, all doing
+  real I/O inline on the main thread but each cheap and off any tight path:
+  `project_icon` (icon-directory scan + `fs::read` + base64 up to
+  `MAX_ICON_BYTES`, an animated GIF can be ~1 MB), `save_project_settings`
+  and `rerun_provision` (a whole-file `projects.json` read, the latter via
+  `project_settings::get`), and `start_run` (that read plus, when the command
+  changed, a locked read-modify-write). All four are per-gesture, not
+  per-event, so none freezes a loop; convert them if one starts being called
+  from a watcher or a list. Add the next one here when you find it.
   **Already fixed** (do not re-list them here): `revert_file`, `memory_usage`,
   `resolve_run_command` and `list_run_targets` are `async` +
   `spawn_blocking` — DEV-58 / DEV-62 / DEV-59, the last two because run
-  detection now shells out to `cargo metadata`.
+  detection now shells out to `cargo metadata`. DEV-57 / DEV-60 / DEV-61
+  finished the sweep: `branch_changes`, `file_diff`, `list_worktree_dir`,
+  `read_worktree_file`, `send_notification` (the blocking DBus/Linux
+  `show()` call now runs inside `spawn_blocking`, with only the action-waiting
+  thread still spawned afterwards), `save_pasted_image` and
+  `save_text_attachment` (the last two keep a synchronous `write_*` helper so
+  their unit tests don't need a runtime).
 - **Clearing per-worktree state goes through
   `worktree::clear_worktree_state(keys)`.** All three stores (session ids,
   notes, titles) have to be cleared together — `remove` and project removal

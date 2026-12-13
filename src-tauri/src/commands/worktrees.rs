@@ -78,13 +78,23 @@ pub fn dismiss_review_finding(project: String, feature: String, id: String) -> R
         .str_err()
 }
 
+/// Every file this branch changed relative to its base, for the Changes pane.
+///
+/// `async` + `spawn_blocking` for the same reason as `list_worktrees`:
+/// `branch_changes` shells out to `git` several times (diff, numstat, log)
+/// against the base, which must not run inline on the GTK main thread — on a
+/// large worktree it froze the whole window, not just the pane waiting.
 #[tauri::command]
-pub fn branch_changes(
+pub async fn branch_changes(
     project: String,
     feature: String,
 ) -> Result<corral_core::git::BranchChanges, String> {
-    let path = resolve(&project, &feature)?;
-    corral_core::git::branch_changes(&path).str_err()
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = resolve(&project, &feature)?;
+        corral_core::git::branch_changes(&path).str_err()
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// What a code review of this worktree covers: the branch the diff is taken
@@ -117,10 +127,17 @@ pub fn is_image_file(path: String) -> bool {
     corral_core::files::is_image_path(&path)
 }
 
+/// One file's diff text. `async` + `spawn_blocking` because clicking through
+/// the Changes list fires this per row, and each call is a `git diff`
+/// subprocess — inline on the GTK main thread that meant every click stuttered.
 #[tauri::command]
-pub fn file_diff(project: String, feature: String, path: String) -> Result<String, String> {
-    let wt = resolve(&project, &feature)?;
-    corral_core::git::file_diff(&wt, &path).str_err()
+pub async fn file_diff(project: String, feature: String, path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let wt = resolve(&project, &feature)?;
+        corral_core::git::file_diff(&wt, &path).str_err()
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Discard uncommitted changes to a single file (restoring it to `HEAD`, or
@@ -168,14 +185,21 @@ pub async fn list_worktree_dir(
     .map_err(|e| e.to_string())?
 }
 
+/// One file's contents for the File tab / diff viewer.
+/// `async` + `spawn_blocking`: the read walks in from a user gesture and can
+/// be a large file, so it belongs off the GTK main thread like the rest.
 #[tauri::command]
-pub fn read_worktree_file(
+pub async fn read_worktree_file(
     project: String,
     feature: String,
     path: String,
 ) -> Result<corral_core::files::FileContent, String> {
-    let wt = resolve(&project, &feature)?;
-    corral_core::files::read_file(&wt, &path).str_err()
+    tauri::async_runtime::spawn_blocking(move || {
+        let wt = resolve(&project, &feature)?;
+        corral_core::files::read_file(&wt, &path).str_err()
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Re-fetches just one worktree's `GitStatus` — the lightweight counterpart
@@ -193,6 +217,22 @@ pub fn read_worktree_file(
 /// Also drops the worktree's cached [`crate::files_cache::FilesIndexCache`]
 /// entry: this is what the watcher calls when git metadata changes, and the
 /// Files tree's tracked/untracked/ignored split is derived from exactly that.
+///
+/// `git::status` runs first and unbracketed, and the invalidate is a separate
+/// short lock afterwards. That order matters because `list_worktree_dir`
+/// holds the same mutex for the whole `FilesIndex::load` (a full `git` scan
+/// of the worktree). Invalidate-first made the loss window — the stretch
+/// where a rebuild would re-insert an index built from the *old* tree,
+/// defeating the point of this call — span that scan's duration; last, the
+/// window is just the status scan, which reads nothing from the cache.
+/// Rebuilding between the two only costs a wasted load. Each lock is now
+/// held for a map lookup either way.
+///
+/// What this does *not* remove is the race with an expand already in flight:
+/// a `get_or_build` that started before the invalidate can still insert a
+/// stale index after it, and the watcher has no "a git change just landed"
+/// marker to retry against. That window is the load's own duration and ends
+/// that way whether the invalidate comes first or last.
 #[tauri::command]
 pub async fn refresh_worktree_status(
     cache: tauri::State<'_, crate::files_cache::FilesIndexCache>,
@@ -203,8 +243,9 @@ pub async fn refresh_worktree_status(
     let cache = cache.inner().clone();
     let key = corral_core::agent_session::key(&project, &feature);
     tauri::async_runtime::spawn_blocking(move || {
+        let status = corral_core::git::status(&path).ok();
         cache.invalidate(&key);
-        corral_core::git::status(&path).ok()
+        status
     })
     .await
     .map_err(|e| e.to_string())
