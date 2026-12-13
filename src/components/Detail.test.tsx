@@ -100,7 +100,7 @@ describe("Detail", () => {
       },
     };
     render(<Detail wt={merged} />);
-    expect(screen.getByText("Merged into main.")).toBeInTheDocument();
+    expect(screen.getByText("Merged into base.")).toBeInTheDocument();
     expect(screen.queryByText("No agent in this pen.")).not.toBeInTheDocument();
     fireEvent.click(screen.getByText("Remove"));
     await waitFor(() => expect(useStore.getState().deleteTarget).toBeTruthy());
@@ -130,7 +130,7 @@ describe("Detail", () => {
       },
     };
     render(<Detail wt={mergedButDirty} />);
-    expect(screen.queryByText("Merged into main.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Merged into base.")).not.toBeInTheDocument();
     expect(screen.getByText("No agent in this pen.")).toBeInTheDocument();
   });
 
@@ -176,7 +176,7 @@ describe("Detail", () => {
       },
     };
     render(<Detail wt={mergedViaGithub} />);
-    expect(screen.getByText("Merged into main.")).toBeInTheDocument();
+    expect(screen.getByText("Merged into base.")).toBeInTheDocument();
   });
 
   it("offers Remove for a poll-reported merge when no live record answers", () => {
@@ -220,7 +220,7 @@ describe("Detail", () => {
       },
     };
     render(<Detail wt={mergedPollOnly} />);
-    expect(screen.getByText("Merged into main.")).toBeInTheDocument();
+    expect(screen.getByText("Merged into base.")).toBeInTheDocument();
     expect(screen.getByText("Remove")).toBeInTheDocument();
   });
 
@@ -267,7 +267,7 @@ describe("Detail", () => {
       ]),
     });
     render(<Detail wt={selected} />);
-    expect(screen.getByText("Merged into main.")).toBeInTheDocument();
+    expect(screen.getByText("Merged into base.")).toBeInTheDocument();
   });
 
   it("does not read a merged verdict from the poll's pr_state once a record says it's open", () => {
@@ -322,7 +322,7 @@ describe("Detail", () => {
       },
     };
     render(<Detail wt={reopenedWt} />);
-    expect(screen.queryByText("Merged into main.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Merged into base.")).not.toBeInTheDocument();
     expect(screen.getByText("No agent in this pen.")).toBeInTheDocument();
   });
 
@@ -367,7 +367,7 @@ describe("Detail", () => {
       },
     };
     render(<Detail wt={mergedWt} />);
-    expect(screen.getByText("Merged into main.")).toBeInTheDocument();
+    expect(screen.getByText("Merged into base.")).toBeInTheDocument();
   });
 
   it("does not claim merged for a remote worktree that is only locally an ancestor (DEV-66)", () => {
@@ -400,7 +400,7 @@ describe("Detail", () => {
       },
     };
     render(<Detail wt={remoteLocallyMerged} />);
-    expect(screen.queryByText("Merged into main.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Merged into base.")).not.toBeInTheDocument();
     expect(screen.getByText("No agent in this pen.")).toBeInTheDocument();
   });
 
@@ -439,7 +439,7 @@ describe("Detail", () => {
       },
     };
     render(<Detail wt={mergedLocallyStalePrState} />);
-    expect(screen.getByText("Merged into main.")).toBeInTheDocument();
+    expect(screen.getByText("Merged into base.")).toBeInTheDocument();
   });
 });
 
@@ -598,5 +598,34 @@ describe("Detail briefing", () => {
       />,
     );
     expect(screen.getByText("Conflicts with base")).toBeInTheDocument();
+  });
+
+  it("briefs a merged worktree and offers only Remove", async () => {
+    const mergedPr = { ...openPr, state: "merged" as const };
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(mergedPr) }],
+      ]),
+      // The base's real name, once the branch-changes read has answered.
+      selectedId: "corral/hulling",
+      changes: { base: "main", files: [] },
+    });
+    // Merged is only ever claimed for a clean tree (`isMergeComplete`).
+    render(
+      <Detail
+        wt={{ ...briefed, status: { ...status, modified: 0, untracked: 0 } }}
+      />,
+    );
+    expect(screen.getByText("Merged into main.")).toBeInTheDocument();
+    expect(screen.getByText("Fix Settings Layout")).toBeInTheDocument();
+    expect(screen.getByText("#64")).toBeInTheDocument();
+    // What's still to land is noise once it has landed.
+    expect(screen.queryByText(/ahead of/)).not.toBeInTheDocument();
+    expect(screen.queryByText("+120")).not.toBeInTheDocument();
+    expect(screen.getByText("Nothing uncommitted")).toBeInTheDocument();
+    expect(screen.queryByText("Resume agent")).not.toBeInTheDocument();
+    expect(screen.queryByText("New session")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Remove"));
+    await waitFor(() => expect(useStore.getState().deleteTarget).toBeTruthy());
   });
 });

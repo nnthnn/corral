@@ -12,6 +12,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Trash2,
 } from "lucide-react";
 import buckBodyFront from "../assets/buck/buck-body-front.png";
 import { agentButtonLabel, startAgent } from "../lib/agent-actions";
@@ -36,34 +37,15 @@ const WRAPPER_CLASS =
   "detail absolute inset-0 flex items-center justify-center bg-bg";
 const INNER_CLASS =
   "detail-inner text-center flex flex-col items-center gap-4 max-w-90";
-const ICON_CLASS =
-  "empty-icon w-11 h-11 text-muted opacity-60 mb-1 [&>svg]:w-full [&>svg]:h-full";
 const MASCOT_CLASS = "w-32 h-32 object-contain mb-1";
 const CARD_CLASS =
   "detail-card flex flex-col items-center gap-2 px-5 py-4 rounded-md border border-border bg-transparent hover:bg-surface-2 transition-colors cursor-pointer text-body text-text";
 
-function CheckIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.5}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <circle cx="12" cy="12" r="9" />
-      <path d="M8 12.5l2.5 2.5L16 9.5" />
-    </svg>
-  );
-}
-
 /** Shown inside the agent pane, on top of `TerminalHost`, whenever the
  * selected worktree has no attached or running session — or when nothing is
  * selected at all. `AgentPane` decides *whether* to mount this; `Detail`
- * picks which of its empty states to show: nothing selected, fully merged
- * (only removal left), or plain start/resume. */
+ * picks which of its empty states to show: nothing selected, or the
+ * worktree's briefing (start/resume, or Remove once fully merged). */
 export function Detail({
   wt,
   loadingTerminal = false,
@@ -76,7 +58,6 @@ export function Detail({
    * `starting` even though `startingIds` has already cleared by then. */
   loadingTerminal?: boolean;
 }) {
-  const homeDir = useStore((s) => s.homeDir);
   const justMerged = useStore((s) =>
     wt ? s.justMergedIds.has(wtId(wt)) : false,
   );
@@ -150,41 +131,21 @@ export function Detail({
     );
   }
 
-  if (isMergeComplete(wt.status, prInfo, justMerged)) {
-    return (
-      <div className={WRAPPER_CLASS}>
-        <div className={INNER_CLASS}>
-          <div className={ICON_CLASS}>
-            <CheckIcon />
-          </div>
-          <p className="detail-title m-0 text-base font-semibold">
-            Merged into main.
-          </p>
-          <p className="detail-sub -mt-1 text-muted text-sub">
-            Handled. Clear it out.
-          </p>
-          <code className="detail-path -mt-2 text-muted text-code">
-            {shortenPath(wt.path, homeDir)}
-          </code>
-          <Button
-            variant="primary"
-            className="mt-2"
-            onClick={() => openDeleteDialog(wt)}
-          >
-            Remove
-          </Button>
-        </div>
-      </div>
-    );
-  }
-
+  // A merged worktree gets the same briefing, with its start/resume actions
+  // swapped for Remove (see `AgentBriefing`'s `merged` prop): what the work
+  // was and where it landed is the same question either way.
+  //
   // Scrolls rather than centring with `items-center`: the briefing is taller
   // than the other empty states, and a centred block taller than a short pane
   // would be clipped at both ends. `m-auto` on the block still centres it
   // whenever it fits.
   return (
     <div className="detail absolute inset-0 flex overflow-y-auto bg-bg">
-      <AgentBriefing wt={wt} starting={starting} />
+      <AgentBriefing
+        wt={wt}
+        starting={starting}
+        merged={isMergeComplete(wt.status, prInfo, justMerged)}
+      />
     </div>
   );
 }
@@ -217,7 +178,17 @@ function checksVerdict(
  * the sidebar note, and the start/resume actions. Everything here is data the
  * sidebar row, hover card and header already have — this only gathers it
  * where the user lands when they come back to a worktree. */
-function AgentBriefing({ wt, starting }: { wt: Worktree; starting: boolean }) {
+function AgentBriefing({
+  wt,
+  starting,
+  merged,
+}: {
+  wt: Worktree;
+  starting: boolean;
+  /** Fully merged (`isMergeComplete`): the same briefing, but it reports the
+   * merge and offers Remove, since nothing is left to resume. */
+  merged: boolean;
+}) {
   const id = wtId(wt);
   const homeDir = useStore((s) => s.homeDir);
   const summary = useStore((s) => s.sessions.get(id)?.last_summary ?? null);
@@ -242,6 +213,8 @@ function AgentBriefing({ wt, starting }: { wt: Worktree; starting: boolean }) {
   const prByWtId = useStore((st) => st.prByWtId);
   const prInfo = settledPrInfo(wt, prByWtId);
   const openPr = prInfo?.state === "open" ? prInfo : null;
+  const mergedPr = merged && prInfo?.state === "merged" ? prInfo : null;
+  const shownPr = openPr ?? mergedPr;
   const lead = summary
     ? { label: "Last activity", text: summarizeText(summary) }
     : // Only the branch's own commit: on a branch level with its base, the
@@ -259,9 +232,20 @@ function AgentBriefing({ wt, starting }: { wt: Worktree; starting: boolean }) {
 
   return (
     <div className="detail-inner m-auto flex w-[30rem] max-w-full flex-col gap-4 px-6 py-6 text-left">
-      <p className="detail-title m-0 text-sub text-muted">
-        No agent in this pen.
-      </p>
+      {merged ? (
+        <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sub">
+          <Check size={14} className="flex-none text-success" aria-hidden />
+          {/* `baseName`, like every other line here: the base is unknown until
+              the branch-changes read lands, and guessing "main" would be wrong
+              for a branch cut from anything else. */}
+          <span className="detail-title text-success">{`Merged into ${baseName}.`}</span>
+          <span className="detail-sub text-muted">Handled. Clear it out.</span>
+        </p>
+      ) : (
+        <p className="detail-title m-0 text-sub text-muted">
+          No agent in this pen.
+        </p>
+      )}
 
       <div className="flex flex-col gap-1.5">
         <h2 className="m-0 break-words text-[20px] font-semibold leading-tight text-text">
@@ -270,7 +254,9 @@ function AgentBriefing({ wt, starting }: { wt: Worktree; starting: boolean }) {
         <div className="flex min-w-0 items-center gap-2 font-mono text-[12px]">
           <GitBranch size={13} className="flex-none text-muted" aria-hidden />
           <span className="min-w-0 truncate text-text/80">{wt.branch}</span>
-          {s && (s.base_added > 0 || s.base_removed > 0) && (
+          {/* The delta is the work still to land, so a merged branch has none
+              worth showing (a squash merge would still report its commits). */}
+          {!merged && s && (s.base_added > 0 || s.base_removed > 0) && (
             <span className="inline-flex shrink-0 items-baseline gap-1">
               <span className="stat-add">{`+${s.base_added}`}</span>
               <span className="stat-del">{`-${s.base_removed}`}</span>
@@ -292,7 +278,10 @@ function AgentBriefing({ wt, starting }: { wt: Worktree; starting: boolean }) {
             </div>
           )}
           <ul className="m-0 flex list-none flex-col gap-2 px-3.5 py-3 text-sub">
-            {s.conflicts_with_base && (
+            {/* After a squash merge the branch keeps "conflicting" with the
+                base it already landed in, and its commits stay "ahead": both
+                are noise once merged, so only the tree's state remains. */}
+            {!merged && s.conflicts_with_base && (
               <li className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <AlertTriangle
                   size={14}
@@ -303,18 +292,20 @@ function AgentBriefing({ wt, starting }: { wt: Worktree; starting: boolean }) {
                 <span className="text-muted">Rebase to resolve.</span>
               </li>
             )}
-            <li className="flex items-center gap-2 text-text">
-              <GitCommitHorizontal
-                size={14}
-                className="flex-none text-muted"
-                aria-hidden
-              />
-              {s.commits_ahead_of_base > 0
-                ? `${s.commits_ahead_of_base} ${
-                    s.commits_ahead_of_base === 1 ? "commit" : "commits"
-                  } ahead of ${baseName}`
-                : `Level with ${baseName}`}
-            </li>
+            {!merged && (
+              <li className="flex items-center gap-2 text-text">
+                <GitCommitHorizontal
+                  size={14}
+                  className="flex-none text-muted"
+                  aria-hidden
+                />
+                {s.commits_ahead_of_base > 0
+                  ? `${s.commits_ahead_of_base} ${
+                      s.commits_ahead_of_base === 1 ? "commit" : "commits"
+                    } ahead of ${baseName}`
+                  : `Level with ${baseName}`}
+              </li>
+            )}
             {dirty > 0 ? (
               <li className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <CircleDot
@@ -343,18 +334,18 @@ function AgentBriefing({ wt, starting }: { wt: Worktree; starting: boolean }) {
                 Nothing uncommitted
               </li>
             )}
-            {openPr && (
+            {shownPr && (
               <li className="flex items-center gap-2">
-                <PrStatusBadge info={openPr} />
+                <PrStatusBadge info={shownPr} />
                 <button
                   type="button"
                   className="inline-flex cursor-pointer items-center gap-1 border-none bg-transparent p-0 font-mono text-muted hover:text-text"
-                  onClick={() => openUrl(openPr.url)}
+                  onClick={() => openUrl(shownPr.url)}
                 >
-                  #{openPr.number}
+                  #{shownPr.number}
                   <ArrowUpRight size={12} aria-hidden />
                 </button>
-                {verdict && (
+                {openPr && verdict && (
                   <span className={verdict.className}>{verdict.text}</span>
                 )}
               </li>
@@ -370,21 +361,35 @@ function AgentBriefing({ wt, starting }: { wt: Worktree; starting: boolean }) {
         </p>
       )}
 
+      {/* The path sits in the action row, beside the button that acts on that
+          folder, and truncates there (its `title` has the whole thing) rather
+          than taking a line of its own as the old centred layouts did. */}
       <div className="mt-1 flex items-center gap-2">
-        <Button
-          variant="primary"
-          className="inline-flex items-center gap-1.5"
-          disabled={starting}
-          onClick={() => startAgent(wt)}
-        >
-          {starting ? (
-            <Loader2 size={14} className="animate-spin" aria-hidden />
-          ) : (
-            <Play size={14} aria-hidden />
-          )}
-          {starting ? "Starting…" : agentButtonLabel(wt)}
-        </Button>
-        {wt.has_resumable_session && !starting && (
+        {merged ? (
+          <Button
+            variant="primary"
+            className="inline-flex items-center gap-1.5"
+            onClick={() => openDeleteDialog(wt)}
+          >
+            <Trash2 size={14} aria-hidden />
+            Remove
+          </Button>
+        ) : (
+          <Button
+            variant="primary"
+            className="inline-flex items-center gap-1.5"
+            disabled={starting}
+            onClick={() => startAgent(wt)}
+          >
+            {starting ? (
+              <Loader2 size={14} className="animate-spin" aria-hidden />
+            ) : (
+              <Play size={14} aria-hidden />
+            )}
+            {starting ? "Starting…" : agentButtonLabel(wt)}
+          </Button>
+        )}
+        {!merged && wt.has_resumable_session && !starting && (
           <Button onClick={() => startAgent(wt, true)}>New session</Button>
         )}
         <code
