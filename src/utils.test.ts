@@ -18,6 +18,7 @@ import {
   orderProjects,
   relativeTime,
   reorderProjects,
+  rowDiff,
   rowPrMark,
   sessionId,
   shortenPath,
@@ -772,6 +773,44 @@ describe("agentMark", () => {
     // isn't blank on launch just because nothing is live yet.
     expect(agentMark(undefined, true)).toBe("stopped");
     expect(agentMark("working", true)).toBe("working");
+  });
+});
+
+describe("rowDiff", () => {
+  const status = (o: Partial<GitStatus> = {}): GitStatus => ({
+    branch: "b",
+    ahead: 0,
+    behind: 0,
+    staged: 0,
+    modified: 0,
+    untracked: 0,
+    added: 0,
+    removed: 0,
+    conflicts: 0,
+    commits_ahead_of_base: 0,
+    merged_into_base: false,
+    conflicts_with_base: false,
+    has_remote: false,
+    last_commit_message: "",
+    last_commit_time: 0,
+    base_added: 0,
+    base_removed: 0,
+    ...o,
+  });
+
+  it("counts uncommitted edits while there are any, else the branch", () => {
+    expect(
+      rowDiff(status({ modified: 1, added: 5, removed: 2, base_added: 90 })),
+    ).toEqual({ added: 5, removed: 2 });
+    expect(rowDiff(status({ base_added: 1811, base_removed: 375 }))).toEqual({
+      added: 1811,
+      removed: 375,
+    });
+  });
+
+  it("is nothing for a clean branch or no status", () => {
+    expect(rowDiff(status())).toBeNull();
+    expect(rowDiff(null)).toBeNull();
   });
 });
 

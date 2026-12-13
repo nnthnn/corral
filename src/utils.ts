@@ -449,12 +449,31 @@ export function agentMark(
 /** The PR mark on a sidebar row's right: its number, coloured by what needs
  * doing. Merged and closed are history, so they win over any check runs a
  * stale poll still reports; a failure beats running checks, which beat a
- * draft or a quiet open PR. `null` without a PR — the row's diff and sync
- * counts live in the hover card, not here. */
+ * draft or a quiet open PR. `null` without a PR, where the row shows its
+ * line counts instead (`rowDiff`). */
 export type RowPrMark = {
   number: number;
   tone: "merged" | "closed" | "failed" | "running" | "draft" | "open";
 };
+
+/** The line counts a sidebar row shows when it has no PR, so a branch full
+ * of unpushed work doesn't read like a clean one. Uncommitted edits win while
+ * there are any (they're what's changing now), else the branch's diff
+ * against its base. `null` for nothing to count; once a PR exists, its mark
+ * takes this slot (`rowPrMark`). */
+export function rowDiff(
+  status: GitStatus | null,
+): { added: number; removed: number } | null {
+  if (!status) return null;
+  const dirty = status.staged + status.modified + status.untracked;
+  if (dirty > 0 && (status.added > 0 || status.removed > 0)) {
+    return { added: status.added, removed: status.removed };
+  }
+  if (status.base_added > 0 || status.base_removed > 0) {
+    return { added: status.base_added, removed: status.base_removed };
+  }
+  return null;
+}
 
 export function rowPrMark(
   prInfo: PrInfo | null,

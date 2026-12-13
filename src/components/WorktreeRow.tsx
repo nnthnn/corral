@@ -19,6 +19,7 @@ import {
   agentMark,
   isMergeComplete,
   type RowPrMark,
+  rowDiff,
   rowPrMark,
   worktreeTitle,
   wtId,
@@ -131,6 +132,8 @@ export function WorktreeRow({
   const removing = useStore((s) => s.removingIds.has(id));
   const resurrected = useStore((s) => s.rowResurrection.has(id));
   const prMark = rowPrMark(prInfo, checks, mergeComplete);
+  // No PR: the line counts, quietly, so unpushed work still shows.
+  const diff = prMark ? null : rowDiff(wt.status);
   // A `null` status is a folder git doesn't recognise (see
   // `deriveLifecycleState`'s "broken"): say so where the PR would be.
   const broken = wt.status === null;
@@ -210,8 +213,19 @@ export function WorktreeRow({
             <span title="Not a git repository: safe to remove">
               <AlertTriangle size={13} className="text-danger" />
             </span>
+          ) : prMark ? (
+            <PrMark mark={prMark} />
           ) : (
-            prMark && <PrMark mark={prMark} />
+            diff && (
+              <span
+                className="font-mono text-label text-muted"
+                title="Lines changed, no PR yet"
+              >
+                {diff.added > 0 && `+${diff.added}`}
+                {diff.added > 0 && diff.removed > 0 && " "}
+                {diff.removed > 0 && `−${diff.removed}`}
+              </span>
+            )
           )}
         </span>
         <Button

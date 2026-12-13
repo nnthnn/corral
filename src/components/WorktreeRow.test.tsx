@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { GitStatus, Worktree } from "../types";
@@ -615,7 +615,7 @@ describe("WorktreeRow", () => {
     expect(screen.getByTitle("Agent stopped")).toBeInTheDocument();
   });
 
-  it("leaves the line counts to the hover card", () => {
+  it("shows line counts, quietly, only while there's no PR", () => {
     const dirty: GitStatus = {
       branch: "feat/churning",
       ahead: 2,
@@ -644,8 +644,34 @@ describe("WorktreeRow", () => {
         onRemove={vi.fn()}
       />,
     );
-    expect(screen.queryByText("+42")).not.toBeInTheDocument();
+    // No PR: the counts, so unpushed work doesn't read as clean.
+    expect(screen.getByTitle("Lines changed, no PR yet")).toHaveTextContent(
+      "+42 −7",
+    );
     expect(screen.queryByText("↑2")).not.toBeInTheDocument();
+    cleanup();
+    // With a PR, its mark takes the slot.
+    render(
+      <WorktreeRow
+        wt={{
+          ...wt(dirty),
+          pr_state: {
+            number: 9,
+            url: "u",
+            state: "open",
+            is_draft: false,
+            version: null,
+            review_decision: "",
+          },
+        }}
+        filterText=""
+        active={false}
+        onSelect={vi.fn()}
+        onRemove={vi.fn()}
+      />,
+    );
+    expect(screen.getByTitle("PR #9 open")).toBeInTheDocument();
+    expect(screen.queryByTitle("Lines changed, no PR yet")).toBeNull();
   });
 
   it("marks a session saved from an earlier run as stopped, so launch isn't blank", () => {
