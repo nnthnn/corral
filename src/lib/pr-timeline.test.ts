@@ -127,4 +127,50 @@ describe("buildPrTimeline", () => {
       ),
     ).toEqual(["comment"]);
   });
+
+  it("tells reviews apart by id, not by who and when", () => {
+    const items = buildPrTimeline(
+      details({
+        comments: [
+          comment("review:PRR_1", "2026-12-12T11:00:00Z", {
+            review_state: "COMMENTED",
+          }),
+        ],
+        reviews: [
+          {
+            id: "review:PRR_1",
+            author: "sarah",
+            state: "COMMENTED",
+            submitted_at: "2026-12-12T11:00:00Z",
+          },
+          // Same reviewer, same second, a different review: it still gets
+          // its own line.
+          {
+            id: "review:PRR_2",
+            author: "sarah",
+            state: "APPROVED",
+            submitted_at: "2026-12-12T11:00:00Z",
+          },
+        ],
+      }),
+    );
+    expect(items.map((i) => i.kind)).toEqual(["opened", "comment", "review"]);
+  });
+
+  it("gives a dismissed review no line of its own", () => {
+    expect(
+      kinds(
+        details({
+          reviews: [
+            {
+              id: "review:PRR_1",
+              author: "sarah",
+              state: "DISMISSED",
+              submitted_at: "2026-12-12T11:00:00Z",
+            },
+          ],
+        }),
+      ),
+    ).toEqual(["opened"]);
+  });
 });

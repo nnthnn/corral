@@ -222,7 +222,9 @@ function commentAction(reviewState: string): string {
     case "CHANGES_REQUESTED":
       return "requested changes";
     case "DISMISSED":
-      return "dismissed a review";
+      // The state of a review someone else dismissed, not something the
+      // reviewer did.
+      return "reviewed (since dismissed)";
     default:
       return "commented";
   }
@@ -310,6 +312,10 @@ function TimelineLine({
     </li>
   );
 }
+
+/** `gh pr view --json commits` stops here: its query asks for the first 100
+ * and doesn't page. */
+const GH_COMMIT_LIMIT = 100;
 
 /** How many of a commit run show before "Show N more": a branch pushed before
  * its PR was opened can carry dozens. */
@@ -1181,6 +1187,9 @@ export function PrPane({
   const showSummary = !!details || !!prInfo || checksKnown;
 
   const timeline = details ? buildPrTimeline(details) : [];
+  // `gh` asks GitHub for the first 100 commits and doesn't page, so a list
+  // that long may be missing the newest ones (see `DETAILS_FIELDS`).
+  const commitsCapped = (details?.commits?.length ?? 0) >= GH_COMMIT_LIMIT;
   // Where the PR stands now, closing the timeline: the checks on its head
   // commit. Only for an open PR (a merged/closed one has no timeline, its
   // details are withheld) whose checks are known and exist.
@@ -1491,20 +1500,38 @@ export function PrPane({
               or a settled "nothing" answer, there is nothing owed, so this
               stays silent. */}
           {details ? (
-            timeline.length === 0 && !nowLine ? (
-              <p className="text-sub text-muted">No activity yet.</p>
-            ) : (
-              <ol className="relative flex flex-col gap-4">
-                <span
-                  aria-hidden
-                  className="absolute top-3 bottom-3 left-[11px] w-0.5 bg-border"
-                />
-                {timeline.map((item) => (
-                  <TimelineEntry key={timelineKey(item)} item={item} wt={wt} />
-                ))}
-                {nowLine}
-              </ol>
-            )
+            <>
+              {/* Said even when a Now line follows: the old list said "No
+                  comments yet." here, and a lone Now line reads as a
+                  timeline that failed to draw. */}
+              {timeline.length === 0 && (
+                <p className="text-sub text-muted">No activity yet.</p>
+              )}
+              {(timeline.length > 0 || nowLine) && (
+                <div className="relative">
+                  <span
+                    aria-hidden
+                    className="absolute top-3 bottom-3 left-[11px] w-0.5 bg-border"
+                  />
+                  <ol className="relative flex flex-col gap-4">
+                    {timeline.map((item) => (
+                      <TimelineEntry
+                        key={timelineKey(item)}
+                        item={item}
+                        wt={wt}
+                      />
+                    ))}
+                    {nowLine}
+                  </ol>
+                </div>
+              )}
+              {commitsCapped && (
+                <p className="text-sub text-muted">
+                  GitHub lists only this pull request's first {GH_COMMIT_LIMIT}{" "}
+                  commits, so later ones aren't shown.
+                </p>
+              )}
+            </>
           ) : detailsCaption ? (
             <p className="text-sub text-muted">{detailsCaption}</p>
           ) : null}

@@ -131,6 +131,11 @@ pub struct PrCommentLocation {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrReview {
+    /// `review:<node id>`, the same id the review's card carries in
+    /// [`PrDetails::comments`] when it has a body — so the timeline can tell
+    /// "this review already has a card" exactly, not by author and time.
+    #[serde(default)]
+    pub id: String,
     pub author: String,
     /// `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`, or `DISMISSED`.
     pub state: String,
@@ -291,6 +296,7 @@ pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
         .reviews
         .iter()
         .map(|r| PrReview {
+            id: format!("review:{}", r.id),
             author: r.author.login.clone(),
             state: r.state.clone(),
             submitted_at: r.submitted_at.clone(),
@@ -669,6 +675,10 @@ mod tests {
         assert_eq!(details.reviews[0].state, "APPROVED");
         assert_eq!(details.reviews[1].author, "bob");
         assert_eq!(details.reviews[1].state, "COMMENTED");
+        // Each review carries the same id as its card, so the timeline can
+        // tell which reviews already have one.
+        assert_eq!(details.reviews[0].id, details.comments[1].id);
+        assert_eq!(details.reviews[1].id, "review:PRR_2");
     }
 
     #[test]

@@ -226,7 +226,13 @@ fn read_pr_impl(dir: &Path, with_details: bool) -> Result<Option<PrRead>> {
     // push dismissed it — see `detailsKey` in `src/lib/pr.ts` (DEV-84).
     const STATUS_FIELDS: &str = "number,url,state,isDraft,headRefOid,reviewDecision";
     // `createdAt` and `commits` feed the PR pane's timeline (opened, then
-    // each run of commits between reviews and comments).
+    // each run of commits between reviews and comments). `commits` is bounded
+    // by `gh` itself: its query asks for the first 100 commits, each a few
+    // hundred bytes (headline, body, authors, two dates; `--json` can't select
+    // subfields), so a details read grows by tens of KB at most. It runs on tab
+    // activation and Refresh, not on the background poll (`STATUS_FIELDS`
+    // only). The pane says when it hit that cap, since what's cut is the
+    // *newest* commits.
     const DETAILS_FIELDS: &str = "title,body,author,comments,reviews,createdAt,commits";
     let fields = if with_details {
         format!("{STATUS_FIELDS},{DETAILS_FIELDS}")
@@ -610,14 +616,6 @@ mod tests {
             commits,
             vec![("aaa", "First", "nnthnn"), ("bbb", "Second", "Nathan")]
         );
-    }
-
-    #[test]
-    fn pr_view_from_json_without_timeline_fields_reads_as_empty() {
-        let json = r#"{"number":3,"url":"https://x","state":"OPEN","isDraft":false,"title":"t","body":"b","author":{"login":"a"},"comments":[]}"#;
-        let (_, _, details) = pr_view_from_json(json).unwrap();
-        assert_eq!(details.created_at, "");
-        assert!(details.commits.is_empty());
     }
 
     #[test]

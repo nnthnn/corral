@@ -2085,9 +2085,70 @@ describe("PrPane timeline", () => {
     ]);
   });
 
-  it("leaves out the Now line without a head commit to name, but keeps the verdict", () => {
-    const timeline = within(renderTimeline());
-    expect(timeline.getByText("1/1 checks passed")).toBeInTheDocument();
-    expect(timeline.queryByText(/ on /)).toBeNull();
+  it("leaves out the Now line's sha without a head commit to name, but keeps the verdict", () => {
+    renderTimeline();
+    const now = screen.getByText(/^Now/).closest("li");
+    expect(now?.textContent).toBe("Now · 1/1 checks passed");
+  });
+
+  it("draws no Now line for a PR with no checks", () => {
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          { read: { info: PR_INFO, details: timelineDetails } },
+        ],
+      ]),
+      checksByWtId: new Map([["corral/hulling", []]]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+    });
+    render(<PrPane wt={wt} />);
+    expect(screen.queryByText(/^Now/)).toBeNull();
+  });
+
+  it("says there's no activity yet, even with a Now line under it", () => {
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            read: {
+              info: PR_INFO,
+              details: { ...details, comments: [], reviews: [], commits: [] },
+            },
+          },
+        ],
+      ]),
+      checksByWtId: new Map([["corral/hulling", [passCheck]]]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+    });
+    render(<PrPane wt={wt} />);
+    const timeline = within(screen.getByRole("region", { name: "Timeline" }));
+    expect(timeline.getByText("No activity yet.")).toBeInTheDocument();
+    expect(timeline.getByText(/^Now/)).toBeInTheDocument();
+  });
+
+  it("says when gh's 100-commit cap may have cut the newest commits", () => {
+    const many = Array.from({ length: 100 }, (_, i) => ({
+      oid: `c${String(i).padStart(7, "0")}`,
+      headline: `commit ${i}`,
+      committed_at: `2026-07-14T09:${String(i % 60).padStart(2, "0")}:00Z`,
+      author: "octocat",
+    }));
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            read: {
+              info: PR_INFO,
+              details: { ...timelineDetails, commits: many },
+            },
+          },
+        ],
+      ]),
+    });
+    render(<PrPane wt={wt} />);
+    expect(screen.getByText(/first 100 commits/)).toBeInTheDocument();
   });
 });

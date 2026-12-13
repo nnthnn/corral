@@ -16,12 +16,10 @@ export type TimelineItem =
   | { kind: "review"; at: string; review: PrReview };
 
 /** Review states worth a line of their own when the review has no body. A
- * bare "commented" review with nothing in it says nothing. */
-const BARE_REVIEW_STATES = new Set([
-  "APPROVED",
-  "CHANGES_REQUESTED",
-  "DISMISSED",
-]);
+ * bare "commented" review with nothing in it says nothing, and `DISMISSED` is
+ * the state of a review someone *else* dismissed: a line under the reviewer's
+ * name would claim they did the dismissing. */
+const BARE_REVIEW_STATES = new Set(["APPROVED", "CHANGES_REQUESTED"]);
 
 /** Ordering when two items share a timestamp: the PR opens before anything
  * happens on it, and commits come before the conversation about them. */
@@ -49,18 +47,20 @@ export function buildPrTimeline(details: PrDetails): TimelineItem[] {
     events.push({ kind: "comment", at: comment.created_at, comment });
   }
   // A review that already has a card (a body, or inline comments) is in
-  // `comments` with its state and the same timestamp; only the rest get a
-  // line of their own.
-  const carded = new Set(
-    details.comments
-      .filter((c) => c.review_state)
-      .map((c) => `${c.author.toLowerCase()}@${c.created_at}`),
+  // `comments` under the same `review:<id>`; only the rest get a line of
+  // their own. A review without an id (an older record) falls back to author
+  // and time, which the backend copies verbatim from the same field.
+  const reviewCards = details.comments.filter((c) => c.review_state);
+  const cardIds = new Set(reviewCards.map((c) => c.id));
+  const cardKeys = new Set(
+    reviewCards.map((c) => `${c.author.toLowerCase()}@${c.created_at}`),
   );
   for (const review of details.reviews) {
     if (!BARE_REVIEW_STATES.has(review.state)) continue;
-    if (carded.has(`${review.author.toLowerCase()}@${review.submitted_at}`)) {
-      continue;
-    }
+    const carded = review.id
+      ? cardIds.has(review.id)
+      : cardKeys.has(`${review.author.toLowerCase()}@${review.submitted_at}`);
+    if (carded) continue;
     events.push({ kind: "review", at: review.submitted_at, review });
   }
   // Commits are placed no earlier than the opening (see above).

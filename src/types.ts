@@ -254,6 +254,10 @@ export interface PrComment {
 }
 
 export interface PrReview {
+  /** `review:<node id>`, the same id as the review's card in
+   * `PrDetails.comments` when it has one. Optional: fixtures and records from
+   * before it existed don't carry it. */
+  id?: string;
   author: string;
   /** `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`, or `DISMISSED`. */
   state: string;
