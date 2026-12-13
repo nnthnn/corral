@@ -686,4 +686,75 @@ describe("WorktreeRow", () => {
     );
     expect(screen.getByTitle("Agent stopped")).toBeInTheDocument();
   });
+
+  it("drops a stale PR mark for a folder that isn't a git worktree", () => {
+    render(
+      <WorktreeRow
+        wt={{
+          ...wt(null),
+          pr_state: {
+            number: 5,
+            url: "u",
+            state: "open",
+            is_draft: false,
+            version: null,
+            review_decision: "",
+          },
+        }}
+        filterText=""
+        active={false}
+        onSelect={vi.fn()}
+        onRemove={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByTitle("Not a git repository: safe to remove"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTitle(/^PR #5/)).toBeNull();
+  });
+
+  it("shows a base conflict beside the PR mark, not instead of it", () => {
+    const conflicted: GitStatus = {
+      branch: "feat/churning",
+      ahead: 0,
+      behind: 0,
+      staged: 0,
+      modified: 0,
+      untracked: 0,
+      added: 0,
+      removed: 0,
+      conflicts: 0,
+      commits_ahead_of_base: 2,
+      merged_into_base: false,
+      conflicts_with_base: true,
+      has_remote: true,
+      last_commit_message: "",
+      last_commit_time: 0,
+      base_added: 10,
+      base_removed: 0,
+    };
+    render(
+      <WorktreeRow
+        wt={{
+          ...wt(conflicted),
+          pr_state: {
+            number: 5,
+            url: "u",
+            state: "open",
+            is_draft: false,
+            version: null,
+            review_decision: "",
+          },
+        }}
+        filterText=""
+        active={false}
+        onSelect={vi.fn()}
+        onRemove={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByTitle("Would conflict with the base branch"),
+    ).toBeInTheDocument();
+    expect(screen.getByTitle("PR #5 open")).toBeInTheDocument();
+  });
 });

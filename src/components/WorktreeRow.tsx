@@ -59,6 +59,10 @@ function AgentStateMark({ mark }: { mark: AgentMark }) {
   return <span className={box} aria-hidden />;
 }
 
+/** Colour on every row, not just the selected one. The old line counts faded
+ * to grey off the active row (a diff is only interesting where you're
+ * looking); a PR's state is the opposite — a failed check is worth seeing on
+ * a row you're *not* looking at — so don't restore that fade here. */
 const PR_TONE: Record<
   RowPrMark["tone"],
   { Icon: typeof GitPullRequest | null; className: string; label: string }
@@ -154,6 +158,11 @@ export function WorktreeRow({
       className={clsx(
         "wt-item group cursor-pointer",
         active && "active",
+        // Two different questions, on purpose. `attention` is the triage
+        // cue (`wantsAttention`): waiting, not selected, not yet seen, and
+        // it is what the bell filter and the name's full brightness follow.
+        // `waiting` is the plain fact, selected or seen or not, and only
+        // sets the semibold title beside the amber mark that says why.
         attention && "attention",
         unread && "unread",
         agent === "waiting" && "waiting",

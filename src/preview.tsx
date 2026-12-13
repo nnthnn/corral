@@ -39,7 +39,6 @@ import {
 } from "./components/spinners";
 import { useStore } from "./store";
 import type { CheckRun, PrDetails, PrInfo, Worktree } from "./types";
-import type {} from "./utils";
 import { wtId } from "./utils";
 
 /** Standalone gallery of corral's pure presentational components — mounted
