@@ -1,3 +1,4 @@
+import clsx from "clsx";
 import {
   Loader2,
   Play,
@@ -13,6 +14,7 @@ import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { isMergeComplete, isUnregistered, wtId } from "../utils";
 import { Button } from "./Button";
+import { PANE_BUTTON } from "./PaneToolbar";
 import { Tooltip } from "./Tooltip";
 
 /** Start/Resume, New session, Stop, and Repaint for the selected worktree.
@@ -83,7 +85,7 @@ export function AgentControls({ wt }: { wt: Worktree | null }) {
       {running ? (
         <Button
           variant="ghost"
-          className="gap-1.5 px-2.5 py-1 text-sub"
+          className={PANE_BUTTON}
           onClick={() => stopAgent(id)}
         >
           <Square size={14} />
@@ -96,7 +98,7 @@ export function AgentControls({ wt }: { wt: Worktree | null }) {
           disabled
           aria-hidden
           tabIndex={-1}
-          className="gap-1.5 px-2.5 py-1 text-sub opacity-0"
+          className={clsx(PANE_BUTTON, "opacity-0")}
           onMouseLeave={() => setSuppressStart(false)}
         >
           {wt.has_resumable_session ? (
@@ -107,7 +109,7 @@ export function AgentControls({ wt }: { wt: Worktree | null }) {
           {agentButtonLabel(wt)}
         </Button>
       ) : starting ? (
-        <Button disabled className="gap-1.5 px-2.5 py-1 text-sub">
+        <Button disabled className={PANE_BUTTON}>
           <Loader2 size={14} className="animate-spin" />
           Starting…
         </Button>
@@ -118,7 +120,7 @@ export function AgentControls({ wt }: { wt: Worktree | null }) {
            * drops to a plain ghost (see `merged` above). */}
           <Button
             variant={merged ? "ghost" : "primary"}
-            className="gap-1.5 px-2.5 py-1 text-sub"
+            className={PANE_BUTTON}
             onClick={() => startAgent(wt)}
           >
             {wt.has_resumable_session ? (
@@ -130,7 +132,7 @@ export function AgentControls({ wt }: { wt: Worktree | null }) {
           </Button>
           <Button
             variant="ghost"
-            className="gap-1.5 px-2.5 py-1 text-sub"
+            className={PANE_BUTTON}
             onClick={() => startAgent(wt, true)}
           >
             <Plus size={14} />

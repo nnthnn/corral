@@ -2,7 +2,7 @@ import type { FitAddon } from "@xterm/addon-fit";
 import type { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { clsx } from "clsx";
-import { Play, Square } from "lucide-react";
+import { Play, Square, SquareTerminal } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   useEffect,
@@ -33,6 +33,7 @@ import { useStore } from "../store";
 import type { RunTarget, RunTargets, Worktree } from "../types";
 import { wtId } from "../utils";
 import { Button } from "./Button";
+import { PANE_BUTTON, PaneState, PaneToolbar } from "./PaneToolbar";
 import styles from "./RunPanel.module.css";
 import { Tooltip } from "./Tooltip";
 
@@ -508,7 +509,7 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     if (target.required_params.length > 0) {
       parts.push(`needs: ${target.required_params.join(", ")}`);
     }
-    return parts.join(" — ");
+    return parts.join(" · ");
   }
 
   async function handleStop() {
@@ -519,29 +520,78 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     }
   }
 
+  // The toolbar's left side: how the last run stands. The command shown is
+  // the box's, which is what a run started from here ran.
+  const shownCommand = command.trim() || null;
+  const runState = running ? (
+    <PaneState tone="running" text="Running" command={shownCommand} />
+  ) : outcomeUnknown(state) ? (
+    <PaneState
+      tone="idle"
+      text="Exited, outcome unknown"
+      command={shownCommand}
+    />
+  ) : state?.exit_code === 0 ? (
+    <PaneState tone="ok" text="Finished" command={shownCommand} />
+  ) : state?.exit_code != null ? (
+    <PaneState
+      tone="failed"
+      text={`Exited (code ${state.exit_code})`}
+      command={shownCommand}
+    />
+  ) : (
+    <PaneState tone="idle" text="Nothing running" />
+  );
+  // Before anything has run, the recipes are the pane's content: each with
+  // what it does, one click to start. After that they shrink to a row of
+  // buttons over the log.
+  const recipesUpFront = !state && targets.targets.length > 0;
+
   return (
     <div className="flex flex-col h-full">
-      {/* A `<form>` rather than a keydown handler: Enter in the command box
-          submits here, so the browser does the key handling. It also gives
-          "nothing to run" for free — a native submit doesn't fire while the
-          form's only button is `disabled`, which is the same
-          `disabled={!command.trim()}` the ▶ button carries. `handleRun`
-          re-checks both that and `running` anyway, and routes through
-          `startRun` so the stale-run reconcile still runs.
-          `items-start`: the command box grows with its content (a `<textarea>`
-          — see `handleKey` for why Enter still submits). */}
+      <PaneToolbar state={runState}>
+        {running ? (
+          <Button className={PANE_BUTTON} onClick={handleStop}>
+            <Square size={14} />
+            Stop run
+          </Button>
+        ) : (
+          <Button
+            variant="primary"
+            className={PANE_BUTTON}
+            disabled={!command.trim()}
+            onClick={() => void handleRun()}
+          >
+            <Play size={14} />
+            Run
+          </Button>
+        )}
+      </PaneToolbar>
+      {/* Enter in the command box runs it and Shift+Enter adds a line:
+          a `<textarea>` never submits its form on Enter, so
+          `handleCommandKey` does it. The `<form>` stays for its `onSubmit`
+          path. `items-start`: the command box grows with its content, and
+          the icon sits on its first line. The Run button lives in the
+          toolbar above; `handleRun` re-checks a blank command and
+          `running`, and routes through `startRun` so the stale-run
+          reconcile still runs. */}
       <form
-        className="flex items-start gap-2 px-4 py-2 border-b border-border"
+        className="flex items-start gap-2 px-3 py-1.5 border-b border-border"
         onSubmit={(e) => {
           e.preventDefault();
           void handleRun();
         }}
       >
+        <SquareTerminal
+          size={14}
+          aria-hidden
+          className="mt-1.5 shrink-0 text-muted"
+        />
         <textarea
           ref={inputRef}
           rows={1}
           className={clsx(
-            "flex-1 resize-y bg-surface-2 border border-border rounded-md px-2 py-1 text-body font-mono",
+            "flex-1 min-w-0 resize-y bg-transparent border-none px-1 py-1 text-body font-mono focus:outline-none",
             styles.commandBox,
           )}
           placeholder="e.g. pnpm dev"
@@ -557,41 +607,18 @@ export function RunPanel({ wt }: { wt: Worktree }) {
           onChange={(e) => setCommand(e.target.value)}
           onKeyDown={(e) => handleCommandKey(e)}
         />
-        {running ? (
-          <Tooltip label="Stop run">
-            <Button
-              variant="ghost"
-              icon
-              aria-label="Stop run"
-              onClick={handleStop}
-            >
-              <Square size={14} />
-            </Button>
-          </Tooltip>
-        ) : (
-          <Tooltip label="Run">
-            <Button
-              variant="primary"
-              icon
-              aria-label="Run"
-              disabled={!command.trim()}
-              onClick={handleRun}
-            >
-              <Play size={14} />
-            </Button>
-          </Tooltip>
-        )}
       </form>
-      {targets.targets.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 px-4 py-1.5 border-b border-border max-h-24 overflow-y-auto">
-          <span className="text-label font-mono text-muted shrink-0 mr-1">
+      {targets.targets.length > 0 && !recipesUpFront && (
+        <div className="flex flex-wrap items-center gap-1 px-3 py-1 border-b border-border max-h-24 overflow-y-auto">
+          <span className="text-label font-mono text-muted shrink-0 mx-1">
             {targets.source}
           </span>
           {targets.targets.map((target) => (
             <Tooltip key={target.command} label={targetTitle(target)}>
               <Button
+                variant="ghost"
                 className={clsx(
-                  "font-mono",
+                  "font-mono px-2 py-0.5",
                   target.label === lastTarget && styles.selected,
                 )}
                 disabled={running}
@@ -603,37 +630,76 @@ export function RunPanel({ wt }: { wt: Worktree }) {
           ))}
         </div>
       )}
-      {!running && state?.exit_code != null && (
-        <p className="px-4 py-1 text-body text-muted">
-          Exited (code {state.exit_code})
-        </p>
-      )}
-      {outcomeUnknown(state) && (
-        <p className="px-4 py-1 text-body text-muted">
-          Exited — exit code unknown
-        </p>
-      )}
-      {/* biome-ignore lint/a11y/useSemanticElements: a <fieldset> would drag
-          its own border, padding and min-inline-size into the layout; this is
-          just the log's box, which Escape focuses so the next keystroke goes
-          to the log rather than back into the command box. */}
-      <div
-        ref={logRef}
-        role="group"
-        aria-label="Run log"
-        className="log-scroll relative flex-1 min-h-0 mx-2 mb-2"
-        tabIndex={-1}
-      >
+      {/* The log and, before anything has run, the recipe list over it, as
+          siblings: inside the log's box the list would sit in the "Run log"
+          group and catch its horizontal-scroll gestures (Shift+wheel) meant
+          for a terminal nobody can see. While the list is up the log is
+          `inert`, so it's no Tab stop and no Escape target either. */}
+      <div className="relative flex-1 min-h-0">
+        {/* biome-ignore lint/a11y/useSemanticElements: a <fieldset> would drag
+            its own border, padding and min-inline-size into the layout; this
+            is just the log's box, which Escape focuses so the next keystroke
+            goes to the log rather than back into the command box. */}
         <div
-          ref={containerRef}
-          data-testid="run-terminal"
-          className="absolute inset-0 rounded-md bg-surface-2 p-1 xterm-fit"
-        />
-        {!state && (
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <p className="text-sub text-muted text-center max-w-64">
-              Nothing running yet. Enter a command above and hit ▶ to start it.
+          ref={logRef}
+          role="group"
+          aria-label="Run log"
+          className="log-scroll absolute inset-0"
+          tabIndex={-1}
+          inert={recipesUpFront}
+        >
+          <div
+            ref={containerRef}
+            data-testid="run-terminal"
+            className="absolute inset-0 py-1.5 px-2 xterm-fit"
+          />
+          {!recipesUpFront && !state && (
+            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+              <p className="text-sub text-muted text-center max-w-64">
+                Nothing running yet. Type a command above and press Enter.
+              </p>
+            </div>
+          )}
+        </div>
+        {recipesUpFront && (
+          <div className="absolute inset-0 overflow-y-auto bg-bg px-7 py-5">
+            <p className="mb-3 text-sub text-muted">
+              Recipes from{" "}
+              <span className="font-mono text-text">{targets.source}</span>.
+              Pick one, or type a command above.
             </p>
+            <ul className="overflow-hidden rounded-md border border-border bg-surface">
+              {targets.targets.map((target) => (
+                <li
+                  key={target.command}
+                  className="border-t border-border first:border-t-0"
+                >
+                  <button
+                    type="button"
+                    aria-label={target.label}
+                    className={clsx(
+                      "flex w-full cursor-pointer items-center gap-3 border-none bg-transparent px-3 py-2 text-left text-inherit [font:inherit] hover:bg-surface-2",
+                      target.label === lastTarget && styles.selected,
+                    )}
+                    onClick={() => handleTarget(target)}
+                  >
+                    <Play
+                      size={12}
+                      aria-hidden
+                      className="shrink-0 text-muted"
+                    />
+                    <span className="w-36 shrink-0 truncate font-mono text-body">
+                      {target.label}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-sub text-muted">
+                      {target.required_params.length > 0
+                        ? `needs ${target.required_params.join(", ")}`
+                        : (target.doc ?? target.command)}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
           </div>
         )}
       </div>

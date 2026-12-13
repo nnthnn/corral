@@ -2,9 +2,11 @@ import clsx from "clsx";
 import {
   FolderGit2,
   FolderPlus,
+  Play,
   RefreshCw,
   Search,
   Settings,
+  Square,
   Ticket,
 } from "lucide-react";
 import {
@@ -15,20 +17,25 @@ import {
   useState,
 } from "react";
 import { selectWorktree } from "../lib/actions";
+import { agentButtonLabel, startAgent, stopAgent } from "../lib/agent-actions";
 import { loadAll } from "../lib/data";
 import { addProject, openNewProjectDialog } from "../lib/projects";
+import { invoke } from "../lib/tauri";
 import { useTicketSource } from "../lib/tickets";
-import { useStore } from "../store";
+import { showError } from "../lib/toasts";
+import { currentWt, useStore } from "../store";
 import type { Worktree } from "../types";
-import { orderProjects, worktreeTitle, wtId } from "../utils";
+import { isUnregistered, orderProjects, worktreeTitle, wtId } from "../utils";
 import { Highlight } from "./Highlight";
 
-type ActionId =
+type GlobalActionId =
   | "settings"
   | "refresh"
   | "add-project"
   | "new-project"
   | "linear";
+
+type ActionId = GlobalActionId | "start-agent" | "stop-agent" | "stop-run";
 
 interface Action {
   kind: "action";
@@ -41,7 +48,7 @@ type Item = { kind: "worktree"; wt: Worktree } | Action;
 
 /** Global actions the palette offers after the worktree list — kept to ones
  * with no required arguments, so a single Enter is all any of them needs. */
-const ACTIONS: Omit<Action, "label">[] = [
+const ACTIONS: (Omit<Action, "label"> & { id: GlobalActionId })[] = [
   { kind: "action", id: "settings", Icon: Settings },
   { kind: "action", id: "refresh", Icon: RefreshCw },
   { kind: "action", id: "add-project", Icon: FolderPlus },
@@ -60,7 +67,7 @@ const ACTIONS: Omit<Action, "label">[] = [
 /** The actions as the palette lists them, with the ticket action named for the
  * source it would actually open. */
 function actionsFor(ticketLabel: string): Action[] {
-  const labels: Record<ActionId, string> = {
+  const labels: Record<GlobalActionId, string> = {
     settings: "Settings",
     refresh: "Refresh",
     "add-project": "Add project",
@@ -70,12 +77,62 @@ function actionsFor(ticketLabel: string): Action[] {
   return ACTIONS.map((action) => ({ ...action, label: labels[action.id] }));
 }
 
+/** Actions on the selected worktree's processes, so the agent can be started
+ * or stopped (and a Run stopped) from any tab, not only from the pane that
+ * shows it. Offered only when they'd do something: Stop while running, Start
+ * while not, nothing for a folder with no git worktree to run in.
+ *
+ * Pure: the three facts come in as booleans the palette subscribes to, so
+ * the offer moves while the palette is open (an agent that starts or exits
+ * under it) instead of being a snapshot from when it opened. */
+function worktreeActions(
+  wt: Worktree | null | undefined,
+  procs: { agentRunning: boolean; agentStarting: boolean; runRunning: boolean },
+): Action[] {
+  if (!wt || isUnregistered(wt)) return [];
+  const out: Action[] = [];
+  if (procs.agentRunning) {
+    out.push({
+      kind: "action",
+      id: "stop-agent",
+      label: "Stop agent",
+      Icon: Square,
+    });
+  } else if (!procs.agentStarting) {
+    out.push({
+      kind: "action",
+      id: "start-agent",
+      label: agentButtonLabel(wt),
+      Icon: Play,
+    });
+  }
+  if (procs.runRunning) {
+    out.push({
+      kind: "action",
+      id: "stop-run",
+      label: "Stop run",
+      Icon: Square,
+    });
+  }
+  return out;
+}
+
 function close(): void {
   useStore.setState({ paletteOpen: false });
 }
 
 function runAction(id: ActionId): void {
-  if (id === "settings") useStore.setState({ settingsOpen: true });
+  const wt = currentWt(useStore.getState());
+  if (id === "start-agent") {
+    if (wt) void startAgent(wt);
+  } else if (id === "stop-agent") {
+    if (wt) void stopAgent(wtId(wt));
+  } else if (id === "stop-run") {
+    if (wt)
+      invoke("stop_run", { key: wtId(wt) }).catch((err) =>
+        showError(`Run wouldn't stop: ${err}`),
+      );
+  } else if (id === "settings") useStore.setState({ settingsOpen: true });
   else if (id === "refresh") loadAll();
   else if (id === "add-project") void addProject();
   else if (id === "new-project") openNewProjectDialog();
@@ -103,6 +160,21 @@ export function CommandPalette() {
   const worktrees = useStore((s) => s.worktrees);
   const projects = useStore((s) => s.projects);
   const projectOrder = useStore((s) => s.settings.project_order);
+  // The selected worktree and the three facts its actions read, each as a
+  // boolean: the `run` map is replaced on every streamed output chunk, so
+  // subscribing to the map would rebuild the whole list per chunk to read one
+  // flag. A boolean only changes when the answer does.
+  const selected = useStore((s) => (s.paletteOpen ? currentWt(s) : null));
+  const selectedId = selected ? wtId(selected) : null;
+  const agentRunning = useStore(
+    (s) => !!selectedId && !!s.sessions.get(selectedId)?.running,
+  );
+  const agentStarting = useStore(
+    (s) => !!selectedId && s.startingIds.has(selectedId),
+  );
+  const runRunning = useStore(
+    (s) => !!selectedId && !!s.run.get(selectedId)?.running,
+  );
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -135,11 +207,28 @@ export function CommandPalette() {
     const matchedWorktrees = flat
       .filter((wt) => matchesWorktree(wt, q))
       .map((wt) => ({ kind: "worktree", wt }) as const);
-    const matchedActions = actionsFor(ticketLabel).filter((action) =>
-      action.label.toLowerCase().includes(q),
-    );
+    // The selected worktree's own actions lead the global ones: they're the
+    // reason to reach for the palette from a tab that doesn't show them.
+    const matchedActions = [
+      ...worktreeActions(selected, {
+        agentRunning,
+        agentStarting,
+        runRunning,
+      }),
+      ...actionsFor(ticketLabel),
+    ].filter((action) => action.label.toLowerCase().includes(q));
     return [...matchedWorktrees, ...matchedActions];
-  }, [worktrees, projects, projectOrder, q, ticketLabel]);
+  }, [
+    worktrees,
+    projects,
+    projectOrder,
+    q,
+    ticketLabel,
+    selected,
+    agentRunning,
+    agentStarting,
+    runRunning,
+  ]);
 
   // Reset the query/highlight and focus the input each time the palette opens.
   useEffect(() => {

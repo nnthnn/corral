@@ -304,6 +304,32 @@ describe("RunPanel", () => {
     await waitFor(() => expect(writtenText()).toBe("hi"));
   });
 
+  it("says a clean exit finished, beside the command that ran", async () => {
+    useStore.setState({
+      run: new Map([
+        [
+          "corral/weeding",
+          { output: bytes(104), running: false, exit_code: 0 },
+        ],
+      ]),
+    });
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "resolve_run_command"
+        ? Promise.resolve("pnpm dev")
+        : Promise.resolve(undefined),
+    );
+    const { container } = render(<RunPanel wt={wt} />);
+    await waitFor(() =>
+      expect(container.querySelector(".pane-state")).toHaveTextContent(
+        "Finished · pnpm dev",
+      ),
+    );
+    expect(container.querySelector(".pane-state")).toHaveAttribute(
+      "data-tone",
+      "ok",
+    );
+  });
+
   it("shows the exit code once stopped", () => {
     useStore.setState({
       run: new Map([
@@ -552,9 +578,7 @@ describe("RunPanel", () => {
     // The mount fetch settles the stale entry to exited-without-code.
     const runButton = await screen.findByRole("button", { name: "Run" });
     await waitFor(() =>
-      expect(
-        screen.getByText("Exited — exit code unknown"),
-      ).toBeInTheDocument(),
+      expect(screen.getByText("Exited, outcome unknown")).toBeInTheDocument(),
     );
     fireEvent.click(runButton);
 
@@ -749,6 +773,34 @@ describe("RunPanel", () => {
     });
   });
 
+  it("keeps the recipe list out of the log while it covers it", async () => {
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "resolve_run_command") return Promise.resolve("");
+      if (cmd === "list_run_targets") {
+        return Promise.resolve({
+          source: "just",
+          targets: [
+            {
+              label: "dev",
+              command: "just dev",
+              doc: null,
+              required_params: [],
+            },
+          ],
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+    render(<RunPanel wt={wt} />);
+    const dev = await screen.findByRole("button", { name: "dev" });
+    // A sibling of the log, not inside it: the log's horizontal-scroll
+    // gestures stay on the log, and the covered log is inert.
+    const log = document.querySelector('[aria-label="Run log"]');
+    expect(log).not.toBeNull();
+    expect(log?.contains(dev)).toBe(false);
+    expect(log).toHaveAttribute("inert");
+  });
+
   it("lists run targets and runs one on click", async () => {
     vi.mocked(invoke).mockImplementation((cmd) => {
       if (cmd === "resolve_run_command") return Promise.resolve("");
@@ -775,12 +827,14 @@ describe("RunPanel", () => {
     });
     render(<RunPanel wt={wt} />);
 
+    // Before anything has run, the recipes are the pane: each with what it
+    // does, and a recipe with no doc shows its command.
     const dev = await screen.findByRole("button", { name: "dev" });
     expect(screen.getByRole("button", { name: "test" })).toBeInTheDocument();
     expect(screen.getByText("just")).toBeInTheDocument();
-    fireEvent.mouseEnter(dev.parentElement as Element);
-    expect(await screen.findByRole("tooltip")).toHaveTextContent(
-      "just dev — start the dev server",
+    expect(dev).toHaveTextContent("start the dev server");
+    expect(screen.getByRole("button", { name: "test" })).toHaveTextContent(
+      "just test",
     );
     expect(dev).not.toHaveClass(styles.selected);
 
@@ -796,7 +850,14 @@ describe("RunPanel", () => {
     expect(screen.getByPlaceholderText("e.g. pnpm dev")).toHaveValue(
       "just dev",
     );
-    expect(dev).toHaveClass(styles.selected);
+    // Once a run exists the recipes shrink to buttons over the log; the one
+    // just run is highlighted, and its tooltip names the command.
+    const chip = await screen.findByRole("button", { name: "dev" });
+    expect(chip).toHaveClass(styles.selected);
+    fireEvent.mouseEnter(chip.parentElement as Element);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "just dev · start the dev server",
+    );
   });
 
   it("runs package.json scripts through the detected package manager", async () => {
@@ -821,10 +882,7 @@ describe("RunPanel", () => {
 
     const build = await screen.findByRole("button", { name: "build" });
     expect(screen.getByText("pnpm")).toBeInTheDocument();
-    fireEvent.mouseEnter(build.parentElement as Element);
-    expect(await screen.findByRole("tooltip")).toHaveTextContent(
-      "pnpm run build — tsc && vite build",
-    );
+    expect(build).toHaveTextContent("tsc && vite build");
 
     fireEvent.click(build);
 
@@ -899,10 +957,7 @@ describe("RunPanel", () => {
     render(<RunPanel wt={wt} />);
 
     const deploy = await screen.findByRole("button", { name: "deploy" });
-    fireEvent.mouseEnter(deploy.parentElement as Element);
-    expect(await screen.findByRole("tooltip")).toHaveTextContent(
-      "just deploy — needs: env",
-    );
+    expect(deploy).toHaveTextContent("needs env");
 
     fireEvent.click(deploy);
 
