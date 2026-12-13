@@ -38,6 +38,15 @@ pub struct Worktree {
     pub path: PathBuf,
     /// `None` if the directory isn't a readable git worktree.
     pub status: Option<GitStatus>,
+    /// Why `status` is `None` — the `git status` failure's message, for an
+    /// unregistered leftover directory. `None` whenever `status` is `Some`,
+    /// and for a path where `status` was simply never asked for. The UI shows
+    /// this in place of a worktree's briefing (`FeatureStatusIcon`'s
+    /// "broken"): the row exists only because a directory is on disk, so
+    /// "no agent yet" would invite starting one in a folder that can't host a
+    /// branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_error: Option<String>,
     /// Whether a prior Claude Code session id is on file for this worktree,
     /// so starting an agent here would `--resume` rather than start fresh.
     pub has_resumable_session: bool,
@@ -96,13 +105,19 @@ impl Worktree {
     }
 }
 
-/// `git::status`, logging (rather than propagating) failure — used wherever a
-/// missing/unreadable status shouldn't block returning the rest of a
-/// [`Worktree`].
-fn best_effort_status(path: &Path, context: &str) -> Option<GitStatus> {
-    git::status(path)
-        .inspect_err(|e| tracing::warn!("{context}: git status failed for {path:?}: {e}"))
-        .ok()
+/// `git::status`, logging (rather than propagating) a failure — used wherever
+/// a missing/unreadable status shouldn't block returning the rest of a
+/// [`Worktree`] — plus the failure's message, which is what the [`Worktree`]
+/// reports as its `status_error`. `(Some(status), None)` on success;
+/// `(None, Some(reason))` on failure.
+fn best_effort_status_or_reason(path: &Path, context: &str) -> (Option<GitStatus>, Option<String>) {
+    match git::status(path) {
+        Ok(status) => (Some(status), None),
+        Err(e) => {
+            tracing::warn!("{context}: git status failed for {path:?}: {e}");
+            (None, Some(e.to_string()))
+        }
+    }
 }
 
 /// A worktree found on disk, before its (potentially slow) git status has
@@ -281,7 +296,7 @@ fn list_under(root: &Path) -> Result<Vec<Worktree>> {
     // outlives the scope, not locals declared inside it).
     let next = std::sync::atomic::AtomicUsize::new(0);
 
-    let statuses: Vec<Option<GitStatus>> = std::thread::scope(|scope| {
+    let statuses: Vec<(Option<GitStatus>, Option<String>)> = std::thread::scope(|scope| {
         // Work-stealing over the shared cursor: each worker grabs the next
         // unclaimed index until the list is exhausted, then reports its
         // results back by index so the final vector stays in `found` order
@@ -295,16 +310,19 @@ fn list_under(root: &Path) -> Result<Vec<Worktree>> {
                         if i >= found.len() {
                             break;
                         }
-                        results.push((i, best_effort_status(&found[i].path, "list")));
+                        results.push((i, best_effort_status_or_reason(&found[i].path, "list")));
                     }
                     results
                 })
             })
             .collect();
 
-        // A panicked worker (which `best_effort_status` shouldn't cause) must
-        // not silently drop worktrees from the list — its slots stay `None`.
-        let mut out = vec![None; found.len()];
+        // A panicked worker (which `best_effort_status_or_reason` shouldn't
+        // cause) must not silently drop worktrees from the list — its slots
+        // stay `None`.
+        // (A worker whose job *returned* never reports a `None` status: the
+        // inner option is what a failed `git status` looks like.)
+        let mut out = vec![(None, None); found.len()];
         for handle in handles {
             for (i, status) in handle.join().unwrap_or_default() {
                 out[i] = status;
@@ -314,7 +332,7 @@ fn list_under(root: &Path) -> Result<Vec<Worktree>> {
     });
 
     let mut out = Vec::with_capacity(found.len());
-    for (w, status) in found.into_iter().zip(statuses) {
+    for (w, (status, status_error)) in found.into_iter().zip(statuses) {
         let branch = status
             .as_ref()
             .map(|s| s.branch.clone())
@@ -331,6 +349,7 @@ fn list_under(root: &Path) -> Result<Vec<Worktree>> {
             branch,
             path: w.path,
             status,
+            status_error,
             has_resumable_session,
             note,
             title,
@@ -394,6 +413,55 @@ fn remove_slug_symlink(project_root: &Path, target: &Path) -> Result<()> {
         std::fs::remove_file(alias)?;
     }
     Ok(())
+}
+
+/// How long [`remove_dir_settling`] keeps retrying, and how many attempts.
+const DIR_REMOVE_ATTEMPTS: u32 = 8;
+const DIR_REMOVE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// `std::fs::remove_dir_all`, retried for a short while.
+///
+/// A removal often starts while something else still has a cwd inside the
+/// doomed directory — an agent's own shell, a `pnpm dev`/Vite watcher, and on
+/// macOS the window server, which keeps a handle on a directory for roughly
+/// 1.5s *after* it's deleted. A process holding a directory *outright* just
+/// makes it vanish, so those deletes succeed on the first try; the failures
+/// are the `ENOTEMPTY`/`EBUSY` ones where a handle was released between
+/// `remove_dir_all` reading the directory and unlinking its last child. Those
+/// clear on their own within a second or two, and left alone they hard-fail
+/// the removal — which puts the row back and leaves a non-git directory
+/// behind for the next `list()` to report as unregistered.
+///
+/// Only the *retryable* errno set is retried; anything else (permissions,
+/// a path that's gone) returns at once so a genuinely stuck directory isn't
+/// hidden behind two seconds of sleeping. Every attempt re-walks the tree, so
+/// a partially-deleted directory is finished rather than abandoned.
+fn remove_dir_settling(path: &Path) -> std::io::Result<()> {
+    let mut attempt = 1;
+    loop {
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if retryable_remove_error(&e) && attempt < DIR_REMOVE_ATTEMPTS => {
+                tracing::debug!(
+                    "remove: deleting {path:?} failed (attempt {attempt}/{DIR_REMOVE_ATTEMPTS}), \
+                     something still holds it; retrying: {e}"
+                );
+                std::thread::sleep(DIR_REMOVE_RETRY_DELAY);
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The errno values that mean "something still has this directory open"
+/// rather than "you may not delete this": shared by Linux (`EBUSY`,
+/// `ENOTEMPTY`) and macOS (`EBUSY`, `EMPTY`, `ENOTEMPTY`).
+fn retryable_remove_error(e: &std::io::Error) -> bool {
+    // 16 = EBUSY, 66 = ENOTEMPTY, 93 = macOS EMPTY. `ErrorKind::DirectoryNotEmpty`
+    // is unstable, so this is the stable spelling of the same test.
+    matches!(e.raw_os_error(), Some(16 | 66 | 93))
 }
 
 /// Builds a matcher from `patterns`, skipping (and logging) any individual
@@ -638,7 +706,7 @@ fn create_under(
 
     link_claude_dir(repo, &path);
 
-    let status = best_effort_status(&path, "create");
+    let (status, status_error) = best_effort_status_or_reason(&path, "create");
     tracing::info!("created worktree {project}/{feature} at {path:?}");
     Ok(Worktree {
         project: project.to_string(),
@@ -647,6 +715,7 @@ fn create_under(
         branch,
         path,
         status,
+        status_error,
         has_resumable_session: false,
         note: String::new(),
         title: String::new(),
@@ -789,7 +858,7 @@ fn rename_under(
         return Err(e);
     }
 
-    let status = best_effort_status(&physical_path, "rename");
+    let (status, status_error) = best_effort_status_or_reason(&physical_path, "rename");
     let branch = status
         .as_ref()
         .map(|s| s.branch.clone())
@@ -826,6 +895,7 @@ fn rename_under(
         branch,
         path: physical_path,
         status,
+        status_error,
         has_resumable_session,
         note,
         title,
@@ -898,8 +968,16 @@ impl Removal {
         // registration is already gone (or was never created). `git worktree
         // remove` only knows about registered worktrees, so just delete the
         // directory directly instead of shelling out to it.
+        //
+        // The registry can still know this path even though the directory no
+        // longer has a `.git`: an old corral (or git itself) removed the
+        // checkout's contents without pruning. Left alone, that record keeps
+        // failing every `git worktree add` at the same path and makes a
+        // recreated worktree with this name show up as "prunable" — so drop
+        // it, and the branch `git worktree add` would refuse to reuse.
         if !path.join(".git").exists() {
-            std::fs::remove_dir_all(&path)?;
+            remove_dir_settling(&path)?;
+            self.forget_leftover_git_state(&path);
             self.branch = None;
             return Ok(());
         }
@@ -987,6 +1065,105 @@ impl Removal {
     fn path(&self) -> PathBuf {
         self.worktrees_root.join(&self.project).join(&self.feature)
     }
+
+    /// Best-effort cleanup after deleting a *leftover* directory (see
+    /// [`mutate`](Self::mutate)'s non-git branch): prune any git worktree
+    /// record that still points at `path`, and drop an orphaned local branch
+    /// with this worktree's name.
+    ///
+    /// The branch is only touched when it is provably orphaned — it's a
+    /// clean `feat/…` ref, no other registered worktree is on it, and it has
+    /// no remote-tracking counterpart (i.e. nothing was ever pushed). That's
+    /// what a worktree's branch looks like after its checkout was deleted
+    /// behind git's back, so a recreated worktree with the same name doesn't
+    /// inherit it. A merely *unpushed* branch is indistinguishable from one
+    /// with real work in it — and the directory this belongs to isn't a
+    /// checkout, so there's no git history to check it against — so it stays.
+    /// Never a force delete: `-d` refuses anything unmerged.
+    fn forget_leftover_git_state(&self, path: &Path) {
+        if !self.repo.exists() {
+            tracing::debug!(
+                "remove: no repo at {:?} to clean stale worktree state from",
+                self.repo
+            );
+            return;
+        }
+        // Prunes every record whose worktree directory is gone, which is the
+        // one for this path (possibly registered under an old, renamed path).
+        if let Err(e) = git::git(&self.repo, &["worktree", "prune"]) {
+            tracing::warn!("remove: git worktree prune failed: {e}");
+            return;
+        }
+
+        let branch = config::branch_name(&self.feature);
+        // `git worktree list` spells paths the way they were registered;
+        // compare canonical rather than textual so a symlinked worktrees
+        // root (`~/source` -> an external drive) doesn't read as "gone".
+        let path_canon = std::fs::canonicalize(path).ok();
+        let registrations = match git::git(&self.repo, &["worktree", "list", "--porcelain"]) {
+            Ok(out) => out,
+            Err(e) => {
+                tracing::debug!("remove: couldn't list worktrees, leaving {branch} alone: {e}");
+                return;
+            }
+        };
+        if worktree_records(&registrations).iter().any(|record| {
+            record.branch.as_deref() == Some(&branch)
+                || path_canon.as_deref() == Some(Path::new(&record.worktree))
+        }) {
+            // Still a registered worktree (for this path or this branch):
+            // `prune` had nothing to say and deleting the branch would take
+            // work out from under it.
+            return;
+        }
+        if git::git(
+            &self.repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/remotes/origin/{branch}"),
+            ],
+        )
+        .is_ok()
+        {
+            tracing::debug!("remove: {branch} was pushed, keeping it");
+            return;
+        }
+        match git::git(&self.repo, &["branch", "-d", &branch]) {
+            Ok(_) => tracing::info!("remove: deleted orphaned branch {branch}"),
+            Err(e) => tracing::debug!("remove: git branch -d {branch} failed, keeping it: {e}"),
+        }
+    }
+}
+
+/// One worktree record from `git worktree list --porcelain`, parsed just far
+/// enough to answer "is this path or branch still registered?".
+#[derive(Debug, Default, PartialEq)]
+struct WorktreeRecord {
+    worktree: String,
+    branch: Option<String>,
+}
+
+/// Split `git worktree list --porcelain` output into records (`worktree
+/// <path>` opens one; `branch refs/heads/<name>` names it; a blank line ends
+/// it). A detached or bare record simply has no branch.
+fn worktree_records(porcelain: &str) -> Vec<WorktreeRecord> {
+    let mut records = Vec::new();
+    for block in porcelain.split("\n\n") {
+        let mut record = WorktreeRecord::default();
+        for line in block.lines() {
+            if let Some(path) = line.strip_prefix("worktree ") {
+                record.worktree = path.to_string();
+            } else if let Some(branch) = line.strip_prefix("branch refs/heads/") {
+                record.branch = Some(branch.to_string());
+            }
+        }
+        if !record.worktree.is_empty() {
+            records.push(record);
+        }
+    }
+    records
 }
 
 /// Plan removing `project`/`feature`, failing up front if there is nothing
@@ -2315,6 +2492,266 @@ mod tests {
         .unwrap();
 
         assert!(!stale.exists());
+    }
+
+    #[test]
+    fn remove_under_removes_a_stale_non_git_directory_that_still_has_contents() {
+        // The shape every one of these leftovers actually has: some ignored
+        // build directory (a Vite dep cache, a `target/`) survived whatever
+        // deleted the checkout, so there is more than an empty directory to
+        // unlink — and an ignored cache needs no `.git`, no repo, and no
+        // branch to be removable.
+        let worktrees_root = tempfile::tempdir().unwrap();
+        let stale = worktrees_root.path().join("corral").join("weeding");
+        std::fs::create_dir_all(stale.join("node_modules/.vite/deps")).unwrap();
+        std::fs::write(stale.join("node_modules/.vite/deps/chunk.js"), "x\n").unwrap();
+        let unused_repo = worktrees_root.path().join("unused-repo");
+
+        remove_under(
+            &unused_repo,
+            worktrees_root.path(),
+            "corral",
+            "weeding",
+            false,
+        )
+        .unwrap();
+
+        assert!(!stale.exists());
+    }
+
+    #[test]
+    fn remove_under_prunes_a_stale_registration_for_a_deleted_checkout() {
+        // A leftover directory whose `git worktree add` registration also
+        // survived (git never noticed the checkout's `.git` file go). The
+        // directory has no `.git`, so removal takes the direct-delete path —
+        // which must still drop the registry entry, or every later
+        // `git worktree add` at the same path fails and `git worktree list`
+        // keeps reporting a "prunable" worktree.
+        let source_root = tempfile::tempdir().unwrap();
+        let worktrees_root = tempfile::tempdir().unwrap();
+        let repo = init_repo(source_root.path(), "corral");
+        let wt = create_under(
+            &repo,
+            worktrees_root.path(),
+            "corral",
+            "weeding",
+            &crate::project_settings::ProjectSettings::default(),
+        )
+        .unwrap();
+        std::fs::remove_file(wt.path.join(".git")).unwrap();
+        assert!(
+            git::git(&repo, &["worktree", "list"])
+                .unwrap()
+                .contains("weeding")
+        );
+
+        remove_under(&repo, worktrees_root.path(), "corral", "weeding", true).unwrap();
+
+        assert!(!wt.path.exists());
+        assert!(
+            !git::git(&repo, &["worktree", "list"])
+                .unwrap()
+                .contains("weeding"),
+            "the stale registration should be pruned"
+        );
+        // Unpushed, and its checkout is gone: nothing can be referencing it.
+        assert!(
+            git::git(
+                &repo,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "refs/heads/feat/weeding"
+                ]
+            )
+            .is_err(),
+            "an orphaned branch with no background should be deleted"
+        );
+    }
+
+    #[test]
+    fn remove_under_keeps_a_pushed_branch_for_a_leftover_directory() {
+        // Same leftover shape, but the branch was pushed — deleting it would
+        // delete a remote branch's local half (and `finish`'s remote push is
+        // keyed off a successful local delete), so it must stay.
+        let source_root = tempfile::tempdir().unwrap();
+        let worktrees_root = tempfile::tempdir().unwrap();
+        let remote_root = tempfile::tempdir().unwrap();
+        let remote = remote_root.path().join("origin.git");
+
+        let repo = init_repo(source_root.path(), "corral");
+        run_git(
+            remote_root.path(),
+            &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+        );
+        run_git(
+            &repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        run_git(&repo, &["push", "--quiet", "origin", "main"]);
+
+        let wt = create_under(
+            &repo,
+            worktrees_root.path(),
+            "corral",
+            "weeding",
+            &crate::project_settings::ProjectSettings::default(),
+        )
+        .unwrap();
+        run_git(
+            &wt.path,
+            &["push", "--quiet", "-u", "origin", "feat/weeding"],
+        );
+        std::fs::remove_file(wt.path.join(".git")).unwrap();
+
+        remove_under(&repo, worktrees_root.path(), "corral", "weeding", true).unwrap();
+
+        assert!(
+            git::git(
+                &repo,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "refs/heads/feat/weeding"
+                ]
+            )
+            .is_ok(),
+            "a pushed branch must survive its leftover directory"
+        );
+    }
+
+    #[test]
+    fn worktree_serializes_its_status_error_for_the_ui() {
+        // The middle pane's "What git said" is this field crossing IPC as
+        // `status_error` — a rename or a `skip_serializing_if` here would leave
+        // that card empty with nothing else failing.
+        let json = serde_json::to_value(Worktree {
+            project: "corral".into(),
+            feature: "grading".into(),
+            slug: "grading".into(),
+            branch: "feat/grading".into(),
+            path: PathBuf::from("/tmp/grading"),
+            status: None,
+            status_error: Some("git failed: fatal: not a git repository".into()),
+            has_resumable_session: false,
+            note: String::new(),
+            title: String::new(),
+            pr_state: None,
+            pr_checks: None,
+            has_setup_command: false,
+        })
+        .unwrap();
+        assert_eq!(
+            json["status_error"],
+            "git failed: fatal: not a git repository"
+        );
+        assert!(json["status"].is_null());
+    }
+
+    #[test]
+    fn worktree_omits_an_absent_status_error() {
+        // A healthy worktree's payload (which the poll cache and the frontend's
+        // fixtures are full of) must stay exactly as it was.
+        let json = serde_json::to_value(Worktree {
+            project: "corral".into(),
+            feature: "grading".into(),
+            slug: "grading".into(),
+            branch: "feat/grading".into(),
+            path: PathBuf::from("/tmp/grading"),
+            status: None,
+            status_error: None,
+            has_resumable_session: false,
+            note: String::new(),
+            title: String::new(),
+            pr_state: None,
+            pr_checks: None,
+            has_setup_command: false,
+        })
+        .unwrap();
+        assert!(json.get("status_error").is_none());
+    }
+
+    #[test]
+    fn worktree_parses_without_a_status_error() {
+        // Old on-disk/emitted payloads predate the field: `#[serde(default)]`
+        // must keep them readable.
+        let json = r#"{
+            "project": "corral", "feature": "grading", "slug": "grading",
+            "branch": "feat/grading", "path": "/tmp/grading", "status": null,
+            "has_resumable_session": false, "note": "", "title": ""
+        }"#;
+        let wt: Worktree = serde_json::from_str(json).unwrap();
+        assert_eq!(wt.status_error, None);
+    }
+
+    #[test]
+    fn list_under_reports_why_a_leftover_directory_has_no_status() {
+        // What the UI's "not a git repository" state is built from: the
+        // directory is listed (the user can still remove it from the sidebar),
+        // with no git status and the git error saying why.
+        let worktrees_root = tempfile::tempdir().unwrap();
+        let stale = worktrees_root.path().join("corral").join("weeding");
+        std::fs::create_dir_all(&stale).unwrap();
+
+        let found = list_under(worktrees_root.path()).unwrap();
+
+        assert_eq!(found.len(), 1);
+        assert!(found[0].status.is_none());
+        let reason = found[0]
+            .status_error
+            .as_deref()
+            .expect("a statusless worktree should say why");
+        assert!(
+            reason.contains("not a git repository"),
+            "unexpected reason: {reason}"
+        );
+    }
+
+    #[test]
+    fn list_under_reports_no_error_for_a_real_worktree() {
+        let source_root = tempfile::tempdir().unwrap();
+        let worktrees_root = tempfile::tempdir().unwrap();
+        let repo = init_repo(source_root.path(), "corral");
+        create_under(
+            &repo,
+            worktrees_root.path(),
+            "corral",
+            "weeding",
+            &crate::project_settings::ProjectSettings::default(),
+        )
+        .unwrap();
+
+        let found = list_under(worktrees_root.path()).unwrap();
+
+        assert!(found[0].status.is_some());
+        assert_eq!(found[0].status_error, None);
+    }
+
+    #[test]
+    fn worktree_records_parses_paths_and_branches() {
+        let porcelain = "worktree /Users/me/source/corral\nHEAD abc\nbranch refs/heads/main\n\n\
+                         worktree /Users/me/corral/corral/weeding\nHEAD def\n\
+                         branch refs/heads/feat/weeding\n\n\
+                         worktree /Users/me/corral/corral/detached\nHEAD 111\ndetached\n\n";
+        assert_eq!(
+            worktree_records(porcelain),
+            vec![
+                WorktreeRecord {
+                    worktree: "/Users/me/source/corral".into(),
+                    branch: Some("main".into()),
+                },
+                WorktreeRecord {
+                    worktree: "/Users/me/corral/corral/weeding".into(),
+                    branch: Some("feat/weeding".into()),
+                },
+                WorktreeRecord {
+                    worktree: "/Users/me/corral/corral/detached".into(),
+                    branch: None,
+                },
+            ]
+        );
     }
 
     #[test]

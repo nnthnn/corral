@@ -4,7 +4,7 @@ import { removeWorktree } from "../lib/actions";
 import { showError } from "../lib/toasts";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
-import { shortenPath } from "../utils";
+import { isUnregistered, shortenPath } from "../utils";
 import { Button } from "./Button";
 
 function close(): void {
@@ -65,6 +65,16 @@ export function DeleteDialog() {
       `${st.ahead} commit${st.ahead === 1 ? "" : "s"} not merged upstream.`,
     );
   }
+  // A leftover directory with no git status has no branch to delete and no
+  // changes to lose — offering "Also delete branch" over a branch that isn't
+  // this folder's (or may not exist) would be a checkbox with nothing behind
+  // it. Say what it is instead of showing an empty warning set.
+  const unregistered = isUnregistered(wt);
+  if (unregistered) {
+    warnings.push(
+      "Not a git worktree — its folder has no git registration. Removing deletes the folder.",
+    );
+  }
 
   return (
     <dialog ref={ref} onClose={close}>
@@ -79,17 +89,21 @@ export function DeleteDialog() {
           </code>
         </p>
         {warnings.length > 0 && <p className="warn">{warnings.join(" ")}</p>}
-        <label className="checkbox-row">
-          <input
-            type="checkbox"
-            checked={deleteBranch}
-            onChange={(e) => setDeleteBranch(e.target.checked)}
-          />
-          <span className="whitespace-nowrap">Also delete branch</span>
-        </label>
-        <p className="hint">
-          <code className="whitespace-normal break-all">{wt.branch}</code>
-        </p>
+        {st && (
+          <>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={deleteBranch}
+                onChange={(e) => setDeleteBranch(e.target.checked)}
+              />
+              <span className="whitespace-nowrap">Also delete branch</span>
+            </label>
+            <p className="hint">
+              <code className="whitespace-normal break-all">{wt.branch}</code>
+            </p>
+          </>
+        )}
         <menu>
           <Button variant="ghost" onClick={close}>
             Cancel

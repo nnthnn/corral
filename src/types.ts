@@ -28,6 +28,12 @@ export interface Worktree {
   branch: string;
   path: string;
   status: GitStatus | null;
+  /** Why `status` is `null` — the `git status` error, for a leftover
+   * directory whose worktree registration is gone (the sidebar's "broken"
+   * row). Optional because fixtures and non-list constructors don't set it;
+   * `isUnregistered()` in `utils.ts` is the predicate (a null status with no
+   * reason is an under-specified fixture, not a broken worktree). */
+  status_error?: string | null;
   has_resumable_session: boolean;
   note: string;
   /** Human-readable name set via rename, e.g. "Fix Login Timeout". Empty

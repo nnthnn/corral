@@ -110,6 +110,23 @@ export function deriveLifecycleState(
   return "new";
 }
 
+/** Whether this worktree's directory isn't a git worktree at all — the state
+ * `deriveLifecycleState` calls "broken" (its `status` is the `null` that only
+ * an unreadable `git status` produces).
+ *
+ * Keyed on the *reason*, not on `status` being null, on purpose: a worktree
+ * fixture built without a git status is just an under-specified fixture in
+ * tests and other non-list callers, and it should render as an ordinary
+ * worktree rather than as a leftover folder. Real worktrees from
+ * `worktree::list()` always carry `status_error` when (and only when) their
+ * git status failed. */
+export function isUnregistered(wt: {
+  status: GitStatus | null;
+  status_error?: string | null;
+}): boolean {
+  return !wt.status && !!wt.status_error;
+}
+
 /** True once there's nothing left to do on this branch but remove it — see
  * `deriveLifecycleState` for the full precedence rules (dirty vetoes,
  * GitHub PR state takes priority over local git ancestry when known). */
