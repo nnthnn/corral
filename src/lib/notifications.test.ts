@@ -8,6 +8,7 @@ import type { SessionInfo } from "../session";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import {
+  armAlertRearm,
   clearNotificationBadge,
   initNotifications,
   maybeNotifyWaiting,
@@ -15,6 +16,7 @@ import {
   notifyExit,
   playSound,
   resetAlertLatch,
+  resetAllAlertLatches,
   resetAudioContextForTests,
   resetDockBadgeForTests,
 } from "./notifications";
@@ -62,9 +64,9 @@ beforeEach(() => {
   // files' tests otherwise, and an assertion here would be riding on the
   // previous test's sends.
   resetDockBadgeForTests();
-  // Latches outlive the store (they track banner ids), so a test that
-  // reuses an id must start from "nothing has been said yet".
-  resetAlertLatch(["corral/hulling", "corral/weeding"]);
+  // Latches and banner ids outlive the store, so every test must start from
+  // "nothing has been said yet" — including any id a later test adds.
+  resetAllAlertLatches();
   vi.restoreAllMocks();
   vi.mocked(invoke).mockReset();
   vi.mocked(isPermissionGranted).mockReset();
@@ -145,7 +147,10 @@ describe("alert collapse", () => {
   });
 
   it("stays quiet instead of stacking a second banner where replace isn't supported", async () => {
-    // macOS returns no id; Linux/DBus would return one here.
+    // macOS returns no id; Linux/DBus would return one here. The second alert
+    // must land *after* the first resolved to null — posted synchronously, it
+    // would be swallowed by the latch before any promise ran, and this would
+    // pass even if the null key fell through to posting again.
     vi.mocked(invoke).mockResolvedValue(null);
     useStore.setState((s) => ({
       sessions: new Map([["corral/hulling", session()]]),
@@ -153,12 +158,39 @@ describe("alert collapse", () => {
       selectedId: null,
     }));
     maybeNotifyWaiting("corral/hulling");
-    await vi.waitFor(() => expect(useStore.getState().sessions.size).toBe(1));
+    await vi.waitFor(() =>
+      expect(useStore.getState().alertedWorktrees.size).toBe(1),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
     notifyExit("corral/hulling", "corral", "hulling", 0, false);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    // One banner only. (Counted on the notification itself — collapsing a
-    // alert still badges the icon, so `invoke` sees a `set_dock_badge` too.)
+    // One banner only. Counted on the notification itself: collapsing an
+    // alert still badges the icon, so `invoke` also sees a `set_dock_badge`.
     expect(mockedSends()).toHaveLength(1);
+  });
+
+  it("keeps the headline and the worktree name when it rewrites the banner", async () => {
+    vi.mocked(invoke).mockImplementation(((cmd: string) =>
+      cmd === "send_notification"
+        ? Promise.resolve("corral-alert-1")
+        : Promise.resolve(null)) as never);
+    useStore.setState((s) => ({
+      sessions: new Map([["corral/hulling", session()]]),
+      worktrees: [worktree({ title: "Fix Login Timeout" })],
+      settings: { ...s.settings, notifications_enabled: true },
+      selectedId: null,
+    }));
+    maybeNotifyWaiting("corral/hulling");
+    await vi.waitFor(() => expect(mockedSends()).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    notifyExit("corral/hulling", "corral", "hulling", 0, false);
+    await vi.waitFor(() => expect(mockedSends()).toHaveLength(2));
+    const [first, second] = mockedSends();
+    expect(second).toEqual({
+      ...first,
+      body: expect.stringContaining("Fix Login Timeout"),
+      replaceKey: "corral-alert-1",
+    });
   });
 
   it("alerts again after the window is refocused", () => {
@@ -225,7 +257,67 @@ describe("maybeNotifyWaiting", () => {
     maybeNotifyWaiting("corral/hulling");
     expect(mockedSends()).toHaveLength(2);
   });
+});
 
+describe("armAlertRearm", () => {
+  // Its own `beforeEach` for fake timers, so it can't sit inside the
+  // `maybeNotifyWaiting` block above — the cases after it belong there.
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const startWaiting = (waiting: boolean) => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    useStore.setState((s) => ({
+      sessions: new Map([["corral/hulling", session({ waiting })]]),
+      settings: { ...s.settings, notifications_enabled: true },
+      selectedId: null,
+    }));
+    maybeNotifyWaiting("corral/hulling");
+  };
+
+  it("re-arms after a working period that lasts", async () => {
+    startWaiting(true);
+    armAlertRearm("corral/hulling", 5000);
+    useStore.setState((s) => {
+      const sessions = new Map(s.sessions);
+      sessions.set("corral/hulling", { ...session(), waiting: false });
+      return { sessions };
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+    maybeNotifyWaiting("corral/hulling");
+    expect(mockedSends()).toHaveLength(2);
+  });
+
+  it("doesn't re-arm from a Stop that reports working while background work runs", async () => {
+    // Claude Code's `Stop` alone reports working, and the idle hook for the
+    // same pause lands right after it.
+    startWaiting(true);
+    armAlertRearm("corral/hulling", 5000);
+    await vi.advanceTimersByTimeAsync(5000);
+    useStore.setState((s) => {
+      const sessions = new Map(s.sessions);
+      sessions.set("corral/hulling", { ...session(), waiting: true });
+      return { sessions };
+    });
+    maybeNotifyWaiting("corral/hulling");
+    expect(mockedSends()).toHaveLength(1);
+  });
+
+  it("cancels the pending re-arm when the session settles back to waiting", async () => {
+    startWaiting(true);
+    armAlertRearm("corral/hulling", 5000);
+    armAlertRearm("corral/hulling", 5000);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(useStore.getState().alertedWorktrees.size).toBe(1);
+  });
+});
+
+// Back in `maybeNotifyWaiting`'s group: fake timers are off again here.
+describe("maybeNotifyWaiting (cont.)", () => {
   it("doesn't notify for the worktree currently selected and focused", () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     useStore.setState((s) => ({

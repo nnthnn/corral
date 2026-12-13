@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionInfo } from "../session";
 import { useStore } from "../store";
 import type { PrInfo, Worktree } from "../types";
+import { resetAllAlertLatches } from "./notifications";
 import { refreshReviewFindings } from "./review";
 import {
   onSessionExit,
@@ -45,6 +46,10 @@ const session = (overrides: Partial<SessionInfo> = {}): SessionInfo => ({
 
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
+  // The alert latch and banner ids live outside the store (they survive
+  // `getInitialState`), so one test's notification would otherwise swallow
+  // the next test's — which reuses the same worktree id.
+  resetAllAlertLatches();
   vi.mocked(invoke).mockReset().mockResolvedValue({ base: null, files: [] });
 });
 

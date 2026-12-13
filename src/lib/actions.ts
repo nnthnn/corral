@@ -3,6 +3,7 @@ import type { Worktree } from "../types";
 import { adjacentWorktreeId, insertWorktree, wtId } from "../utils";
 import { loadChanges } from "./changes";
 import { refreshGithubCapability } from "./github";
+import { resetAlertLatch } from "./notifications";
 import { forgetPrState, movePrState } from "./pr";
 import { refreshReviewFindings } from "./review";
 import { invoke } from "./tauri";
@@ -283,6 +284,11 @@ function finishRowExit(id: string, flash: boolean): void {
   // still in flight for this id is stale rather than authoritative — see
   // `syncPr`'s guard.
   forgetPrState(id);
+  // Drop the latch *and* the banner id through the module that owns them. A
+  // worktree recreated with the same `project/feature` must not inherit the
+  // removed one's banner, or its first alert asks the daemon to replace a
+  // notification that no longer exists and the alert silently disappears.
+  resetAlertLatch([id]);
   // Every map/set below is keyed by the worktree id. Anything left behind
   // belongs to the *old* worktree — most visibly a PR tab (tab membership is
   // derived from `prByWtId`) plus dead checks and Run/Setup output — so sweep

@@ -344,16 +344,35 @@ export function isWatching(s: AppState, id: string): boolean {
   return document.hasFocus() && id === s.selectedId;
 }
 
-/** First banner shown per worktree since you last looked at the app, so a
- * later alert for the same one can rewrite it in place rather than stack a
- * second banner (`postNotification`'s `replace_key`). Not store state: it's
- * an implementation detail of how one burst is collapsed. */
-const alertIds = new Map<string, string | null>();
+/** How long a `working` period must last before it counts as a new turn. */
+export const ALERT_REARM_DELAY_MS = 5000;
 
-/** Drop this worktree's latch and banner id — nothing has been said about it
- * yet, so the next alert is a fresh one. Called when you look away from the
- * app (`watchFocus`), when a session starts working again (a new turn), and
- * on exit/removal. */
+/** Pending `armAlertRearm` timers, per worktree. */
+const rearmTimers = new Map<string, number>();
+
+/** The banner posted for each worktree since it was last reset, and the
+ * headline it leads with, so a later alert can rewrite it in place instead of
+ * stacking a second one (`postNotification`'s `replace_key`). Not store state:
+ * it's an implementation detail of how one burst is collapsed. */
+const alertBanners = new Map<
+  string,
+  { id: string | null; headline: string; about: string }
+>();
+
+/** Forget the banner and any pending re-arm timer for a single worktree —
+ * its next alert starts fresh, with its own sound and its own banner. */
+function forgetAlert(id: string): void {
+  const timer = rearmTimers.get(id);
+  if (timer !== undefined) {
+    window.clearTimeout(timer);
+    rearmTimers.delete(id);
+  }
+  alertBanners.delete(id);
+}
+
+/** Drop this worktree's latch and banner, so the next alert is a fresh one.
+ * Called when its session starts a new turn, when a fresh session starts, and
+ * (via `actions.ts::finishRowExit`) when the worktree goes away. */
 export function resetAlertLatch(ids: Iterable<string>): void {
   const s = useStore.getState();
   const drop = new Set(ids);
@@ -361,7 +380,7 @@ export function resetAlertLatch(ids: Iterable<string>): void {
   if (kept.length !== s.alertedWorktrees.size) {
     useStore.setState({ alertedWorktrees: new Set(kept) });
   }
-  for (const id of drop) alertIds.delete(id);
+  for (const id of drop) forgetAlert(id);
 }
 
 /** Reset every worktree's latch — "you looked at the app, now you've looked
@@ -370,53 +389,85 @@ export function resetAllAlertLatches(): void {
   if (useStore.getState().alertedWorktrees.size > 0) {
     useStore.setState({ alertedWorktrees: new Set() });
   }
-  alertIds.clear();
+  const ids = [...alertBanners.keys(), ...rearmTimers.keys()];
+  for (const id of ids) forgetAlert(id);
+}
+
+/**
+ * Re-arm a worktree's alert **once**, `delayMs` after its status changes —
+ * unless it settles back to waiting in the meantime, or is re-armed again
+ * before then. Called on any working→ status change.
+ *
+ * Why a timer and not the edge itself: Claude Code's `Stop` hook alone reports
+ * working when the turn paused with a background shell/subagent still running
+ * (`background_tasks`), and an `idle_prompt` / `agent_needs_input`
+ * notification can arrive moments later for the *same* pause. Re-arming
+ * immediately on that `working` would let the idle hook post a whole second
+ * banner and chime — the noise this all exists to remove. Clearing the timer
+ * on the next `waiting` keeps a same-burst pair folded; a real new turn keeps
+ * working for longer than the delay, so it still gets its own alert.
+ */
+export function armAlertRearm(id: string, delayMs: number): void {
+  const existing = rearmTimers.get(id);
+  if (existing !== undefined) window.clearTimeout(existing);
+  rearmTimers.set(
+    id,
+    window.setTimeout(() => {
+      rearmTimers.delete(id);
+      if (useStore.getState().sessions.get(id)?.waiting) return;
+      resetAlertLatch([id]);
+    }, delayMs),
+  );
 }
 
 /**
  * Alert for a worktree, at most once per focus period.
  *
  * One worktree can produce several alerts in a row — most often the
- * `Stop`-then-idle pair (the agent settles at its prompt and then immediately
- * asks for input), sometimes an exit arriving right after a waiting
+ * `Stop`-then-idle pair, sometimes an exit arriving right after a waiting
  * transition. Each is a separate, legitimate event, but hearing about all of
  * them is noise. So the first one sounds and posts; every further one for
- * that worktree replaces the audible banner's text in place (silently) rather
- * than posting another. Everything opens up again once you've focused the app
- * and then looked away (`resetAllAlertLatches`), or when the next thing
- * happens to a different worktree.
+ * that worktree rewrites the same banner in place, silently, keeping both the
+ * original headline and the worktree name so it still says what it's about.
+ * Everything opens up again once you've focused the app and then looked away
+ * (`resetAllAlertLatches`), once a new turn has started
+ * (`armAlertRearm`), or for a different worktree.
  *
  * Keyed on the worktree id, not the session: the exiting session is often
  * replaced by a `--resume` a moment later, and that isn't a new thing to
  * report.
  *
- * - `title`: the alert itself — the first line of the banner.
- * - `body`: what it's about (the worktree name), with no period, so it reads
- *   as a sentence either way.
- * - `detail`: only rendered when an alert *replaces* an earlier one, where
- *   the original headline carries over ("Done. Moving on." + "Corral".
- *   becomes "Done. Moving on. Corral. Finished.").
+ * - `title`: the alert itself — the leading line of the banner.
+ * - `about`: what it's about (the worktree name) — always shown.
+ * - `status`: the current state, shown under the worktree name when this
+ *   alert replaces an earlier one.
  */
 export function alertWorktree(
   id: string,
   title: string,
-  body: string,
-  detail: string,
+  about: string,
+  status: string,
 ): void {
   const s = useStore.getState();
   if (isWatching(s, id)) return;
 
-  if (s.alertedWorktrees.has(id)) {
+  const existing = alertBanners.get(id);
+  if (existing) {
     // You already heard about this one. Update the banner it left behind
-    // where the platform allows it; where it doesn't (`null` id — macOS'
+    // where the platform allows it; where it doesn't (`id: null` — macOS'
     // notification API has no replace), stay silent rather than stack a
-    // second banner on top of the first. Either way the app icon still gets
-    // its dot: `markNotified` is what records "something happened while you
-    // were away", and a collapsed alert is still an alert.
+    // second banner on top of the first.
+    //
+    // Either way the app icon still gets its dot: `markNotified` is what
+    // records "something happened while you were away", and a collapsed alert
+    // is still one.
     markNotified();
-    const replaceKey = alertIds.get(id) ?? null;
-    if (replaceKey) {
-      void postNotification(`${title} ${body}.`, `${detail}`, replaceKey);
+    if (existing.id) {
+      void postNotification(
+        existing.headline,
+        `${about}. ${status}`,
+        existing.id,
+      );
     }
     return;
   }
@@ -424,14 +475,13 @@ export function alertWorktree(
   const alertedWorktrees = new Set(s.alertedWorktrees);
   alertedWorktrees.add(id);
   useStore.setState({ alertedWorktrees });
-  alertIds.set(id, null);
+  const banner = { id: null as string | null, headline: title, about };
+  alertBanners.set(id, banner);
   markNotified();
-  void postNotification(title, body, null).then((key) => {
-    // Only keep the id if this is still the same alert burst — a reset in
-    // between means the banner no longer belongs to this latch.
-    if (key && useStore.getState().alertedWorktrees.has(id)) {
-      alertIds.set(id, key);
-    }
+  void postNotification(title, about, null).then((key) => {
+    // Only keep the id if this is still the same banner — a reset in between
+    // means the one on screen no longer belongs to this worktree.
+    if (key && alertBanners.get(id) === banner) banner.id = key;
   });
   playSound();
 }
@@ -473,4 +523,13 @@ export function notifyExit(
     notificationSubject(project, feature),
     killed ? "Stopped." : code === 0 ? "Finished." : "Exited with an error.",
   );
+  // The session is gone, so there is no "next turn" to wait for: a later
+  // alert for this worktree (a resumed agent crashing, say) is a new thing to
+  // say, not an update to the one just posted. Deliberately not part of
+  // `forgetAlert`, which must leave the banner this call just posted in place.
+  const timer = rearmTimers.get(id);
+  if (timer !== undefined) {
+    window.clearTimeout(timer);
+    rearmTimers.delete(id);
+  }
 }
