@@ -126,11 +126,17 @@ describe("MainHead", () => {
       screen.getByRole("button", { name: "Choose app to open in" }),
     );
     fireEvent.click(screen.getByRole("menuitem", { name: /iTerm2/ }));
-    // A terminal picked from the menu takes the button over.
-    expect(
-      screen.getByRole("button", { name: "Open in iTerm2" }),
-    ).toBeInTheDocument();
+    // A terminal picked from the menu takes the button over…
     expect(useStore.getState().settings.open_with_kind).toBe("terminal");
+    vi.mocked(invoke).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Open in iTerm2" }));
+    // …and the main half launches it as a terminal, not through the editor
+    // launcher.
+    expect(invoke).toHaveBeenCalledWith(
+      "open_terminal",
+      expect.objectContaining({ terminalCommand: "iTerm2" }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith("open_in_zed", expect.anything());
   });
 
   it("records an editor picked from the Open with menu as an editor", async () => {
