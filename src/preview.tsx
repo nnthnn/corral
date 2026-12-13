@@ -410,6 +410,27 @@ const PR_PREVIEW_DETAILS: PrDetails = {
     "",
     "> Screenshots and a short clip are in the PR description on GitHub.",
   ].join("\n"),
+  created_at: "2026-11-12T02:00:00Z",
+  commits: [
+    {
+      oid: "756bd80c1a2b3c4d",
+      headline: "Add Ctrl+1–9 worktree jumps",
+      committed_at: "2026-11-12T01:40:00Z",
+      author: "nnthnn",
+    },
+    {
+      oid: "3fa21c4e5f6a7b8c",
+      headline: "Keep the palette ranking in sidebar order",
+      committed_at: "2026-11-12T01:55:00Z",
+      author: "nnthnn",
+    },
+    {
+      oid: "9c0e7d2d9e8f7a6b",
+      headline: "Show the shortcut in the hover card",
+      committed_at: "2026-11-12T03:50:00Z",
+      author: "nnthnn",
+    },
+  ],
   comments: [
     {
       id: "https://github.com/nnthnn/corral/pull/128#issuecomment-1",

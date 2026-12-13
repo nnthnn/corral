@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as checks from "../lib/checks";
 import type { PrSyncResult } from "../lib/pr";
@@ -413,11 +413,15 @@ describe("PrPane", () => {
       ]),
     });
     render(<PrPane wt={wt} />);
-    expect(screen.getAllByText("2 comments").length).toBeGreaterThan(0);
-    expect(screen.getByText("jhsu")).toBeInTheDocument();
-    expect(screen.getByText("nice, much better")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Comments" }).textContent,
+    ).toContain("2");
+    const card = screen.getByText("nice, much better").closest("article");
+    expect(card).not.toBeNull();
+    const review = within(card as HTMLElement);
+    expect(review.getByText("jhsu")).toBeInTheDocument();
     // The header says what the reviewer did, not just "commented".
-    expect(screen.getByText(/approved these changes/)).toBeInTheDocument();
+    expect(review.getByText(/approved these changes/)).toBeInTheDocument();
   });
 
   it("expands the Approvals segment to list each reviewer's latest state", () => {
@@ -469,14 +473,17 @@ describe("PrPane", () => {
     });
     render(<PrPane wt={wt} />);
     // Collapsed by default.
-    expect(screen.queryByText("alice")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Reviewers" }),
+    ).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Approvals" }));
-    expect(screen.getByText("alice")).toBeInTheDocument();
-    expect(screen.getByText("bob")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Reviews" }));
+    const panel = within(screen.getByRole("region", { name: "Reviewers" }));
+    expect(panel.getByText("alice")).toBeInTheDocument();
+    expect(panel.getByText("bob")).toBeInTheDocument();
     // alice + bob, and no leftover "Changes requested" row for alice.
-    expect(screen.getAllByText("Approved")).toHaveLength(2);
-    expect(screen.queryByText("Changes requested")).not.toBeInTheDocument();
+    expect(panel.getAllByText("Approved")).toHaveLength(2);
+    expect(panel.queryByText("Changes requested")).not.toBeInTheDocument();
   });
 
   it("shows an empty Approvals panel with No reviews yet", () => {
@@ -489,7 +496,7 @@ describe("PrPane", () => {
       ]),
     });
     render(<PrPane wt={wt} />);
-    fireEvent.click(screen.getByRole("button", { name: "Approvals" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reviews" }));
     expect(screen.getByText("No reviews yet.")).toBeInTheDocument();
   });
 
@@ -524,9 +531,7 @@ describe("PrPane", () => {
       ]),
     });
     render(<PrPane wt={wt} />);
-    expect(
-      screen.getByRole("button", { name: "Approvals" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reviews" })).toBeInTheDocument();
     expect(screen.getByText("Not required · 1 review")).toBeInTheDocument();
   });
 
@@ -573,10 +578,11 @@ describe("PrPane", () => {
       ]),
     });
     render(<PrPane wt={wt} />);
-    fireEvent.click(screen.getByRole("button", { name: "Approvals" }));
-    expect(screen.getAllByText(/alice/i)).toHaveLength(1);
-    expect(screen.getByText("Approved")).toBeInTheDocument();
-    expect(screen.queryByText("Changes requested")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Reviews" }));
+    const panel = within(screen.getByRole("region", { name: "Reviewers" }));
+    expect(panel.getAllByText(/alice/i)).toHaveLength(1);
+    expect(panel.getByText("Approved")).toBeInTheDocument();
+    expect(panel.queryByText("Changes requested")).not.toBeInTheDocument();
   });
 
   it("calls addCommentsToChat for a single comment's Add to chat", () => {
@@ -604,10 +610,13 @@ describe("PrPane", () => {
       screen.getByRole("heading", { name: "Summary" }),
     ).toBeInTheDocument();
     expect(screen.getByText(/did a thing/)).toBeInTheDocument();
-    // The description itself has no author/"opened this pull request" chrome.
-    expect(
-      screen.queryByText("opened this pull request"),
-    ).not.toBeInTheDocument();
+    // The description itself has no author/"opened this pull request" chrome;
+    // that line belongs to the timeline.
+    const description = within(
+      screen.getByRole("region", { name: "Description" }),
+    );
+    expect(description.queryByText(/opened this pull request/)).toBeNull();
+    expect(description.queryByText("octocat")).toBeNull();
   });
 
   it("shows Approval required in the summary card when review is required and checks pass", () => {
@@ -641,7 +650,7 @@ describe("PrPane", () => {
     expect(screen.getByText("All checks have passed")).toBeInTheDocument();
     // No review required → no empty Approvals column.
     expect(
-      screen.queryByRole("button", { name: "Approvals" }),
+      screen.queryByRole("button", { name: "Reviews" }),
     ).not.toBeInTheDocument();
   });
 
@@ -1757,7 +1766,7 @@ describe("PrPane loading vs failed vs none", () => {
     });
     render(<PrPane wt={wt} />);
     const commentsColumn = screen.getByRole("button", { name: "Comments" });
-    expect(commentsColumn.textContent).toContain("1 comment");
+    expect(commentsColumn.textContent).toBe("Comments1");
     expect(screen.getByText("Add feature")).toBeInTheDocument();
   });
 
@@ -1879,7 +1888,10 @@ describe("PrPane loading vs failed vs none", () => {
     });
     render(<PrPane wt={wt} />);
     expect(screen.getByText("Add feature")).toBeInTheDocument();
-    expect(screen.getAllByText("1 comment").length).toBeGreaterThan(0);
+    expect(screen.getByText("CI note")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Comments" }).textContent).toBe(
+      "Comments1",
+    );
   });
 });
 
@@ -1973,5 +1985,109 @@ describe("prDetailsState", () => {
     expect(
       prDetailsState({ known: false, info: null, details: null }, null),
     ).toBe("unknown");
+  });
+});
+
+describe("PrPane timeline", () => {
+  const timelineDetails: PrDetails = {
+    ...details,
+    created_at: "2026-07-14T10:00:00Z",
+    commits: [
+      {
+        oid: "756bd80aaaaaaaa",
+        headline: "Group the Changes pane",
+        committed_at: "2026-07-14T09:00:00Z",
+        author: "octocat",
+      },
+      {
+        oid: "9c0e7d2bbbbbbbb",
+        headline: "Retire SyncIcon",
+        committed_at: "2026-07-15T03:00:00Z",
+        author: "octocat",
+      },
+    ],
+    comments: [
+      {
+        id: "review:PRR_1",
+        author: "sarah",
+        body: "Two small things.",
+        created_at: "2026-07-15T02:00:00Z",
+        url: "",
+        review_state: "CHANGES_REQUESTED",
+        inline_comments: [
+          {
+            id: "rc1",
+            author: "sarah",
+            body: "Hoist the icon.",
+            created_at: "2026-07-15T02:00:00Z",
+            url: "https://x/rc1",
+            review_state: "",
+            location: { path: "src/a.tsx", line: 12 },
+          },
+        ],
+      },
+    ],
+    reviews: [
+      {
+        author: "sarah",
+        state: "CHANGES_REQUESTED",
+        submitted_at: "2026-07-15T02:00:00Z",
+      },
+      {
+        author: "sarah",
+        state: "APPROVED",
+        submitted_at: "2026-07-15T04:00:00Z",
+      },
+    ],
+  };
+
+  function renderTimeline(info: PrInfo = PR_INFO) {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: { info, details: timelineDetails } }],
+      ]),
+      checksByWtId: new Map([["corral/hulling", [passCheck]]]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+    });
+    render(<PrPane wt={wt} />);
+    return screen.getByRole("region", { name: "Timeline" });
+  }
+
+  it("tells the PR's story in order: opened, pushes, reviews, and where it stands now", () => {
+    const timeline = renderTimeline({ ...PR_INFO, version: "9c0e7d2bbbbbbbb" });
+    const text = timeline.textContent ?? "";
+    const order = [
+      "opened this pull request",
+      "Group the Changes pane",
+      "requested changes",
+      "Retire SyncIcon",
+      "approved these changes",
+      "1/1 checks passed",
+    ].map((s) => text.indexOf(s));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    // The head commit is named by its short sha.
+    expect(within(timeline).getByText(/on 9c0e7d2$/)).toBeInTheDocument();
+  });
+
+  it("shows a review's inline comments as rows in its card, not nested cards", () => {
+    const timeline = within(renderTimeline());
+    const card = timeline.getByText("Two small things.").closest("article");
+    expect(card).not.toBeNull();
+    expect(
+      within(card as HTMLElement).getByText("Hoist the icon."),
+    ).toBeTruthy();
+    expect(card?.querySelectorAll("article")).toHaveLength(0);
+    // One "Add to chat" per card, handing over the whole review.
+    fireEvent.click(within(card as HTMLElement).getByText("Add to chat"));
+    expect(checks.addCommentsToChat).toHaveBeenCalledWith([
+      timelineDetails.comments[0],
+    ]);
+  });
+
+  it("leaves out the Now line without a head commit to name, but keeps the verdict", () => {
+    const timeline = within(renderTimeline());
+    expect(timeline.getByText("1/1 checks passed")).toBeInTheDocument();
+    expect(timeline.queryByText(/ on /)).toBeNull();
   });
 });

@@ -137,6 +137,19 @@ pub struct PrReview {
     pub submitted_at: String,
 }
 
+/// One commit on the PR, for the PR pane's timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrCommit {
+    pub oid: String,
+    /// The commit message's first line.
+    pub headline: String,
+    /// ISO 8601 UTC, like every other timestamp here.
+    pub committed_at: String,
+    /// The first author's GitHub login, else their git name; empty when `gh`
+    /// reported neither.
+    pub author: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrDetails {
     /// The PR these details describe. Carried on the details themselves (not
@@ -169,6 +182,14 @@ pub struct PrDetails {
     /// `comments` because a review may have no body.
     #[serde(default)]
     pub reviews: Vec<PrReview>,
+    /// When the PR was opened (ISO 8601 UTC); empty when `gh` didn't say.
+    /// The timeline's first entry.
+    #[serde(default)]
+    pub created_at: String,
+    /// The PR's commits, oldest first. Defaulted so a details record stored
+    /// before this field existed still reads.
+    #[serde(default)]
+    pub commits: Vec<PrCommit>,
 }
 
 #[derive(Deserialize)]
@@ -196,6 +217,26 @@ pub(crate) struct GhComment {
     #[serde(rename = "createdAt")]
     created_at: String,
     url: String,
+}
+
+/// One entry of `gh pr view --json commits`.
+#[derive(Deserialize)]
+pub(crate) struct GhCommit {
+    oid: String,
+    #[serde(rename = "messageHeadline", default)]
+    message_headline: String,
+    #[serde(rename = "committedDate", default)]
+    committed_date: String,
+    #[serde(default)]
+    authors: Vec<GhCommitAuthor>,
+}
+
+#[derive(Deserialize)]
+struct GhCommitAuthor {
+    #[serde(default)]
+    login: String,
+    #[serde(default)]
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -227,6 +268,8 @@ pub(crate) struct GhPrDetailsWithComments {
     pub review_decision: String,
     pub comments: Vec<GhComment>,
     pub reviews: Vec<GhReview>,
+    pub created_at: String,
+    pub commits: Vec<GhCommit>,
 }
 
 /// Maps the metadata fields of `gh pr view --json
@@ -284,6 +327,27 @@ pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
     // Likewise oldest-first, so the frontend can fold each reviewer down to
     // their latest review by taking the last entry.
     reviews.sort_by(|a, b| a.submitted_at.cmp(&b.submitted_at));
+    let mut commits: Vec<PrCommit> = raw
+        .commits
+        .into_iter()
+        .map(|c| {
+            let author = c
+                .authors
+                .into_iter()
+                .next()
+                .map(|a| if a.login.is_empty() { a.name } else { a.login })
+                .unwrap_or_default();
+            PrCommit {
+                oid: c.oid,
+                headline: c.message_headline,
+                committed_at: c.committed_date,
+                author,
+            }
+        })
+        .collect();
+    // `gh` lists them in branch order already; sorted anyway so the timeline
+    // never depends on that.
+    commits.sort_by(|a, b| a.committed_at.cmp(&b.committed_at));
     PrDetails {
         number: raw.number,
         head_sha: raw.head_sha,
@@ -293,6 +357,8 @@ pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
         review_decision: raw.review_decision,
         comments,
         reviews,
+        created_at: raw.created_at,
+        commits,
     }
 }
 
