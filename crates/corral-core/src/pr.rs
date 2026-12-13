@@ -15,8 +15,8 @@ use std::process::Command;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::checks::{
-    self, GhAuthor, GhComment, GhPrDetailsWithComments, GhReview, PrComment, PrCommentLocation,
-    PrDetails,
+    self, GhAuthor, GhComment, GhCommit, GhPrDetailsWithComments, GhReview, PrComment,
+    PrCommentLocation, PrDetails,
 };
 use crate::error::{Error, Result};
 use crate::log_err::LogErr;
@@ -72,7 +72,7 @@ pub struct PrRead {
 }
 
 /// Shape of `gh pr view --json
-/// number,url,state,isDraft,headRefOid,title,body,author,reviewDecision,comments,reviews`'s
+/// number,url,state,isDraft,headRefOid,title,body,author,reviewDecision,comments,reviews,createdAt,commits`'s
 /// stdout — the status and details field lists merged into one request.
 #[derive(Deserialize)]
 struct GhPrView {
@@ -107,6 +107,10 @@ struct GhPrView {
     comments: Vec<GhComment>,
     #[serde(default)]
     reviews: Vec<GhReview>,
+    #[serde(rename = "createdAt", default)]
+    created_at: String,
+    #[serde(default)]
+    commits: Vec<GhCommit>,
 }
 
 /// `author`'s stand-in when a status-only read didn't ask for it. `login` is
@@ -152,6 +156,8 @@ impl GhPrView {
             review_decision: self.review_decision,
             comments: self.comments,
             reviews: self.reviews,
+            created_at: self.created_at,
+            commits: self.commits,
         });
         (info, self.head_ref_oid, details)
     }
@@ -219,7 +225,15 @@ fn read_pr_impl(dir: &Path, with_details: bool) -> Result<Option<PrRead>> {
     // frontend must not keep a status-only record's approval on screen after a
     // push dismissed it — see `detailsKey` in `src/lib/pr.ts` (DEV-84).
     const STATUS_FIELDS: &str = "number,url,state,isDraft,headRefOid,reviewDecision";
-    const DETAILS_FIELDS: &str = "title,body,author,comments,reviews";
+    // `createdAt` and `commits` feed the PR pane's timeline (opened, then
+    // each run of commits between reviews and comments). `commits` is bounded
+    // by `gh` itself: its query asks for the first 100 commits, each a few
+    // hundred bytes (headline, body, authors, two dates; `--json` can't select
+    // subfields), so a details read grows by tens of KB at most. It runs on tab
+    // activation and Refresh, not on the background poll (`STATUS_FIELDS`
+    // only). The pane says when it hit that cap, since what's cut is the
+    // *newest* commits.
+    const DETAILS_FIELDS: &str = "title,body,author,comments,reviews,createdAt,commits";
     let fields = if with_details {
         format!("{STATUS_FIELDS},{DETAILS_FIELDS}")
     } else {
@@ -580,6 +594,28 @@ mod tests {
         assert_eq!(head, None);
         assert_eq!(details.review_decision, "");
         assert!(details.reviews.is_empty());
+    }
+
+    #[test]
+    fn pr_view_from_json_reads_the_timeline_fields() {
+        // `createdAt` and `commits` feed the PR pane's timeline. Commits come
+        // back oldest first whatever order `gh` lists them in, each named by
+        // its first author's login, falling back to the git name.
+        let json = r#"{"number":7,"url":"https://x","state":"OPEN","isDraft":false,"title":"t","body":"b","author":{"login":"a"},"comments":[],"createdAt":"2026-12-12T10:00:00Z","commits":[
+            {"oid":"bbb","messageHeadline":"Second","committedDate":"2026-12-12T11:00:00Z","authors":[{"name":"Nathan","email":"n@x","id":"","login":""}]},
+            {"oid":"aaa","messageHeadline":"First","committedDate":"2026-12-12T09:00:00Z","authors":[{"name":"Nathan","email":"n@x","id":"U_1","login":"nnthnn"}]}
+        ]}"#;
+        let (_, _, details) = pr_view_from_json(json).unwrap();
+        assert_eq!(details.created_at, "2026-12-12T10:00:00Z");
+        let commits: Vec<(&str, &str, &str)> = details
+            .commits
+            .iter()
+            .map(|c| (c.oid.as_str(), c.headline.as_str(), c.author.as_str()))
+            .collect();
+        assert_eq!(
+            commits,
+            vec![("aaa", "First", "nnthnn"), ("bbb", "Second", "Nathan")]
+        );
     }
 
     #[test]

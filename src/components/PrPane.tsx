@@ -1,15 +1,21 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import clsx from "clsx";
 import {
+  ArrowDown,
   ArrowUpRight,
+  Check,
   ChevronDown,
   ChevronRight,
   CircleCheck,
+  CircleSlash,
   CircleX,
   Clock,
   ExternalLink,
+  FileDiff,
+  GitCommitHorizontal,
   GitPullRequest,
   Loader2,
+  MessageSquare,
   RefreshCw,
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -30,11 +36,14 @@ import {
   resolvePr,
   syncPrTracked,
 } from "../lib/pr";
+import { buildPrTimeline, type TimelineItem } from "../lib/pr-timeline";
 import { useStore } from "../store";
 import type {
   CheckRun,
   ChecksSummary,
   PrComment,
+  PrCommit,
+  PrInfo,
   PrReview,
   Worktree,
 } from "../types";
@@ -213,174 +222,360 @@ function commentAction(reviewState: string): string {
     case "CHANGES_REQUESTED":
       return "requested changes";
     case "DISMISSED":
-      return "dismissed a review";
+      // The state of a review someone else dismissed, not something the
+      // reviewer did.
+      return "reviewed (since dismissed)";
     default:
       return "commented";
   }
 }
 
-/** One GitHub-style timeline card: a header strip with author + timestamp and
- * a markdown body. Used for the PR description itself and every comment. */
-function TimelineCard({
-  author,
-  time,
-  body,
-  wt,
-  isDescription = false,
-  action = "commented",
-  showHeader = true,
-  scrollBody = false,
-  onAddToChat,
+/** Tone for a review state, shared by the timeline's markers and headers. */
+type Tone = "success" | "danger" | "warning" | "muted";
+
+function reviewTone(reviewState: string): Tone {
+  return reviewStatus(reviewState).tone;
+}
+
+const TONE_TEXT: Record<Tone, string> = {
+  success: "text-success",
+  danger: "text-danger",
+  warning: "text-warning",
+  muted: "text-muted",
+};
+
+/** "· 2 hours ago" for an ISO timestamp, or nothing for a missing one. */
+function ago(iso: string): string {
+  const ms = new Date(iso).getTime();
+  return Number.isNaN(ms) ? "" : ` · ${relativeTime(ms / 1000)}`;
+}
+
+/** The PR's description: a card with no author chrome (the timeline's
+ * "opened" row says who and when). */
+function DescriptionCard({ body, wt }: { body: string; wt: Worktree }) {
+  return (
+    <section
+      aria-label="Description"
+      className="max-h-[25vh] overflow-y-auto rounded-md border border-border bg-surface px-4 py-3"
+    >
+      {body.trim() === "" ? (
+        <p className="text-sub text-muted">No description provided.</p>
+      ) : (
+        <MarkdownPreview wt={wt} path="" text={body} compact />
+      )}
+    </section>
+  );
+}
+
+/** The square marker on the timeline's rail. `dashed` is the "Now" row: a
+ * state, not an event. `inCard` nudges it down to the card header's line. */
+function TimelineMarker({
+  tone = "muted",
+  dashed = false,
+  inCard = false,
   children,
 }: {
-  author: string;
-  time?: string;
-  body: string;
-  wt: Worktree;
-  isDescription?: boolean;
-  action?: string;
-  showHeader?: boolean;
-  scrollBody?: boolean;
-  onAddToChat?: () => void;
-  children?: ReactNode;
+  tone?: Tone;
+  dashed?: boolean;
+  inCard?: boolean;
+  children: ReactNode;
 }) {
-  const isEmpty = body.trim() === "";
   return (
-    <article className="overflow-hidden rounded-lg border border-border bg-surface">
-      {showHeader && (
-        <header className="flex items-center gap-2 border-b border-border bg-surface-2/50 px-3 py-2">
-          <Avatar name={author} />
-          <span className="text-base font-medium text-text">{author}</span>
-          <span className="text-sub text-muted">
-            {isDescription ? "opened this pull request" : action}
-            {time ? ` ${time}` : ""}
-          </span>
-          {onAddToChat && (
-            <div className="ml-auto">
-              <Button
-                variant="ghost"
-                className="px-2 py-1 text-sub"
-                onClick={onAddToChat}
-              >
-                Add to chat
-              </Button>
-            </div>
-          )}
-        </header>
+    <span
+      aria-hidden
+      className={clsx(
+        "relative flex size-6 shrink-0 items-center justify-center rounded-md border bg-bg",
+        dashed ? "border-dashed border-muted" : "border-border",
+        !dashed && tone === "success" && "border-success/60",
+        !dashed && tone === "danger" && "border-danger/60",
+        TONE_TEXT[tone],
+        inCard && "mt-2",
       )}
-      {(!isEmpty || !children) && (
-        <div
-          className={clsx(
-            "px-4 py-3",
-            scrollBody && "max-h-[50vh] overflow-y-auto",
-          )}
-        >
-          {isEmpty ? (
-            <p className="text-sub text-muted">
-              {isDescription ? "No description provided." : "No content."}
-            </p>
-          ) : (
-            <MarkdownPreview wt={wt} path="" text={body} compact />
-          )}
-        </div>
-      )}
-      {children}
-    </article>
-  );
-}
-
-function CommentCard({ comment, wt }: { comment: PrComment; wt: Worktree }) {
-  const { location, inline_comments: inlineComments } = comment;
-  return (
-    <div>
-      {location && (
-        <button
-          type="button"
-          className="mb-1 break-all text-left font-mono text-sub text-muted hover:underline"
-          onClick={() => openUrl(comment.url)}
-        >
-          {formatPrCommentLocation(location)}
-        </button>
-      )}
-      <TimelineCard
-        author={comment.author}
-        time={relativeTime(new Date(comment.created_at).getTime() / 1000)}
-        action={commentAction(comment.review_state)}
-        body={comment.body}
-        wt={wt}
-        onAddToChat={() => addCommentsToChat([comment])}
-      >
-        {inlineComments && inlineComments.length > 0 && (
-          <div className="flex flex-col gap-3 px-4 pb-3 pt-2">
-            {inlineComments.map((inline) => (
-              <CommentCard key={inline.id} comment={inline} wt={wt} />
-            ))}
-          </div>
-        )}
-      </TimelineCard>
-    </div>
-  );
-}
-
-/** A thin progress bar, matching the ones in GitHub's PR summary card. */
-function Bar({ children }: { children?: ReactNode }) {
-  return (
-    <span className="flex h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
+    >
       {children}
     </span>
   );
 }
 
-function BarFill({
-  pct,
-  tone,
+/** A one-line timeline entry: marker, then a sentence. */
+function TimelineLine({
+  marker,
+  children,
 }: {
-  pct: number;
-  tone: "success" | "danger" | "muted";
+  marker: ReactNode;
+  children: ReactNode;
 }) {
-  if (pct <= 0) return null;
   return (
-    <span
-      className={clsx(
-        "h-full",
-        tone === "success" && "bg-success",
-        tone === "danger" && "bg-danger",
-        tone === "muted" && "bg-muted",
-      )}
-      style={{ width: `${Math.min(100, pct)}%` }}
-    />
+    <li className="flex items-center gap-3 text-base">
+      {marker}
+      <span className="min-w-0">{children}</span>
+    </li>
   );
 }
 
-/** One of the three clickable columns in the summary card. */
-function SummarySegment({
+/** `gh pr view --json commits` stops here: its query asks for the first 100
+ * and doesn't page. */
+const GH_COMMIT_LIMIT = 100;
+
+/** How many of a commit run show before "Show N more": a branch pushed before
+ * its PR was opened can carry dozens. */
+const COMMITS_SHOWN = 5;
+
+function CommitRun({ commits, at }: { commits: PrCommit[]; at: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const authors = [...new Set(commits.map((c) => c.author).filter(Boolean))];
+  const shown = expanded ? commits : commits.slice(0, COMMITS_SHOWN);
+  const hidden = commits.length - shown.length;
+  return (
+    <li className="flex items-start gap-3 text-base">
+      <TimelineMarker>
+        <GitCommitHorizontal size={13} />
+      </TimelineMarker>
+      <div className="flex min-w-0 flex-col gap-1.5 pt-0.5">
+        <span>
+          {authors.length > 0 && (
+            <span className="font-semibold">{authors.join(", ")} </span>
+          )}
+          <span className="text-muted">
+            pushed {commits.length} commit{commits.length === 1 ? "" : "s"}
+            {ago(at)}
+          </span>
+        </span>
+        <ul className="flex flex-col gap-1">
+          {shown.map((commit) => (
+            <li key={commit.oid} className="flex min-w-0 gap-2.5">
+              <code className="shrink-0 font-mono text-sub text-muted">
+                {commit.oid.slice(0, 7)}
+              </code>
+              <span className="min-w-0 truncate">{commit.headline}</span>
+            </li>
+          ))}
+        </ul>
+        {hidden > 0 && (
+          <button
+            type="button"
+            className="self-start text-sub text-muted hover:text-text"
+            onClick={() => setExpanded(true)}
+          >
+            Show {hidden} more
+          </button>
+        )}
+      </div>
+    </li>
+  );
+}
+
+/** One line of a review's inline comments: where it is, then what it says.
+ * Rows rather than nested cards, so a review with several reads as one
+ * thing. */
+function InlineCommentRow({
+  comment,
+  reviewer,
+  wt,
+}: {
+  comment: PrComment;
+  reviewer: string;
+  wt: Worktree;
+}) {
+  return (
+    <div className="flex flex-col gap-1 border-t border-border px-3.5 py-2.5 first:border-t-0">
+      <span className="flex min-w-0 items-center gap-2">
+        {comment.location && (
+          <button
+            type="button"
+            className="min-w-0 truncate text-left font-mono text-sub text-muted hover:text-text hover:underline"
+            onClick={() => openUrl(comment.url)}
+          >
+            {formatPrCommentLocation(comment.location)}
+          </button>
+        )}
+        {comment.author.toLowerCase() !== reviewer.toLowerCase() && (
+          <span className="shrink-0 text-sub text-muted">{comment.author}</span>
+        )}
+      </span>
+      <MarkdownPreview wt={wt} path="" text={comment.body} compact />
+    </div>
+  );
+}
+
+/** A comment, or a review with a body or inline comments, as a card on the
+ * timeline. */
+function CommentCard({ comment, wt }: { comment: PrComment; wt: Worktree }) {
+  const inline = comment.inline_comments ?? [];
+  const tone = reviewTone(comment.review_state);
+  const isReview = comment.review_state !== "";
+  const hasBody = comment.body.trim() !== "";
+  return (
+    <li className="flex items-start gap-3">
+      <TimelineMarker tone={tone} inCard>
+        {isReview ? <FileDiff size={13} /> : <MessageSquare size={13} />}
+      </TimelineMarker>
+      <article className="min-w-0 flex-1 overflow-hidden rounded-md border border-border bg-surface">
+        <header className="flex items-center gap-2 border-b border-border px-3.5 py-2 text-base">
+          <span className="font-semibold">{comment.author}</span>
+          <span className="min-w-0">
+            <span className={TONE_TEXT[tone]}>
+              {commentAction(comment.review_state)}
+            </span>
+            <span className="whitespace-nowrap text-muted">
+              {ago(comment.created_at)}
+            </span>
+          </span>
+          <Button
+            variant="ghost"
+            className="ml-auto shrink-0 px-2 py-1 text-sub"
+            onClick={() => addCommentsToChat([comment])}
+          >
+            Add to chat
+          </Button>
+        </header>
+        {(hasBody || inline.length === 0) && (
+          <div className="px-3.5 py-3">
+            {hasBody ? (
+              <MarkdownPreview wt={wt} path="" text={comment.body} compact />
+            ) : (
+              <p className="text-sub text-muted">No content.</p>
+            )}
+          </div>
+        )}
+        {inline.length > 0 && (
+          <div
+            className={clsx(
+              "flex flex-col",
+              hasBody && "border-t border-border",
+            )}
+          >
+            {inline.map((c) => (
+              <InlineCommentRow
+                key={c.id}
+                comment={c}
+                reviewer={comment.author}
+                wt={wt}
+              />
+            ))}
+          </div>
+        )}
+      </article>
+    </li>
+  );
+}
+
+/** A review with nothing to read, as one line: "sarah approved these
+ * changes". */
+function ReviewLine({ review }: { review: PrReview }) {
+  const tone = reviewTone(review.state);
+  const Icon =
+    review.state === "APPROVED"
+      ? Check
+      : review.state === "CHANGES_REQUESTED"
+        ? FileDiff
+        : CircleSlash;
+  return (
+    <TimelineLine
+      marker={
+        <TimelineMarker tone={tone}>
+          <Icon size={13} />
+        </TimelineMarker>
+      }
+    >
+      <span className="font-semibold">{review.author}</span>{" "}
+      <span className={TONE_TEXT[tone]}>{commentAction(review.state)}</span>
+      <span className="text-muted">{ago(review.submitted_at)}</span>
+    </TimelineLine>
+  );
+}
+
+function TimelineEntry({ item, wt }: { item: TimelineItem; wt: Worktree }) {
+  switch (item.kind) {
+    case "opened":
+      return (
+        <TimelineLine
+          marker={
+            <TimelineMarker tone="success">
+              <GitPullRequest size={13} />
+            </TimelineMarker>
+          }
+        >
+          <span className="font-semibold">{item.author}</span>{" "}
+          <span className="text-muted">
+            opened this pull request{ago(item.at)}
+          </span>
+        </TimelineLine>
+      );
+    case "commits":
+      return <CommitRun commits={item.commits} at={item.at} />;
+    case "comment":
+      return <CommentCard comment={item.comment} wt={wt} />;
+    case "review":
+      return <ReviewLine review={item.review} />;
+  }
+}
+
+function timelineKey(item: TimelineItem): string {
+  switch (item.kind) {
+    case "opened":
+      return "opened";
+    case "commits":
+      return `commits:${item.commits[0].oid}`;
+    case "comment":
+      return item.comment.id;
+    case "review":
+      return `review:${item.review.author}:${item.review.submitted_at}`;
+  }
+}
+
+/** The heading's "#70 [open]" tail. One unbreakable run, so a long title
+ * wraps the number and badge to the next line together instead of leaving the
+ * badge alone (and indented by its margin) on a line of its own. The space
+ * before it stays outside, so the title can still break there. */
+function NumberAndBadge({ info }: { info: PrInfo }) {
+  return (
+    <>
+      {" "}
+      <span className="whitespace-nowrap">
+        <span className="font-normal text-muted">#{info.number}</span>
+        <PrStatusBadge info={info} className="ml-3 align-middle" />
+      </span>
+    </>
+  );
+}
+
+/** One of the status card's stat buttons: a label, its value, an affordance. */
+function StatButton({
   label,
-  detail,
+  value,
+  tone = "muted",
   icon,
   ariaLabel,
+  expanded,
   onClick,
-  children,
 }: {
   label: string;
-  detail: string;
+  value: string;
+  tone?: Tone | "text";
   icon: ReactNode;
   ariaLabel: string;
+  expanded?: boolean;
   onClick: () => void;
-  children: ReactNode;
 }) {
   return (
     <button
       type="button"
       aria-label={ariaLabel}
+      aria-expanded={expanded}
       onClick={onClick}
-      className="flex h-full flex-col gap-2 bg-transparent px-4 py-3 text-left text-inherit [font:inherit] hover:bg-surface-2/50"
+      className="flex min-w-0 items-center gap-2 bg-transparent px-4 py-2.5 text-left text-base text-inherit [font:inherit] hover:bg-surface-2/50"
     >
-      <span className="flex w-full items-center gap-2">
-        <span className="text-base font-semibold">{label}</span>
-        <span className="min-w-0 truncate text-sub text-muted">{detail}</span>
-        <span className="ml-auto shrink-0 text-muted">{icon}</span>
+      <span className="shrink-0 text-muted">{label}</span>
+      <span
+        className={clsx(
+          "min-w-0 truncate",
+          tone === "text" ? "text-text" : TONE_TEXT[tone],
+        )}
+      >
+        {value}
       </span>
-      {children}
+      <span className="ml-auto shrink-0 text-muted">{icon}</span>
     </button>
   );
 }
@@ -545,7 +740,7 @@ export function PrPane({
   // counter rather than a fact about the worktree. `syncPr`'s generation guard
   // does the same job one layer down, for the store.
   const refreshSeq = useRef(0);
-  const commentsRef = useRef<HTMLElement>(null);
+  const timelineRef = useRef<HTMLElement>(null);
 
   /** The pane's only refresh path — mount/tab-activation and the Refresh
    * button differ solely by `force`.
@@ -748,11 +943,17 @@ export function PrPane({
     : checksSummary.total === 0
       ? "No checks"
       : `${passedCount}/${checksSummary.total} passed`;
-  // Proportions for the bar, from the same numbers the column shows.
-  const passedPct =
-    checksSummary.total > 0 ? (passedCount / checksSummary.total) * 100 : 0;
-  const failedPct =
-    checksSummary.total > 0 ? (failedCount / checksSummary.total) * 100 : 0;
+  // The stat's colour, from the same numbers it shows: red for any failure,
+  // green only once everything has passed.
+  const checksTone: Tone = !checksKnown
+    ? "muted"
+    : failedCount > 0
+      ? "danger"
+      : checksSummary.total > 0 && passedCount === checksSummary.total
+        ? "success"
+        : checksSummary.total > 0
+          ? "warning"
+          : "muted";
   // Worktrees whose live checks were never fetched this app-run fall back to
   // the poll's summary, so the poll's pending count only means "running" when
   // it's the source above. Otherwise the live list decides, and
@@ -892,17 +1093,17 @@ export function PrPane({
         : tone === "warning"
           ? Clock
           : GitPullRequest;
-  const toneIconClass =
-    tone === "success"
-      ? "bg-success/15 text-success"
-      : tone === "danger"
-        ? "bg-danger/15 text-danger"
-        : tone === "warning"
-          ? "bg-warning/15 text-warning"
-          : "bg-surface-2 text-muted";
+  const toneIconClass = TONE_TEXT[tone];
 
+  // Who approved, by their latest review — "Approved by sarah" says more than
+  // "Approved" in the one line the stat has.
+  const approvers = [...reviewers.values()]
+    .filter((r) => r.state === "APPROVED")
+    .map((r) => r.author);
   const approvalLabel = approved
-    ? "Approved"
+    ? approvers.length > 0
+      ? `Approved by ${approvers.join(", ")}`
+      : "Approved"
     : changesRequested
       ? "Changes requested"
       : approvalRequired
@@ -912,13 +1113,13 @@ export function PrPane({
             // reads "Not required", with the review count alongside it.
             `Not required · ${reviewers.size} review${reviewers.size === 1 ? "" : "s"}`
           : "Not required";
-  const approvalPct =
-    approved || changesRequested || reviewers.size > 0 ? 100 : 0;
-  const approvalTone = approved
+  const approvalTone: Tone = approved
     ? "success"
     : changesRequested
       ? "danger"
-      : "muted";
+      : approvalRequired
+        ? "warning"
+        : "muted";
 
   // When GitHub requires no review, an empty "Approvals: Not required" column
   // is just noise — show Checks + Comments instead. Reviews submitted without
@@ -944,7 +1145,6 @@ export function PrPane({
       count + inlineCount + Number(inlineCount === 0 || !!comment.body.trim())
     );
   }, 0);
-  const commentCountLabel = `${commentCount} comment${commentCount === 1 ? "" : "s"}`;
 
   // The Comments column's detail counts a *known* answer
   // only: before this PR's details land, or when their fetch failed, an empty
@@ -966,7 +1166,7 @@ export function PrPane({
   // promising a load that will never happen. The caption above reads the same
   // state.
   const commentsCount = details
-    ? commentCountLabel
+    ? String(commentCount)
     : !isLivePr(prInfo)
       ? null
       : detailsState === "failed"
@@ -985,6 +1185,39 @@ export function PrPane({
   // fetch settles, and a verdict banner with no Checks column under it reads
   // as "this PR has no checks" rather than "they're still loading".
   const showSummary = !!details || !!prInfo || checksKnown;
+
+  const timeline = details ? buildPrTimeline(details) : [];
+  // `gh` asks GitHub for the first 100 commits and doesn't page, so a list
+  // that long may be missing the newest ones (see `DETAILS_FIELDS`).
+  const commitsCapped = (details?.commits?.length ?? 0) >= GH_COMMIT_LIMIT;
+  // Where the PR stands now, closing the timeline: the checks on its head
+  // commit. Only for an open PR (a merged/closed one has no timeline, its
+  // details are withheld) whose checks are known and exist.
+  const headSha = prInfo?.version?.slice(0, 7);
+  const nowLine =
+    details && isLivePr(prInfo) && checksKnown && checksSummary.total > 0 ? (
+      <TimelineLine
+        marker={
+          <TimelineMarker tone={checksTone} dashed>
+            {checksRunning && failedCount === 0 ? (
+              <LassoSpinner className="size-3.5" />
+            ) : failedCount > 0 ? (
+              <CircleX size={13} />
+            ) : (
+              <CircleCheck size={13} />
+            )}
+          </TimelineMarker>
+        }
+      >
+        <span className="text-muted">Now · </span>
+        <span className={TONE_TEXT[checksTone]}>
+          {failedCount > 0
+            ? `${failedCount} of ${checksSummary.total} checks failed`
+            : `${passedCount}/${checksSummary.total} checks passed`}
+        </span>
+        {headSha && <span className="text-muted"> on {headSha}</span>}
+      </TimelineLine>
+    ) : null;
 
   // No PR and GitHub is the reason: say so instead of drawing an empty "Pull
   // request" shell whose checks column sits on "Loading…" with no fetch behind
@@ -1011,56 +1244,42 @@ export function PrPane({
   return (
     <div className="pr-pane h-full min-h-0 overflow-y-auto">
       <div className="mx-auto flex w-full max-w-4xl flex-col gap-5 px-6 py-6">
-        <header className="flex flex-wrap items-center gap-3 border-b border-border pb-4">
-          {detailsState === "ready" && details ? (
-            <h2 className="min-w-0 text-xl font-semibold leading-tight">
-              {details.title}
-              {prInfo && (
-                <span className="font-normal text-muted">
-                  {" "}
-                  #{prInfo.number}
-                </span>
-              )}
-            </h2>
-          ) : prInfo ? (
-            // A PR that exists, whose title hasn't arrived. Never "Loading…"
-            // unconditionally: the number and status are already known, and
-            // when the details fetch failed that is the recoverable state the
-            // caption below describes — and a merged/closed PR has no title
-            // coming at all (`resolvePr` withholds it), so it isn't loading
-            // either.
-            <h2 className="min-w-0 text-xl font-semibold leading-tight">
-              {detailsState === "fetching" ? "Loading…" : "Pull request"}
-              <span className="font-normal text-muted"> #{prInfo.number}</span>
-            </h2>
-          ) : (
-            // Nothing to title: a confirmed "no PR" (the tab isn't offered
-            // then, but it can be open past the PR disappearing) or nothing
-            // heard yet. Neutral, like the rest of the pane's empty states.
-            <h2 className="min-w-0 text-xl font-semibold leading-tight">
-              Pull request
-            </h2>
-          )}
-          {prInfo && <PrStatusBadge info={prInfo} />}
-          {showChecksRunningChip && (
-            <span className="inline-flex shrink-0 items-center gap-1.5 text-sub text-warning">
-              <LassoSpinner className="size-3.5" />
-              Checks running
-            </span>
-          )}
-          <div className="ml-auto flex shrink-0 items-center gap-2">
-            {prInfo && (
-              <Tooltip label="Open PR in browser">
-                <Button
-                  variant="ghost"
-                  icon
-                  aria-label="Open PR in browser"
-                  onClick={() => openUrl(prInfo.url)}
-                >
-                  <ExternalLink size={16} />
-                </Button>
-              </Tooltip>
+        {/* The title column wraps on its own, so a long title takes a second
+            line beside the actions instead of pushing them onto a row of
+            their own. The heading and its badges are inline so the badge
+            follows the last word, wherever the title breaks. */}
+        <header className="flex items-start gap-3 border-b border-border pb-4">
+          <div className="min-w-0 flex-1 text-xl leading-tight">
+            {detailsState === "ready" && details ? (
+              <h2 className="inline font-semibold">
+                {details.title}
+                {prInfo && <NumberAndBadge info={prInfo} />}
+              </h2>
+            ) : prInfo ? (
+              // A PR that exists, whose title hasn't arrived. Never "Loading…"
+              // unconditionally: the number and status are already known, and
+              // when the details fetch failed that is the recoverable state the
+              // caption below describes — and a merged/closed PR has no title
+              // coming at all (`resolvePr` withholds it), so it isn't loading
+              // either.
+              <h2 className="inline font-semibold">
+                {detailsState === "fetching" ? "Loading…" : "Pull request"}
+                <NumberAndBadge info={prInfo} />
+              </h2>
+            ) : (
+              // Nothing to title: a confirmed "no PR" (the tab isn't offered
+              // then, but it can be open past the PR disappearing) or nothing
+              // heard yet. Neutral, like the rest of the pane's empty states.
+              <h2 className="inline font-semibold">Pull request</h2>
             )}
+            {showChecksRunningChip && (
+              <span className="ml-3 inline-flex items-center gap-1.5 align-middle text-sub text-warning">
+                <LassoSpinner className="size-3.5" />
+                Checks running
+              </span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
             {prInfo?.is_draft && (
               <Button
                 variant="ghost"
@@ -1086,26 +1305,30 @@ export function PrPane({
                 )}
               </Button>
             </Tooltip>
+            {prInfo && (
+              <Button
+                className="gap-1.5 px-3 py-1.5 text-sub"
+                onClick={() => openUrl(prInfo.url)}
+              >
+                Open on GitHub
+                <ArrowUpRight size={14} />
+              </Button>
+            )}
           </div>
         </header>
 
         {refreshError && (
           <p className="warn text-base">
-            Couldn't refresh — check your connection or `gh` auth and try again.
+            Couldn't refresh. Check your connection or `gh` auth and try again.
           </p>
         )}
 
         {showSummary && (
-          <section className="overflow-hidden rounded-lg border border-border bg-surface">
-            <div className="flex items-center gap-3 px-4 py-3">
-              <span
-                className={clsx(
-                  "flex size-8 shrink-0 items-center justify-center rounded-full",
-                  toneIconClass,
-                )}
-              >
+          <section className="overflow-hidden rounded-md border border-border bg-surface">
+            <div className="flex items-center gap-2.5 px-4 py-3.5">
+              <span className={clsx("shrink-0", toneIconClass)}>
                 {tone === "warning" && checksSummary.pending > 0 ? (
-                  <LassoSpinner className="size-5" />
+                  <LassoSpinner className="size-[18px]" />
                 ) : (
                   <SummaryIcon size={18} />
                 )}
@@ -1114,23 +1337,13 @@ export function PrPane({
                 <div className="text-base font-semibold">{headline}</div>
                 <div className="text-sub text-muted">{subtitle}</div>
               </div>
-              {prInfo && (
-                <Button
-                  variant="ghost"
-                  className="shrink-0 gap-1.5 px-3 py-1.5 text-sub"
-                  onClick={() => openUrl(prInfo.url)}
-                >
-                  Open on GitHub
-                  <ExternalLink size={14} />
-                </Button>
-              )}
             </div>
 
-            {/* Only the columns this PR has anything to say in: a merged or
-                closed PR's details are withheld, so a Comments column would
+            {/* Only the stats this PR has anything to say in: a merged or
+                closed PR's details are withheld, so a Comments stat would
                 sit on "Loading…" (or "Couldn't load") forever with no fetch
                 behind it. A PR with neither — a poll-only record, say — gets
-                no column row at all rather than an empty one. */}
+                no stat row at all rather than an empty one. */}
             {(showChecks || showComments || showApprovals) && (
               <div
                 className={clsx(
@@ -1143,74 +1356,66 @@ export function PrPane({
                 )}
               >
                 {showChecks && (
-                  <SummarySegment
+                  <StatButton
                     label="Checks"
-                    detail={checksColumn}
+                    value={checksColumn}
+                    tone={checksTone}
                     ariaLabel="Checks"
+                    expanded={checksOpen}
                     icon={
                       checksLoading ? (
-                        <LassoSpinner className="size-4" />
+                        <LassoSpinner className="size-3.5" />
                       ) : checksOpen ? (
-                        <ChevronDown size={16} />
+                        <ChevronDown size={14} />
                       ) : (
-                        <ChevronRight size={16} />
+                        <ChevronRight size={14} />
                       )
                     }
                     onClick={() => setChecksOpen((open) => !open)}
-                  >
-                    <Bar>
-                      <BarFill pct={passedPct} tone="success" />
-                      <BarFill pct={failedPct} tone="danger" />
-                    </Bar>
-                  </SummarySegment>
+                  />
+                )}
+
+                {showApprovals && (
+                  <StatButton
+                    label="Reviews"
+                    value={approvalLabel}
+                    tone={approvalTone}
+                    ariaLabel="Reviews"
+                    expanded={approvalsOpen}
+                    icon={
+                      approvalsOpen ? (
+                        <ChevronDown size={14} />
+                      ) : (
+                        <ChevronRight size={14} />
+                      )
+                    }
+                    onClick={() => setApprovalsOpen((open) => !open)}
+                  />
                 )}
 
                 {showComments && (
-                  <SummarySegment
+                  <StatButton
                     label="Comments"
-                    detail={commentsCount}
+                    value={commentsCount}
+                    tone={details ? "text" : "muted"}
                     ariaLabel="Comments"
-                    icon={<ArrowUpRight size={16} />}
+                    icon={<ArrowDown size={14} />}
                     onClick={() =>
-                      commentsRef.current?.scrollIntoView({
+                      timelineRef.current?.scrollIntoView({
                         behavior: "smooth",
                         block: "start",
                       })
                     }
-                  >
-                    <Bar>
-                      <BarFill
-                        pct={comments.length > 0 ? 100 : 0}
-                        tone="success"
-                      />
-                    </Bar>
-                  </SummarySegment>
-                )}
-
-                {showApprovals && (
-                  <SummarySegment
-                    label="Approvals"
-                    detail={approvalLabel}
-                    ariaLabel="Approvals"
-                    icon={
-                      approvalsOpen ? (
-                        <ChevronDown size={16} />
-                      ) : (
-                        <ChevronRight size={16} />
-                      )
-                    }
-                    onClick={() => setApprovalsOpen((open) => !open)}
-                  >
-                    <Bar>
-                      <BarFill pct={approvalPct} tone={approvalTone} />
-                    </Bar>
-                  </SummarySegment>
+                  />
                 )}
               </div>
             )}
 
             {checksOpen && (
-              <div className="max-h-96 overflow-y-auto border-t border-border px-2 py-2">
+              <section
+                aria-label="Check runs"
+                className="max-h-96 overflow-y-auto border-t border-border px-2 py-2"
+              >
                 {CHECK_GROUPS.map((group) => (
                   <CheckGroup
                     key={group.label}
@@ -1232,11 +1437,14 @@ export function PrPane({
                     Loading checks…
                   </p>
                 )}
-              </div>
+              </section>
             )}
 
             {approvalsOpen && (
-              <div className="max-h-96 overflow-y-auto border-t border-border px-2 py-2">
+              <section
+                aria-label="Reviewers"
+                className="max-h-96 overflow-y-auto border-t border-border px-2 py-2"
+              >
                 {reviewers.size === 0 ? (
                   <p className="px-4 py-6 text-center text-sub text-muted">
                     No reviews yet.
@@ -1250,20 +1458,13 @@ export function PrPane({
                     />
                   ))
                 )}
-              </div>
+              </section>
             )}
           </section>
         )}
 
         {details ? (
-          <TimelineCard
-            author={details.author}
-            body={details.body}
-            wt={wt}
-            isDescription
-            showHeader={false}
-            scrollBody
-          />
+          <DescriptionCard body={details.body} wt={wt} />
         ) : (
           // No description card to show: say why, rather than draw an empty
           // one. Only the two states with something to report get a line —
@@ -1277,14 +1478,12 @@ export function PrPane({
         )}
 
         <section
-          ref={commentsRef}
-          className="flex scroll-mt-4 flex-col gap-3"
-          aria-label="Comments"
+          ref={timelineRef}
+          className="mt-1 flex scroll-mt-4 flex-col gap-3"
+          aria-label="Timeline"
         >
           <div className="flex items-center justify-between gap-2">
-            <h3 className="text-base font-semibold">
-              {detailsState === "ready" ? commentCountLabel : "Comments"}
-            </h3>
+            <h3 className="text-base font-semibold">Timeline</h3>
             {comments.length > 0 && (
               <Button
                 variant="ghost"
@@ -1295,19 +1494,44 @@ export function PrPane({
               </Button>
             )}
           </div>
-          {/* Only a known answer can be called empty. Until the details land
-              (or once their fetch failed) an empty list is "not heard yet",
-              and "No comments yet." over a PR that has some is a lie. With no
-              PR at all, a merged/closed one, or a settled "nothing" answer,
-              there is nothing owed, so this stays silent. */}
+          {/* Only a known answer can be drawn. Until the details land (or
+              once their fetch failed) an empty timeline is "not heard yet",
+              not "nothing happened". With no PR at all, a merged/closed one,
+              or a settled "nothing" answer, there is nothing owed, so this
+              stays silent. */}
           {details ? (
-            comments.length === 0 ? (
-              <p className="text-sub text-muted">No comments yet.</p>
-            ) : (
-              comments.map((comment) => (
-                <CommentCard key={comment.id} comment={comment} wt={wt} />
-              ))
-            )
+            <>
+              {/* Said even when a Now line follows: the old list said "No
+                  comments yet." here, and a lone Now line reads as a
+                  timeline that failed to draw. */}
+              {timeline.length === 0 && (
+                <p className="text-sub text-muted">No activity yet.</p>
+              )}
+              {(timeline.length > 0 || nowLine) && (
+                <div className="relative">
+                  <span
+                    aria-hidden
+                    className="absolute top-3 bottom-3 left-[11px] w-0.5 bg-border"
+                  />
+                  <ol className="relative flex flex-col gap-4">
+                    {timeline.map((item) => (
+                      <TimelineEntry
+                        key={timelineKey(item)}
+                        item={item}
+                        wt={wt}
+                      />
+                    ))}
+                    {nowLine}
+                  </ol>
+                </div>
+              )}
+              {commitsCapped && (
+                <p className="text-sub text-muted">
+                  GitHub lists only this pull request's first {GH_COMMIT_LIMIT}{" "}
+                  commits, so later ones aren't shown.
+                </p>
+              )}
+            </>
           ) : detailsCaption ? (
             <p className="text-sub text-muted">{detailsCaption}</p>
           ) : null}

@@ -254,6 +254,10 @@ export interface PrComment {
 }
 
 export interface PrReview {
+  /** `review:<node id>`, the same id as the review's card in
+   * `PrDetails.comments` when it has one. Optional: fixtures and records from
+   * before it existed don't carry it. */
+  id?: string;
   author: string;
   /** `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`, or `DISMISSED`. */
   state: string;
@@ -283,6 +287,23 @@ export interface PrDetails {
    * down to each reviewer's latest state. Separate from `comments` because a
    * review may have no body. */
   reviews: PrReview[];
+  /** When the PR was opened (ISO 8601 UTC). Optional on this side because a
+   * status-only placeholder (`statusOnlyRead`) and older stored records have
+   * none; the backend always sends it, possibly empty. */
+  created_at?: string;
+  /** The PR's commits, oldest first, for the timeline. Optional for the same
+   * reason as `created_at`. */
+  commits?: PrCommit[];
+}
+
+/** One commit on a PR (`gh pr view --json commits`). */
+export interface PrCommit {
+  oid: string;
+  /** The commit message's first line. */
+  headline: string;
+  committed_at: string;
+  /** First author's GitHub login, else git name; may be empty. */
+  author: string;
 }
 
 export type MergePrResult =
