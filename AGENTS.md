@@ -483,9 +483,10 @@ see: matching was a plain substring, so killing session `abc` also killed
   candidates, all of which do real I/O inline: `branch_changes`, `file_diff`,
   `list_worktree_dir`, `read_worktree_file`, `send_notification` (blocking
   DBus), `save_pasted_image`, `save_text_attachment`.
-  (`revert_file`, `memory_usage`, and `resolve_run_command`/`list_run_targets`
-  have moved to `async` + `spawn_blocking` — DEV-58 / DEV-62 / DEV-59; the
-  last two because run detection now shells out to `cargo metadata`.)
+  **Already fixed** (do not re-list them here): `revert_file`, `memory_usage`,
+  `resolve_run_command` and `list_run_targets` are `async` +
+  `spawn_blocking` — DEV-58 / DEV-62 / DEV-59, the last two because run
+  detection now shells out to `cargo metadata`.
 - **Clearing per-worktree state goes through
   `worktree::clear_worktree_state(keys)`.** All three stores (session ids,
   notes, titles) have to be cleared together — `remove` and project removal

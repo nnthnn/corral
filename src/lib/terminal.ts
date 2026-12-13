@@ -263,6 +263,9 @@ export function attachHorizontalScroll(
       container.removeEventListener("click", click);
       document.removeEventListener("click", outside);
       container.classList.remove("log-wide");
+      // `widened()` must not keep claiming a layout whose class is gone.
+      wide = false;
+      offset = 0;
     },
   };
 }

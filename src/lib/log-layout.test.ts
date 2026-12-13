@@ -7,45 +7,39 @@ describe("LogLayout (DEV-71)", () => {
     // observer reports it, and a naive handler "restores" the fitted layout —
     // Shift+click undoes itself.
     const layout = new LogLayout();
-    layout.vouch("any");
-    expect(layout.classify(900, true)).toEqual({ kind: "refit" });
+    layout.vouch();
+    expect(layout.classify(true)).toEqual({ kind: "refit" });
     // A single toggle can be reported twice; the second record is still ours.
-    expect(layout.classify(900, true)).toEqual({ kind: "refit" });
+    expect(layout.classify(true)).toEqual({ kind: "refit" });
   });
 
   it("leaves the widened layout when the pane itself resizes", () => {
     const layout = new LogLayout();
     // The vouch is spent on the widening…
-    layout.vouch("any");
-    layout.classify(900, true);
-    layout.classify(900, true);
+    layout.vouch();
+    layout.classify(true);
+    layout.classify(true);
     // …so a later resize is a real one, and the wide layout no longer fits.
-    expect(layout.classify(600, true)).toEqual({ kind: "leave-widened" });
+    expect(layout.classify(true)).toEqual({ kind: "leave-widened" });
   });
 
-  it("leaves the widened layout when a resize arrives mid-vouch that isn't ours", () => {
+  it("leaves the widened layout on a resize that arrives beyond the vouched records", () => {
     const layout = new LogLayout();
-    layout.vouch(420, 2);
-    expect(layout.classify(420, false)).toEqual({ kind: "refit" });
-    // A second, different size while one record is still expected: the pane
-    // moved too, so the wide layout must go. The voucher doesn't survive.
-    expect(layout.classify(300, true)).toEqual({ kind: "leave-widened" });
-    expect(layout.classify(300, true)).toEqual({ kind: "leave-widened" });
+    layout.vouch(1);
+    expect(layout.classify(true)).toEqual({ kind: "refit" });
+    // The single expected record is used up; the next one is the pane moving.
+    expect(layout.classify(true)).toEqual({ kind: "leave-widened" });
   });
 
-  it("pins an exact width when the fitted layout comes back", () => {
+  it("refits (without touching the layout) for an ordinary resize", () => {
     const layout = new LogLayout();
-    layout.vouch(420, 1);
-    expect(layout.classify(421, false)).toEqual({ kind: "refit" });
-    // After the single vouch is used, only ordinary resizes remain.
-    expect(layout.classify(500, false)).toEqual({ kind: "refit" });
-    expect(layout.classify(500, true)).toEqual({ kind: "leave-widened" });
+    expect(layout.classify(false)).toEqual({ kind: "refit" });
   });
 
   it("settle forgets an outstanding vouch", () => {
     const layout = new LogLayout();
-    layout.vouch("any");
+    layout.vouch();
     layout.settle();
-    expect(layout.classify(900, true)).toEqual({ kind: "leave-widened" });
+    expect(layout.classify(true)).toEqual({ kind: "leave-widened" });
   });
 });

@@ -271,13 +271,17 @@ mod tests {
 
     /// A real package with `src/main.rs`, so `cargo metadata` has something
     /// true to say. `#[test]`s run with the repo's Cargo on `PATH`.
+    ///
+    /// `edition` is deliberately omitted: `cargo metadata --locked` needs a
+    /// `Cargo.lock` to be consistent with the manifest, and a package with no
+    /// edition and no dependencies can be reported without one. With an
+    /// edition cargo wants a lock it isn't allowed to write and exits 101,
+    /// which would send these tests down the manifest fallback instead.
     fn cargo_package(name: &str, extra: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("Cargo.toml"),
-            format!(
-                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{extra}"
-            ),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{extra}"),
         )
         .unwrap();
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
@@ -302,7 +306,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("Cargo.toml"),
-            "[package]\nname = \"lib-only\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            "[package]\nname = \"lib-only\"\nversion = \"0.1.0\"\n",
         )
         .unwrap();
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
@@ -334,7 +338,9 @@ mod tests {
         assert_eq!(
             cargo_metadata_run_command(dir.path()),
             Some(String::new()),
-            "cargo metadata should report two binaries and no default"
+            "cargo metadata should report two binaries and no default — \
+             `None` here means it couldn't run at all, and the rest of this \
+             test would then be exercising the manifest fallback instead"
         );
         assert_eq!(cargo_run_command(dir.path()), None);
     }
@@ -410,7 +416,7 @@ mod tests {
     fn dir_with_package(dir: &Path) {
         std::fs::write(
             dir.join("Cargo.toml"),
-            "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
         )
         .unwrap();
     }

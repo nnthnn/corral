@@ -69,7 +69,7 @@ async function refreshStatus(project: string, feature: string): Promise<void> {
  * file. The same trailing debounce `scheduleChangesRefresh` uses: a rapid
  * edit (an agent saving repeatedly, a build rewriting generated code) fires
  * a burst of events, and this must become one refetch, not one per event. */
-const RELOAD_DEBOUNCE_MS = 1500;
+export const RELOAD_DEBOUNCE_MS = 1500;
 
 /** Pending reload per worktree+path. A newer event for the same file restarts
  * its timer, so a burst becomes one refetch. */
@@ -123,14 +123,16 @@ export async function reloadOpenFile(
     const el = document.querySelector<HTMLElement>(sel);
     if (el) el.scrollTop = before[i];
   });
-  // Our answer was superseded by a newer load of the same file. If that newer
-  // load started *after* ours it fetched at least as recent a state and is on
-  // screen — nothing to do. If it started before, it was already in flight
-  // when the watcher fired, so it predates the change this reload was for;
-  // nothing else would correct that until the next filesystem event, which may
-  // never come for a file the agent has stopped writing.
+  // Our answer was superseded by a load of the same file that started *after*
+  // us (an open, or another reload). `applied` only says "I am not the current
+  // load" — the winner may have been issued before the disk change this reload
+  // was for, and then the tab shows pre-change text with nothing scheduled to
+  // correct it (the next filesystem event may never come for a file the agent
+  // has stopped writing). What rules that out is the winner being exactly the
+  // load started immediately after ours: anything further along started later
+  // still, so it read at least as recent a state.
   if (result && !result.applied) {
-    if (currentFileLoad(wt, path) <= result.before) {
+    if (currentFileLoad(wt, path) > result.before + 1) {
       queueOpenFileReload(wt, path);
     }
   }

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import {
+  currentFileLoad,
   forgetFileLoads,
   imageDataUrl,
   isSvgPath,
@@ -231,5 +232,40 @@ describe("reloadFileView (DEV-14)", () => {
     await reloadFileView(wt, "src/a.ts");
     expect(invoke).not.toHaveBeenCalled();
     expect(useStore.getState().fileTab?.path).toBe("src/b.ts");
+  });
+});
+
+describe("reloadFileView's load sequence (DEV-14)", () => {
+  it("reports the sequence it began at and whether its own load landed", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "read_worktree_file" ? { kind: "text", text: "disk" } : null,
+    );
+    useStore.setState({ fileTab: { path: "src/a.ts", body: "preview" } });
+
+    // Nothing competitive: applied, and the sequence advanced by one.
+    const first = await reloadFileView(wt, "src/a.ts");
+    expect(first).toEqual({ before: 0, applied: true });
+    expect(currentFileLoad(wt, "src/a.ts")).toBe(1);
+
+    // A load of the same file starts while this reload is fetching, and the
+    // slower reload loses: `applied` false, and the sequence moved past
+    // `before + 1` — the signal the watcher keys its retry on.
+    let release: (v: unknown) => void = () => {};
+    vi.mocked(invoke).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }) as never,
+    );
+    const reload = reloadFileView(wt, "src/a.ts");
+    await openFile(wt, "src/a.ts", "preview");
+    release({ kind: "text", text: "stale" });
+    expect(await reload).toEqual({ before: 1, applied: false });
+    expect(currentFileLoad(wt, "src/a.ts")).toBe(3);
+  });
+
+  it("returns null when the file isn't the open one", async () => {
+    useStore.setState({ fileTab: { path: "src/other.ts", body: "preview" } });
+    expect(await reloadFileView(wt, "src/a.ts")).toBeNull();
   });
 });

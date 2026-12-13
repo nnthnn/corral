@@ -19,11 +19,8 @@ export type LogResize =
   | { kind: "leave-widened" };
 
 type Voucher = {
-  /** The width the next report must have, or `"any"` when the widened layout
-   * decides its own width (`max-content`: whatever the longest line needs). */
-  width: number | "any";
-  /** How many more observer records the vouch covers: leaving `max-content`
-   * for `100%` reflows more than once. */
+  /** How many more observer records the vouch covers: one toggle can be
+   * reported twice (the browser may sample the reflow mid-way). */
   remaining: number;
 };
 
@@ -32,15 +29,12 @@ export class LogLayout {
    * native private fields anywhere, and they'd need a separate target check. */
   private voucher: Voucher | null = null;
 
-  /** Record that the next size change is ours. Call *before* toggling
-   * `log-wide`. Pass a width to pin it (the fitted layout coming back), or
-   * `"any"` when the new layout sizes itself. `records` defaults to 2 because
-   * the browser can report one reflow as two observer records. */
-  vouch(width: number | "any", records = 2): void {
-    this.voucher = {
-      width: width === "any" ? "any" : Math.round(width),
-      remaining: records,
-    };
+  /** Record that the next size change(s) are ours. Call *before* toggling
+   * `log-wide`. The widened layout sizes itself (`max-content`), so there is
+   * no expected width to pin — only "the next report is mine", once or twice,
+   * since one reflow can arrive as two observer records. */
+  vouch(records = 2): void {
+    this.voucher = { remaining: records };
   }
 
   /** Forget any outstanding vouch — after the caller has refitted and sent the
@@ -49,20 +43,15 @@ export class LogLayout {
     this.voucher = null;
   }
 
-  /** Classify one observed width change against the same widened flag the
-   * observer will act on. */
-  classify(width: number, widened: boolean): LogResize {
-    const w = Math.round(width);
+  /** Classify one observed resize against the widened flag the observer will
+   * act on: a vouched-for report keeps the layout (and refits it), anything
+   * else while widened means the box no longer fits it. */
+  classify(widened: boolean): LogResize {
     const voucher = this.voucher;
     if (voucher) {
-      if (voucher.width === "any" || Math.abs(w - voucher.width) <= 1) {
-        voucher.remaining -= 1;
-        if (voucher.remaining <= 0) this.voucher = null;
-        return { kind: "refit" };
-      }
-      // A size we didn't vouch for while one is still outstanding: the pane
-      // moved too, so the widened layout must go.
-      this.voucher = null;
+      voucher.remaining -= 1;
+      if (voucher.remaining <= 0) this.voucher = null;
+      return { kind: "refit" };
     }
     return { kind: widened ? "leave-widened" : "refit" };
   }

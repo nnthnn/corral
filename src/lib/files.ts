@@ -130,6 +130,11 @@ export async function loadFileView(
   wt: Worktree,
   path: string,
   body: FileBody = "preview",
+  /** Skip the review-findings refresh. A watcher-driven reload keeps the
+   * comment count it already shows: the agent isn't publishing a review just
+   * because it saved a file, and a reload that retries would otherwise fire
+   * two more store reads each time. */
+  { refreshFindings = true }: { refreshFindings?: boolean } = {},
 ): Promise<void> {
   const id = wtId(wt);
   if (useStore.getState().selectedId !== id) return;
@@ -158,7 +163,7 @@ export async function loadFileView(
   // (`refreshReviewFindings` sequences concurrent calls per worktree); the
   // badge or inline rows appear when the read lands. The extra two reads for a
   // plain preview are what keep the count from going stale there.
-  void refreshReviewFindings(wt);
+  if (refreshFindings) void refreshReviewFindings(wt);
   // The generation this load owns, taken up front: the body resolution below
   // can itself await, and a load for a file that's been replaced in the
   // meantime must not land — neither its body nor its text.
@@ -214,12 +219,12 @@ export async function loadFileView(
  * this reload began at (`before`, as `currentFileLoad` reports it) and can
  * compare it with `currentFileLoad` afterwards:
  *
- * - newer load started *after* `before` → it fetched at least as recent, so
- *   the tab is current;
- * - newer load started *before* → it was already in flight when the watcher
- *   fired, so it predates the change, and a watcher caller should queue
- *   another reload (the next filesystem event may never come for a file the
- *   agent has stopped writing).
+ * - the current load is exactly `before + 1` → the very next load took over,
+ *   so it read the same or newer disk state and the tab is current;
+ * - anything further along → more loads followed, and one of them may have
+ *   been issued before the change this reload was for, so a watcher caller
+ *   should queue another reload (the next filesystem event may never come for
+ *   a file the agent has stopped writing).
  *
  * A `null` return means nothing was attempted (the file isn't the open one,
  * or another worktree is selected). */
@@ -234,7 +239,9 @@ export async function reloadFileView(
   // that re-derives it, which is right.
   const key = loadKey(wt, path);
   const before = loadSeq.get(key) ?? 0;
-  await loadFileView(wt, path, s.fileTab.body ?? "auto");
+  await loadFileView(wt, path, s.fileTab.body ?? "auto", {
+    refreshFindings: false,
+  });
   return { before, applied: (loadSeq.get(key) ?? 0) === before + 1 };
 }
 

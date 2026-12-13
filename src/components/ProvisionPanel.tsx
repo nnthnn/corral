@@ -141,18 +141,22 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     // while new output keeps arriving. `drainOutput` also reports a rewind
     // (a fresh run replacing the buffer), which clears the terminal.
     const delta = drainOutput(state, entry.written);
-    const hscroll = entry.hscroll;
+    // Deliberately read *after* the reset: `hscroll` is built by the resize
+    // effect, which may not have run yet on the render that mounts this panel
+    // with retained output. By the time a later state arrives it exists, and
+    // `null` here means the fitted layout (which has no shifted view and no
+    // auto-wrap-off to keep).
     if (delta.reset) {
-      if (hscroll) hscroll.reset();
-      else entry.term.reset();
+      entry.hscroll?.reset();
+      if (!entry.hscroll) entry.term.reset();
       entry.written = 0;
     }
-    if (hscroll && !hscroll.passthrough()) {
+    if (entry.hscroll && !entry.hscroll.passthrough()) {
       // Reading the log scrolled right: repaint from the retained bytes
       // rather than appending to a shifted copy.
       entry.source = new TextDecoder().decode(state.output);
       entry.written = delta.next;
-      hscroll.rebuild();
+      entry.hscroll.rebuild();
       return;
     }
     if (delta.data.length > 0) {
@@ -203,10 +207,7 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
       const entry = termRef.current;
       if (!entry) return;
       if (el.clientWidth === 0 || el.clientHeight === 0) return;
-      const decision = layout.classify(
-        el.clientWidth,
-        entry.hscroll?.widened() ?? false,
-      );
+      const decision = layout.classify(entry.hscroll?.widened() ?? false);
       if (decision.kind === "leave-widened") refit();
       else refitInPlace(entry);
     };
@@ -217,7 +218,7 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
         termRef.current.term,
         el,
         () => termRef.current?.source ?? "",
-        () => layout.vouch("any"),
+        () => layout.vouch(),
         () => {
           layout.settle();
           if (termRef.current) refitInPlace(termRef.current);

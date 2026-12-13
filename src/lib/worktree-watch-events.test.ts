@@ -3,10 +3,12 @@ import { listen } from "@tauri-apps/api/event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
+import * as files from "./files";
 import { forgetFileLoads } from "./files";
 import {
   initWorktreeWatch,
   queueOpenFileReload,
+  RELOAD_DEBOUNCE_MS,
   reloadOpenFile,
   resetQueuedReloads,
 } from "./worktree-watch-events";
@@ -28,6 +30,13 @@ const wt: Worktree = {
   has_resumable_session: false,
   note: "",
 };
+
+/** One watcher-driven reload, driven to completion through the queue's timer
+ * (the reload itself is the direct call; the retry it may queue is timed). */
+async function runReload() {
+  await reloadOpenFile(wt, "src/a.ts");
+  await vi.advanceTimersByTimeAsync(RELOAD_DEBOUNCE_MS + 1);
+}
 
 function textReads(): number {
   return vi
@@ -84,6 +93,41 @@ describe("the watcher's queued reload (DEV-14)", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(textReads()).toBe(1);
   });
+
+  it("re-queues only when a later load raced it", async () => {
+    // Whether a superseded reload schedules another is the contract between
+    // `reloadFileView`'s answer and this queue; assert on the queue itself
+    // with the answer stubbed. The sequence arithmetic behind the answer is
+    // covered in files.test.ts.
+    //
+    // The spies answer synchronously and fake timers are installed before the
+    // first reload, so only the queue's own timer under test can add a call;
+    // per-test timers are discarded in `afterEach`.
+    vi.useFakeTimers();
+    const reloadSpy = vi.spyOn(files, "reloadFileView");
+    const loadSpy = vi.spyOn(files, "currentFileLoad");
+    reloadSpy.mockResolvedValue({ before: 3, applied: true });
+
+    // Our read landed: nothing to retry.
+    await runReload();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+    // Superseded by a load further along than `before + 1` — one that may
+    // have started before the change this reload was for: exactly one retry,
+    // which itself lands (the mock settles back to `applied: true`).
+    reloadSpy
+      .mockResolvedValueOnce({ before: 3, applied: false })
+      .mockResolvedValue({ before: 3, applied: true });
+    loadSpy.mockReturnValue(9);
+    await runReload();
+    expect(reloadSpy).toHaveBeenCalledTimes(3);
+    // …and it does not keep chaining once the reload lands.
+    await vi.advanceTimersByTimeAsync(RELOAD_DEBOUNCE_MS * 3);
+    expect(reloadSpy).toHaveBeenCalledTimes(3);
+
+    reloadSpy.mockRestore();
+    loadSpy.mockRestore();
+  });
 });
 
 /** A worktree the store knows about, so the watcher can find it by id. */
@@ -112,18 +156,22 @@ async function fire(payload: {
   if (!handler) throw new Error("initWorktreeWatch never subscribed");
   // TypeScript's control-flow analysis can't see the assignment inside the
   // mocked callback, hence the cast.
-  (handler as Handler | null)?.({ payload });
+  return (handler as Handler | null)?.({ payload });
 }
 
 describe("initWorktreeWatch (DEV-14)", () => {
   it("ignores events for a worktree that isn't selected", async () => {
     // The watcher is per worktree, but a switch can race its emission: the
-    // event must not reload the file whose tab is now open for a *different*
-    // worktree.
+    // event must not reload the file whose tab is open for a *different*
+    // worktree. Driven through the real debounce, so the reload would have
+    // run (and read) by now if the guard were missing — an assertion taken
+    // before the timer fires passes either way.
+    vi.useFakeTimers();
     selected();
     useStore.setState({ selectedId: "corral/other" });
     await fire({ project: "corral", feature: "hulling", git_changed: false });
-    expect(invoke).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(textReads()).toBe(0);
   });
 
   it("ignores a selected id nobody knows about", async () => {
@@ -141,8 +189,12 @@ describe("initWorktreeWatch (DEV-14)", () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string) =>
       cmd === "read_worktree_file" ? { kind: "text", text: "x" } : null,
     );
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "read_worktree_file" ? { kind: "text", text: "x" } : null,
+    );
+    // Await what the handler kicked off — the reload is real work, not a
+    // timer, and only its *queueing* is debounced.
     await fire({ project: "corral", feature: "hulling", git_changed: false });
-    expect(textReads()).toBe(0);
     await vi.advanceTimersByTimeAsync(1500);
     expect(textReads()).toBe(1);
   });
