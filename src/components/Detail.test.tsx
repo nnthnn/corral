@@ -100,7 +100,9 @@ describe("Detail", () => {
       },
     };
     render(<Detail wt={merged} />);
-    expect(screen.getByText("Merged into base.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Merged into the base branch."),
+    ).toBeInTheDocument();
     expect(screen.queryByText("No agent in this pen.")).not.toBeInTheDocument();
     fireEvent.click(screen.getByText("Remove"));
     await waitFor(() => expect(useStore.getState().deleteTarget).toBeTruthy());
@@ -130,7 +132,9 @@ describe("Detail", () => {
       },
     };
     render(<Detail wt={mergedButDirty} />);
-    expect(screen.queryByText("Merged into base.")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Merged into the base branch."),
+    ).not.toBeInTheDocument();
     expect(screen.getByText("No agent in this pen.")).toBeInTheDocument();
   });
 
@@ -176,7 +180,9 @@ describe("Detail", () => {
       },
     };
     render(<Detail wt={mergedViaGithub} />);
-    expect(screen.getByText("Merged into base.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Merged into the base branch."),
+    ).toBeInTheDocument();
   });
 
   it("offers Remove for a poll-reported merge when no live record answers", () => {
@@ -220,15 +226,26 @@ describe("Detail", () => {
       },
     };
     render(<Detail wt={mergedPollOnly} />);
-    expect(screen.getByText("Merged into base.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Merged into the base branch."),
+    ).toBeInTheDocument();
     expect(screen.getByText("Remove")).toBeInTheDocument();
   });
 
   it("shows the merged state from a live record before the poll catches up", () => {
     // A live `syncPr` answer is this app-run's own evidence, so it does show
-    // the finished state even when the coarse poll hasn't been refreshed.
+    // the finished state even when the coarse poll hasn't been refreshed: the
+    // poll's `pr_state` here still says "open".
     const selected: Worktree = {
       ...wt,
+      pr_state: {
+        number: 3,
+        url: "https://x",
+        state: "open",
+        is_draft: false,
+        version: null,
+        review_decision: "",
+      },
       status: {
         branch: "feat/hulling",
         ahead: 0,
@@ -267,7 +284,9 @@ describe("Detail", () => {
       ]),
     });
     render(<Detail wt={selected} />);
-    expect(screen.getByText("Merged into base.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Merged into the base branch."),
+    ).toBeInTheDocument();
   });
 
   it("does not read a merged verdict from the poll's pr_state once a record says it's open", () => {
@@ -322,7 +341,9 @@ describe("Detail", () => {
       },
     };
     render(<Detail wt={reopenedWt} />);
-    expect(screen.queryByText("Merged into base.")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Merged into the base branch."),
+    ).not.toBeInTheDocument();
     expect(screen.getByText("No agent in this pen.")).toBeInTheDocument();
   });
 
@@ -367,7 +388,9 @@ describe("Detail", () => {
       },
     };
     render(<Detail wt={mergedWt} />);
-    expect(screen.getByText("Merged into base.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Merged into the base branch."),
+    ).toBeInTheDocument();
   });
 
   it("does not claim merged for a remote worktree that is only locally an ancestor (DEV-66)", () => {
@@ -400,7 +423,9 @@ describe("Detail", () => {
       },
     };
     render(<Detail wt={remoteLocallyMerged} />);
-    expect(screen.queryByText("Merged into base.")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Merged into the base branch."),
+    ).not.toBeInTheDocument();
     expect(screen.getByText("No agent in this pen.")).toBeInTheDocument();
   });
 
@@ -439,7 +464,9 @@ describe("Detail", () => {
       },
     };
     render(<Detail wt={mergedLocallyStalePrState} />);
-    expect(screen.getByText("Merged into base.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Merged into the base branch."),
+    ).toBeInTheDocument();
   });
 });
 
@@ -554,7 +581,7 @@ describe("Detail briefing", () => {
         }}
       />,
     );
-    expect(screen.getByText("Level with base")).toBeInTheDocument();
+    expect(screen.getByText("Level with the base branch")).toBeInTheDocument();
     expect(screen.getByText("Nothing uncommitted")).toBeInTheDocument();
     // Level with base, the newest commit is the base's, not this branch's.
     expect(
@@ -571,18 +598,48 @@ describe("Detail briefing", () => {
     review_decision: "",
   };
 
-  it("shows the live record's open PR with its checks, and opens it on click", () => {
+  it("shows the live record's open PR and opens it on click", () => {
     useStore.setState({
       prByWtId: new Map([["corral/hulling", { read: statusOnlyRead(openPr) }]]),
     });
+    render(<Detail wt={briefed} />);
+    fireEvent.click(screen.getByText("#64"));
+    expect(openUrl).toHaveBeenCalledWith(openPr.url);
+  });
+
+  it("prefers the live checks over the poll's summary", () => {
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { read: statusOnlyRead(openPr) }]]),
+      checksByWtId: new Map([
+        [
+          "corral/hulling",
+          [
+            { name: "a", workflow: "ci", bucket: "pass", url: "" },
+            { name: "b", workflow: "ci", bucket: "pass", url: "" },
+          ],
+        ],
+      ]),
+    } as never);
+    // The poll still remembers a failure the live runs no longer have.
     render(
       <Detail
         wt={{ ...briefed, pr_checks: { total: 3, pending: 0, failed: 1 } }}
       />,
     );
-    expect(screen.getByText("1 check failing")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("#64"));
-    expect(openUrl).toHaveBeenCalledWith(openPr.url);
+    expect(screen.getByText("2 checks passing")).toBeInTheDocument();
+    expect(screen.queryByText(/failing/)).not.toBeInTheDocument();
+  });
+
+  it("falls back to the poll's checks summary before the live runs load", () => {
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { read: statusOnlyRead(openPr) }]]),
+    });
+    render(
+      <Detail
+        wt={{ ...briefed, pr_checks: { total: 3, pending: 2, failed: 0 } }}
+      />,
+    );
+    expect(screen.getByText("2 checks running")).toBeInTheDocument();
   });
 
   it("doesn't take the poll's open PR at face value before the live read answers", () => {
@@ -597,7 +654,55 @@ describe("Detail briefing", () => {
         wt={{ ...briefed, status: { ...status, conflicts_with_base: true } }}
       />,
     );
-    expect(screen.getByText("Conflicts with base")).toBeInTheDocument();
+    expect(
+      screen.getByText("Conflicts with the base branch"),
+    ).toBeInTheDocument();
+  });
+
+  it("counts in the singular and lists staged files", () => {
+    render(
+      <Detail
+        wt={{
+          ...briefed,
+          status: {
+            ...status,
+            commits_ahead_of_base: 1,
+            modified: 0,
+            untracked: 0,
+            staged: 2,
+          },
+        }}
+      />,
+    );
+    expect(
+      screen.getByText("1 commit ahead of the base branch"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("2 staged")).toBeInTheDocument();
+  });
+
+  it("leaves a squash-merged branch's unlanded-looking work out of the merged briefing", () => {
+    // Poll-only merge, the common squash case: commits still "ahead", a last
+    // commit, a delta. All of it has landed, so none of it is shown, while
+    // the merged PR (the reason for "merged") is.
+    render(
+      <Detail
+        wt={{
+          ...briefed,
+          note: "",
+          pr_state: { ...openPr, state: "merged" },
+          status: { ...status, modified: 0, untracked: 0 },
+        }}
+      />,
+    );
+    expect(
+      screen.getByText("Merged into the base branch."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/ahead of/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Last commit/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Tighten the clamped-jump test"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("#64")).toBeInTheDocument();
   });
 
   it("briefs a merged worktree and offers only Remove", async () => {
