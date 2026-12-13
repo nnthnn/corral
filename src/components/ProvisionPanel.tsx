@@ -316,8 +316,13 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     let cancelled = false;
     invoke("get_project_settings", { project: wt.project })
       .then((settings) => {
-        if (!cancelled)
-          setSetupCommand(settings?.setup_command?.trim() || null);
+        if (cancelled) return;
+        // Anything but a non-blank string reads as "no command to name":
+        // a throw in here would land past the `.catch` below.
+        const cmd = settings?.setup_command;
+        setSetupCommand(
+          typeof cmd === "string" && cmd.trim() ? cmd.trim() : null,
+        );
       })
       .catch(() => {
         if (!cancelled) setSetupCommand(null);

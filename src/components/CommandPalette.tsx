@@ -23,7 +23,7 @@ import { addProject, openNewProjectDialog } from "../lib/projects";
 import { invoke } from "../lib/tauri";
 import { useTicketSource } from "../lib/tickets";
 import { showError } from "../lib/toasts";
-import { type AppState, currentWt, useStore } from "../store";
+import { currentWt, useStore } from "../store";
 import type { Worktree } from "../types";
 import { isUnregistered, orderProjects, worktreeTitle, wtId } from "../utils";
 import { Highlight } from "./Highlight";
@@ -82,25 +82,23 @@ function actionsFor(ticketLabel: string): Action[] {
  * shows it. Offered only when they'd do something: Stop while running, Start
  * while not, nothing for a folder with no git worktree to run in.
  *
- * Pure: the store slices come in as arguments the palette subscribes to, so
+ * Pure: the three facts come in as booleans the palette subscribes to, so
  * the offer moves while the palette is open (an agent that starts or exits
  * under it) instead of being a snapshot from when it opened. */
 function worktreeActions(
   wt: Worktree | null | undefined,
-  procs: Pick<AppState, "sessions" | "startingIds" | "run">,
+  procs: { agentRunning: boolean; agentStarting: boolean; runRunning: boolean },
 ): Action[] {
   if (!wt || isUnregistered(wt)) return [];
-  const s = procs;
-  const id = wtId(wt);
   const out: Action[] = [];
-  if (s.sessions.get(id)?.running) {
+  if (procs.agentRunning) {
     out.push({
       kind: "action",
       id: "stop-agent",
       label: "Stop agent",
       Icon: Square,
     });
-  } else if (!s.startingIds.has(id)) {
+  } else if (!procs.agentStarting) {
     out.push({
       kind: "action",
       id: "start-agent",
@@ -108,7 +106,7 @@ function worktreeActions(
       Icon: Play,
     });
   }
-  if (s.run.get(id)?.running) {
+  if (procs.runRunning) {
     out.push({
       kind: "action",
       id: "stop-run",
@@ -162,13 +160,21 @@ export function CommandPalette() {
   const worktrees = useStore((s) => s.worktrees);
   const projects = useStore((s) => s.projects);
   const projectOrder = useStore((s) => s.settings.project_order);
-  // The selected worktree and the process state its actions read. Each slice
-  // is a stable reference between writes, so the list rebuilds only when one
-  // of them actually changes.
+  // The selected worktree and the three facts its actions read, each as a
+  // boolean: the `run` map is replaced on every streamed output chunk, so
+  // subscribing to the map would rebuild the whole list per chunk to read one
+  // flag. A boolean only changes when the answer does.
   const selected = useStore((s) => (s.paletteOpen ? currentWt(s) : null));
-  const sessions = useStore((s) => s.sessions);
-  const startingIds = useStore((s) => s.startingIds);
-  const run = useStore((s) => s.run);
+  const selectedId = selected ? wtId(selected) : null;
+  const agentRunning = useStore(
+    (s) => !!selectedId && !!s.sessions.get(selectedId)?.running,
+  );
+  const agentStarting = useStore(
+    (s) => !!selectedId && s.startingIds.has(selectedId),
+  );
+  const runRunning = useStore(
+    (s) => !!selectedId && !!s.run.get(selectedId)?.running,
+  );
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -204,7 +210,11 @@ export function CommandPalette() {
     // The selected worktree's own actions lead the global ones: they're the
     // reason to reach for the palette from a tab that doesn't show them.
     const matchedActions = [
-      ...worktreeActions(selected, { sessions, startingIds, run }),
+      ...worktreeActions(selected, {
+        agentRunning,
+        agentStarting,
+        runRunning,
+      }),
       ...actionsFor(ticketLabel),
     ].filter((action) => action.label.toLowerCase().includes(q));
     return [...matchedWorktrees, ...matchedActions];
@@ -215,9 +225,9 @@ export function CommandPalette() {
     q,
     ticketLabel,
     selected,
-    sessions,
-    startingIds,
-    run,
+    agentRunning,
+    agentStarting,
+    runRunning,
   ]);
 
   // Reset the query/highlight and focus the input each time the palette opens.

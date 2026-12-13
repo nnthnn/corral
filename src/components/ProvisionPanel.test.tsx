@@ -165,6 +165,59 @@ describe("ProvisionPanel", () => {
     );
   });
 
+  it("leaves the command out when settings can't be read, or it's blank", async () => {
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "get_project_settings"
+        ? Promise.reject(new Error("gone"))
+        : Promise.resolve(undefined),
+    );
+    const failed = render(<ProvisionPanel wt={wt} />);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("get_project_settings", {
+        project: "corral",
+      }),
+    );
+    await act(async () => {});
+    expect(failed.container.querySelector(".pane-state")).toHaveTextContent(
+      /^Setup hasn't run$/,
+    );
+    failed.unmount();
+
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "get_project_settings"
+        ? Promise.resolve({ setup_command: "   ", copy_globs: [] })
+        : Promise.resolve(undefined),
+    );
+    const blank = render(<ProvisionPanel wt={wt} />);
+    await act(async () => {});
+    expect(blank.container.querySelector(".pane-state")).toHaveTextContent(
+      /^Setup hasn't run$/,
+    );
+  });
+
+  it("re-reads the command when the project settings dialog closes", async () => {
+    let command = "pnpm install";
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "get_project_settings"
+        ? Promise.resolve({ setup_command: command, copy_globs: [] })
+        : Promise.resolve(undefined),
+    );
+    const { container } = render(<ProvisionPanel wt={wt} />);
+    await waitFor(() =>
+      expect(container.querySelector(".pane-state")).toHaveTextContent(
+        "pnpm install",
+      ),
+    );
+    act(() => useStore.setState({ projectSettingsTarget: "corral" }));
+    command = "bun install";
+    act(() => useStore.setState({ projectSettingsTarget: null }));
+    await waitFor(() =>
+      expect(container.querySelector(".pane-state")).toHaveTextContent(
+        "bun install",
+      ),
+    );
+  });
+
   it("labels a failed setup with its exit code", () => {
     useStore.setState({
       provisioning: new Map([
