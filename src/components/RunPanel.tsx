@@ -16,7 +16,9 @@ import { invoke } from "../lib/tauri";
 import {
   applyTerminalFont,
   attachCopyOnCtrlC,
+  attachHorizontalScroll,
   createLinkedTerminal,
+  type HorizontalScroll,
   resolveTerminalFontFamily,
 } from "../lib/terminal";
 import { showError } from "../lib/toasts";
@@ -79,6 +81,10 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     term: Terminal;
     fit: FitAddon;
     written: number;
+    /** The retained bytes the terminal currently shows (the unshifted
+     * source `hscroll` re-renders from). */
+    source: string;
+    hscroll: HorizontalScroll;
   } | null>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: seeds the per-worktree command map only on first view of `id`, not on every `commandByWtId`/`setCommand` identity change
@@ -159,7 +165,8 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   // creating the terminal for a worktree that already has retained output
   // by the time this component first mounts.
   useEffect(() => {
-    if (!containerRef.current) return;
+    const container = containerRef.current;
+    if (!container) return;
     if (!termRef.current) {
       const { term, fit } = createLinkedTerminal({
         fontFamily: resolveTerminalFontFamily(
@@ -171,13 +178,23 @@ export function RunPanel({ wt }: { wt: Worktree }) {
         convertEol: true,
         theme: THEME,
       });
-      term.open(containerRef.current);
+      term.open(container);
       attachCopyOnCtrlC(term);
       fit.fit();
       invoke("resize_run", { key: id, rows: term.rows, cols: term.cols }).catch(
         () => {},
       );
-      termRef.current = { term, fit, written: 0 };
+      // The retained bytes as the terminal was last told about them. `hscroll`
+      // paints the shifted "scrolled right" view from here (see
+      // `attachHorizontalScroll`); keeping it local means a shift re-renders
+      // the log regardless of which worktree's state the store holds now.
+      const hscroll = attachHorizontalScroll(term, container, () => {
+        // From the ref, not a capture: the effect below grows the entry's
+        // `source` as output arrives, and a shift re-renders what the
+        // terminal is holding *then*.
+        return termRef.current?.source ?? "";
+      });
+      termRef.current = { term, fit, written: 0, source: "", hscroll };
     }
 
     const entry = termRef.current;
@@ -187,8 +204,25 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     // while new output keeps arriving. `drainOutput` also reports a rewind
     // (a fresh Run replacing the buffer), which clears the terminal.
     const delta = drainOutput(state, entry.written);
-    if (delta.reset) entry.term.reset();
-    if (delta.data.length > 0) entry.term.write(delta.data);
+    if (delta.reset) {
+      entry.hscroll.reset();
+      entry.written = 0;
+    }
+    if (!entry.hscroll.passthrough()) {
+      // Reading the log scrolled right: the terminal shows a shifted copy, so
+      // it has to be repainted from the retained bytes rather than appended to.
+      entry.source = new TextDecoder().decode(state.output);
+      entry.written = delta.next;
+      entry.hscroll.rebuild();
+      return;
+    }
+    if (delta.data.length > 0) {
+      // Through `hscroll`, not `term.write` directly: it records what the
+      // terminal holds, so a later shift re-renders the current bytes rather
+      // than none.
+      entry.source += new TextDecoder().decode(delta.data);
+      entry.term.write(delta.data);
+    }
     entry.written = delta.next;
   }, [id, state]);
 
@@ -204,25 +238,45 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   // the setup panel's equivalent effect). Also disposes the terminal whenever
   // the worktree changes or the component unmounts.
   useEffect(() => {
-    if (!containerRef.current) return;
-    const observer = new ResizeObserver(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    // Fitting is also what gives the fitted view something to fall back to:
+    // a widened (`log-wide`) log would otherwise stay wider than the terminal
+    // after the pane shrinks.
+    const refit = () => {
       const entry = termRef.current;
-      const el = containerRef.current;
-      if (!entry || !el) return;
-      // This panel stays mounted while its tab is `hidden` (MainPane), where
-      // the box measures 0×0 — fitting then would resize the live Run PTY to
-      // xterm's 1×1 minimum for a frame. It refits when the tab is shown.
+      if (!entry) return;
       if (el.clientWidth === 0 || el.clientHeight === 0) return;
+      if (el.classList.contains("log-wide")) {
+        el.classList.remove("log-wide");
+        entry.hscroll.rebuild();
+      }
       entry.fit.fit();
       invoke("resize_run", {
         key: id,
         rows: entry.term.rows,
         cols: entry.term.cols,
       }).catch(() => {});
-    });
-    observer.observe(containerRef.current);
+    };
+    // A plain `window resize` listener misses the case that actually bit us:
+    // this panel mounts (and does its first `fit()`) while the Run tab is
+    // still `hidden` (`display: none`) behind whatever tab was active on
+    // worktree switch, so the container measures 0×0 and the terminal falls
+    // back to xterm's default 80×24 — producing the garbled, wide-spaced
+    // rendering you get once the pane becomes visible without ever being
+    // told to re-fit. `ResizeObserver` fires on *any* box-size change,
+    // including a hidden→visible transition once the Run tab becomes active,
+    // so it self-heals regardless of when that happens (same fix as
+    // the setup panel's equivalent effect).
+    //
+    // This panel stays mounted while its tab is `hidden` (MainPane), where
+    // the box measures 0×0 — fitting then would resize the live Run PTY to
+    // xterm's 1×1 minimum for a frame. It refits when the tab is shown.
+    const observer = new ResizeObserver(refit);
+    observer.observe(el);
     return () => {
       observer.disconnect();
+      termRef.current?.hscroll.dispose();
       termRef.current?.term.dispose();
       termRef.current = null;
     };
@@ -255,7 +309,8 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   function resetLog() {
     const entry = termRef.current;
     if (!entry) return;
-    entry.term.reset();
+    entry.hscroll.reset();
+    entry.source = "";
     entry.written = 0;
   }
 
@@ -459,7 +514,7 @@ export function RunPanel({ wt }: { wt: Worktree }) {
           Exited — exit code unknown
         </p>
       )}
-      <div className="relative flex-1 min-h-0 mx-2 mb-2">
+      <div className="log-scroll relative flex-1 min-h-0 mx-2 mb-2">
         <div
           ref={containerRef}
           data-testid="run-terminal"

@@ -1035,6 +1035,19 @@ see: matching was a plain substring, so killing session `abc` also killed
     reason.
   - A panel wrapper may stay mounted to own layout and `hidden`; the rule
     applies to its contents.
+- **The Run/Setup log viewers scroll horizontally by re-rendering, not by
+  panning.** xterm *wraps* at its column count (and `fit.fit()` pins the PTY's
+  `$COLUMNS` to the pane), so a long line isn't hidden past the edge — it
+  continues on the next display row, and no scroll container can reach it.
+  `attachHorizontalScroll` (`src/lib/terminal.ts`) therefore gives the two
+  read-only logs two gestures over the *retained bytes*: Shift+wheel (or a
+  trackpad swipe) shifts every logical line by N columns and repaints from the
+  caller's `source` snapshot; Shift+click toggles `log-wide` on the container
+  (widen past the pane inside the `.log-scroll` parent, auto-wrap off). The
+  panels must append through the entry's `source`, never write retained output
+  straight to the terminal, or a shift re-renders stale text.
+  Don't "fix" this by stopping the fit for these viewers: `$COLUMNS` has to
+  match what's on screen, and a fixed wide PTY just wraps differently.
 - **Always use `clsx` for `className`, never string concatenation.** Enforced
   by a Biome GritQL plugin (`biome-plugins/no-classname-concat.grit`) that
   flags `className={... + ...}`.
