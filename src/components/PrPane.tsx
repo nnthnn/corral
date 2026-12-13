@@ -43,6 +43,7 @@ import type {
   ChecksSummary,
   PrComment,
   PrCommit,
+  PrInfo,
   PrReview,
   Worktree,
 } from "../types";
@@ -253,7 +254,7 @@ function DescriptionCard({ body, wt }: { body: string; wt: Worktree }) {
   return (
     <section
       aria-label="Description"
-      className="max-h-[50vh] overflow-y-auto rounded-md border border-border bg-surface px-4 py-3"
+      className="max-h-[25vh] overflow-y-auto rounded-md border border-border bg-surface px-4 py-3"
     >
       {body.trim() === "" ? (
         <p className="text-sub text-muted">No description provided.</p>
@@ -515,6 +516,22 @@ function timelineKey(item: TimelineItem): string {
     case "review":
       return `review:${item.review.author}:${item.review.submitted_at}`;
   }
+}
+
+/** The heading's "#70 [open]" tail. One unbreakable run, so a long title
+ * wraps the number and badge to the next line together instead of leaving the
+ * badge alone (and indented by its margin) on a line of its own. The space
+ * before it stays outside, so the title can still break there. */
+function NumberAndBadge({ info }: { info: PrInfo }) {
+  return (
+    <>
+      {" "}
+      <span className="whitespace-nowrap">
+        <span className="font-normal text-muted">#{info.number}</span>
+        <PrStatusBadge info={info} className="ml-3 align-middle" />
+      </span>
+    </>
+  );
 }
 
 /** One of the status card's stat buttons: a label, its value, an affordance. */
@@ -1218,44 +1235,42 @@ export function PrPane({
   return (
     <div className="pr-pane h-full min-h-0 overflow-y-auto">
       <div className="mx-auto flex w-full max-w-4xl flex-col gap-5 px-6 py-6">
-        <header className="flex flex-wrap items-center gap-3 border-b border-border pb-4">
-          {detailsState === "ready" && details ? (
-            <h2 className="min-w-0 text-xl font-semibold leading-tight">
-              {details.title}
-              {prInfo && (
-                <span className="font-normal text-muted">
-                  {" "}
-                  #{prInfo.number}
-                </span>
-              )}
-            </h2>
-          ) : prInfo ? (
-            // A PR that exists, whose title hasn't arrived. Never "Loading…"
-            // unconditionally: the number and status are already known, and
-            // when the details fetch failed that is the recoverable state the
-            // caption below describes — and a merged/closed PR has no title
-            // coming at all (`resolvePr` withholds it), so it isn't loading
-            // either.
-            <h2 className="min-w-0 text-xl font-semibold leading-tight">
-              {detailsState === "fetching" ? "Loading…" : "Pull request"}
-              <span className="font-normal text-muted"> #{prInfo.number}</span>
-            </h2>
-          ) : (
-            // Nothing to title: a confirmed "no PR" (the tab isn't offered
-            // then, but it can be open past the PR disappearing) or nothing
-            // heard yet. Neutral, like the rest of the pane's empty states.
-            <h2 className="min-w-0 text-xl font-semibold leading-tight">
-              Pull request
-            </h2>
-          )}
-          {prInfo && <PrStatusBadge info={prInfo} />}
-          {showChecksRunningChip && (
-            <span className="inline-flex shrink-0 items-center gap-1.5 text-sub text-warning">
-              <LassoSpinner className="size-3.5" />
-              Checks running
-            </span>
-          )}
-          <div className="ml-auto flex shrink-0 items-center gap-2">
+        {/* The title column wraps on its own, so a long title takes a second
+            line beside the actions instead of pushing them onto a row of
+            their own. The heading and its badges are inline so the badge
+            follows the last word, wherever the title breaks. */}
+        <header className="flex items-start gap-3 border-b border-border pb-4">
+          <div className="min-w-0 flex-1 text-xl leading-tight">
+            {detailsState === "ready" && details ? (
+              <h2 className="inline font-semibold">
+                {details.title}
+                {prInfo && <NumberAndBadge info={prInfo} />}
+              </h2>
+            ) : prInfo ? (
+              // A PR that exists, whose title hasn't arrived. Never "Loading…"
+              // unconditionally: the number and status are already known, and
+              // when the details fetch failed that is the recoverable state the
+              // caption below describes — and a merged/closed PR has no title
+              // coming at all (`resolvePr` withholds it), so it isn't loading
+              // either.
+              <h2 className="inline font-semibold">
+                {detailsState === "fetching" ? "Loading…" : "Pull request"}
+                <NumberAndBadge info={prInfo} />
+              </h2>
+            ) : (
+              // Nothing to title: a confirmed "no PR" (the tab isn't offered
+              // then, but it can be open past the PR disappearing) or nothing
+              // heard yet. Neutral, like the rest of the pane's empty states.
+              <h2 className="inline font-semibold">Pull request</h2>
+            )}
+            {showChecksRunningChip && (
+              <span className="ml-3 inline-flex items-center gap-1.5 align-middle text-sub text-warning">
+                <LassoSpinner className="size-3.5" />
+                Checks running
+              </span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
             {prInfo?.is_draft && (
               <Button
                 variant="ghost"
