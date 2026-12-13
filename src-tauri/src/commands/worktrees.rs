@@ -6,13 +6,7 @@ use tauri::Manager;
 
 use super::StrErr;
 use super::worktree_lock;
-
-/// Resolve a worktree's path from its `(project, feature)` key, converting
-/// the error to `String` for the Tauri IPC boundary — the shared first line
-/// of `branch_changes`, `file_diff`, and `watch_worktree` below.
-fn resolve(project: &str, feature: &str) -> Result<std::path::PathBuf, String> {
-    corral_core::config::worktree_path(project, feature).str_err()
-}
+use crate::resolve_worktree_path as resolve;
 
 /// `async` + `spawn_blocking` (see `merge_worktree` below): `worktree::list`
 /// runs a full `git status` scan for every worktree across every project, and

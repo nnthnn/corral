@@ -355,8 +355,12 @@ The value is an array; one object per finding:
 ]
 \`\`\`
 
-- \`path\` is repo-relative, as it appears in the diff; \`line\` is the 1-based
-  new-side line (omit it, or use 0, for a file-level finding).
+- \`path\` is repo-relative, as it appears in the diff; \`line\` is required —
+  the 1-based new-side line, i.e. the line number as the file reads *now*, not
+  its old-side number from a deleted hunk. Use \`0\` for a file-level finding
+  (one about the file as a whole); a missing \`line\` is an error. The CLI
+  rejects any finding whose line isn't in that file's diff, so pick a line
+  that is a context or added row.
 - \`severity\` is one of \`blocking\`, \`should-fix\`, \`question\` — the same three
   as the report.
 - Publish the same findings you put in the report (plus any Minor items worth

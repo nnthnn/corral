@@ -1294,7 +1294,12 @@ not in a repo file. As of the latest work, implemented:
   own checks (or say why it couldn't). Findings are published to the Diff view
   as inline annotations: the agent writes a JSON array and calls
   `"$CORRAL_CLI" review --file <path>` (CLI subcommand → `corral-core::review_findings`,
-  a keyed store like `worktree_notes` at `review_findings.json`), and
+  a keyed store like `worktree_notes` at `review_findings.json`; `publish`
+  checks each finding's `line` against that file's diff before storing —
+  `line` is required, 1-based and new-side, `0` means file-level, and one the
+  diff doesn't show is rejected by name with a nonzero exit; an *entirely*
+  rejected payload leaves the previous findings alone rather than clearing
+  them), and
   `FileViewer` renders each as a `blocking`/`fix`/`question`/`note` row under
   its `file:line`; a finding on a line the diff doesn't render, or a
   file-level one, leads the file instead of vanishing. Each comment row has

@@ -14,7 +14,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use std::path::Path;
+
 use crate::error::Result;
+use crate::git;
 use crate::keyed_store::KeyedStore;
 use crate::paths::data_root;
 
@@ -26,7 +29,6 @@ pub struct Finding {
     /// 1-based line on the *new* side of the diff (the line as it exists
     /// now). 0 or missing means "the file, not a line" — still rendered, at
     /// the top of the file.
-    #[serde(default)]
     pub line: u32,
     /// `blocking` / `should-fix` / `question` — the same three severities the
     /// review report uses. Free-form to stay forward-compatible with a newer
@@ -38,6 +40,172 @@ pub struct Finding {
     /// The full body — consequence and suggested fix.
     #[serde(default)]
     pub body: String,
+}
+
+/// Why `corral review` rejected a finding — surfaced verbatim so the agent can
+/// re-publish a corrected payload rather than leave a comment on the wrong
+/// line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rejected {
+    /// The finding as published.
+    pub finding: Finding,
+    pub reason: String,
+}
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let where_ = if self.finding.line > 0 {
+            format!("{}:{}", self.finding.path, self.finding.line)
+        } else {
+            self.finding.path.clone()
+        };
+        write!(f, "{where_}: {}", self.reason)
+    }
+}
+
+/// Store a payload after checking each finding (see [`validate`]).
+///
+/// The returned report's `stored` is false when *nothing* was stored: either
+/// every finding was rejected — in which case the previous findings are left
+/// alone, because a bad publish must not read as "this branch is clean" in
+/// the Diff view — or the payload was empty, which is the documented way to
+/// clear them. A partially valid publish stores the good findings, because
+/// dropping a reviewer's real ones over a single bad `line` loses more than it
+/// protects; the caller reports the rejected list.
+pub fn publish(dir: &Path, key: &str, findings: Vec<Finding>) -> Result<PublishReport> {
+    let Validated { accepted, rejected } = validate(dir, findings)?;
+    let report = PublishReport {
+        stored: false,
+        accepted,
+        rejected,
+    };
+    // Every finding rejected: the previous review stays put.
+    if report.accepted.is_empty() && !report.rejected.is_empty() {
+        return Ok(report);
+    }
+    set(key, report.accepted.clone())?;
+    // A fresh review starts with everything visible: dismissing is a
+    // per-finding UI action, not a permanent filter.
+    undismiss_all(key)?;
+    Ok(PublishReport {
+        stored: true,
+        ..report
+    })
+}
+
+/// What [`validate`] found in a payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Validated {
+    /// Findings that passed and will be stored.
+    pub accepted: Vec<Finding>,
+    /// Findings that didn't, each with the reason. Nothing is stored for
+    /// these: a comment on a line that doesn't exist would render as a
+    /// silently file-level note, which reads as "this is about the whole
+    /// file" — a different claim from the one the agent made.
+    pub rejected: Vec<Rejected>,
+}
+
+/// What [`publish`] did: the same split as [`Validated`], plus whether
+/// anything reached the store at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishReport {
+    /// Whether the store was written. False for a payload whose findings were
+    /// *all* rejected (the previous findings survive), and for an empty one.
+    pub stored: bool,
+    pub accepted: Vec<Finding>,
+    pub rejected: Vec<Rejected>,
+}
+
+/// The new-side lines a unified diff actually shows, so a finding's `line` can
+/// be checked against them. Context and added lines count (`+`, ` `); removed
+/// lines (`-`) and hunk headers do not — a finding's line describes the file
+/// as it is now, and a removed line no longer exists there.
+///
+/// Parsed loosely on purpose: this runs on the agent's payload, not on git's
+/// output, so an unexpected header is skipped rather than an error.
+pub fn new_side_lines(diff: &str) -> std::collections::HashSet<u32> {
+    use std::collections::HashSet;
+    let mut lines = HashSet::new();
+    let mut next = 0u32;
+    for raw in diff.lines() {
+        if let Some(header) = raw.strip_prefix("@@ ") {
+            // `@@ -a,b +c,d @@` — start at c, then count the body's lines.
+            next = header
+                .split_once(" +")
+                .and_then(|(_, rest)| rest.split(|c: char| !c.is_ascii_digit()).next())
+                .and_then(|n| n.parse::<u32>().ok())
+                .unwrap_or(0);
+            continue;
+        }
+        // File headers and `\ No newline at end of file` aren't diff rows.
+        if next == 0 || raw.starts_with("+++") || raw.starts_with("---") {
+            continue;
+        }
+        match raw.chars().next() {
+            Some('+') | Some(' ') => {
+                lines.insert(next);
+                next += 1;
+            }
+            Some('-') => {}
+            // An empty line is a context line whose leading space got trimmed.
+            None => {
+                lines.insert(next);
+                next += 1;
+            }
+            _ => {}
+        }
+    }
+    lines
+}
+
+/// Check every finding against `git::branch_changes`'s file list and
+/// `git::file_diff`'s unified diff, accepting the ones whose `line` is on the
+/// new side. Runs before anything is stored (see [`Validated`]).
+pub fn validate(dir: &Path, findings: Vec<Finding>) -> Result<Validated> {
+    let known: std::collections::HashSet<String> = git::branch_changes(dir)?
+        .files
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
+    // Parse each file's diff once, not once per finding on it.
+    let mut lines_by_file: std::collections::HashMap<String, std::collections::HashSet<u32>> =
+        std::collections::HashMap::new();
+    let mut accepted = Vec::with_capacity(findings.len());
+    let mut rejected = Vec::new();
+    for finding in findings {
+        let reject = |reason: String| Rejected {
+            finding: finding.clone(),
+            reason,
+        };
+        if finding.line == 0 {
+            // The documented file-level form.
+            accepted.push(finding);
+            continue;
+        }
+        if !known.contains(&finding.path) {
+            rejected.push(reject(format!(
+                "`{}` is not a changed file on this branch (paths are repo-relative, exactly as `git diff --name-only` shows them)",
+                finding.path
+            )));
+            continue;
+        }
+        let diff = match lines_by_file.entry(finding.path.clone()) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                let diff = git::file_diff(dir, &finding.path)?;
+                e.insert(new_side_lines(&diff))
+            }
+        };
+        if diff.contains(&finding.line) {
+            accepted.push(finding);
+        } else {
+            rejected.push(reject(format!(
+                "line {} isn't a line the diff shows on the new side of `{}` — `line` is the 1-based line as the file now reads (a removed line is old-side, and no longer exists)",
+                finding.line, finding.path
+            )));
+        }
+    }
+    Ok(Validated { accepted, rejected })
 }
 
 fn store() -> Result<KeyedStore<Vec<Finding>>> {
@@ -209,12 +377,99 @@ mod tests {
 
     #[test]
     fn missing_fields_default_rather_than_fail() {
-        // An agent that omits `line`/`body`/`severity` shouldn't lose the
-        // whole payload to a deserialize error.
-        let raw = serde_json::json!([{ "path": "src/a.ts", "title": "t" }]);
+        // An agent that omits `body`/`severity` shouldn't lose the whole
+        // payload to a deserialize error.
+        let raw = serde_json::json!([{ "path": "src/a.ts", "line": 4, "title": "t" }]);
         let parsed: Vec<Finding> = serde_json::from_value(raw).unwrap();
-        assert_eq!(parsed[0].line, 0);
         assert_eq!(parsed[0].body, "");
         assert_eq!(parsed[0].severity, "");
+    }
+
+    #[test]
+    fn a_missing_line_is_an_error_naming_the_field() {
+        // `line: 0` means "the whole file" — a finding that merely forgot the
+        // field must not be stored as one (DEV-110).
+        let raw = serde_json::json!([{ "path": "src/a.ts", "title": "t" }]);
+        let err = serde_json::from_value::<Vec<Finding>>(raw).unwrap_err();
+        assert!(err.to_string().contains("line"), "{err}");
+    }
+
+    fn hunk(diff: &str) -> std::collections::HashSet<u32> {
+        new_side_lines(diff)
+    }
+
+    #[test]
+    fn new_side_lines_counts_only_context_and_added_rows() {
+        // `@@ -10,3 +10,4 @@` starting at new line 10: a context line (10),
+        // an added line (11), a removed line (old side only) and another
+        // context (12).
+        let diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -10,3 +10,4 @@\n--- header-like\n ten\n+eleven\n-gone\n twelve\n";
+        let lines = hunk(diff);
+        assert_eq!(lines, [10, 11, 12].into_iter().collect());
+    }
+
+    #[test]
+    fn new_side_lines_handles_a_zero_count_hunk_and_the_no_newline_marker() {
+        let diff = "@@ -0,0 +1,2 @@\n+first\n+second\n\\ No newline at end of file\n";
+        assert_eq!(hunk(diff), [1, 2].into_iter().collect());
+        // A header-only chunk contributes nothing.
+        assert!(hunk("@@ -5,2 +5,0 @@\n-a\n-b\n").is_empty());
+    }
+
+    /// A repo whose branch adds `added.txt` and edits `committed.txt` — the
+    /// two files findings can point at.
+    fn repo() -> tempfile::TempDir {
+        let repo = crate::git::tests::init_repo_with_branch("feat/x");
+        std::fs::write(repo.path().join("committed.txt"), "one\nTWO\nthree\n").unwrap();
+        std::fs::write(repo.path().join("added.txt"), "alpha\nbeta\n").unwrap();
+        repo
+    }
+
+    #[test]
+    fn validate_accepts_new_side_lines_and_file_level_findings() {
+        let repo = repo();
+        let result = validate(
+            repo.path(),
+            vec![
+                // `added.txt` from an empty tree: lines 1 and 2 both exist.
+                finding("added.txt", 2),
+                finding("committed.txt", 0),
+            ],
+        )
+        .unwrap();
+        assert!(result.rejected.is_empty(), "{:?}", result.rejected);
+        assert_eq!(result.accepted.len(), 2);
+    }
+
+    #[test]
+    fn validate_rejects_a_line_past_the_diff_and_says_why() {
+        let repo = repo();
+        let result = validate(repo.path(), vec![finding("added.txt", 99)]).unwrap();
+        assert!(result.accepted.is_empty());
+        assert_eq!(result.rejected.len(), 1);
+        assert!(result.rejected[0].reason.contains("line 99"));
+        assert!(result.rejected[0].to_string().starts_with("added.txt:99"));
+    }
+
+    #[test]
+    fn validate_rejects_a_file_that_is_not_part_of_the_branch() {
+        let repo = repo();
+        let result = validate(repo.path(), vec![finding("nope.txt", 1)]).unwrap();
+        assert!(result.accepted.is_empty());
+        assert!(result.rejected[0].reason.contains("not a changed file"));
+    }
+
+    #[test]
+    fn validate_is_all_or_nothing_per_finding() {
+        // The accepted ones are reported separately; the caller stores them
+        // and reports the rest rather than failing the whole publish.
+        let repo = repo();
+        let result = validate(
+            repo.path(),
+            vec![finding("added.txt", 1), finding("nope.txt", 1)],
+        )
+        .unwrap();
+        assert_eq!(result.accepted.len(), 1);
+        assert_eq!(result.rejected.len(), 1);
     }
 }

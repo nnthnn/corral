@@ -178,6 +178,20 @@ fn with_localhost_plugin<R: tauri::Runtime>(
     builder
 }
 
+/// The directory of a worktree's checkout, from its `(project, feature)` key.
+///
+/// Deliberately shares nothing with `git`: the tests that need it build a
+/// temp repo and read `git::branch_changes`/`file_diff` against it, so they
+/// can't be run through a `#[tauri::command]` (only an app has the managed
+/// state and the IPC harness), and they must not need a real worktrees root.
+pub(crate) fn resolve_worktree_path(
+    project: &str,
+    feature: &str,
+) -> Result<std::path::PathBuf, String> {
+    corral_core::config::worktree_path(project, feature)
+        .map_err(|e: corral_core::error::Error| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // A macOS app launched from Finder/Dock/`open` inherits launchd's minimal
