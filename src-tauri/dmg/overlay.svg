@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 400" width="660" height="400">
+  <defs>
+    <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#120a06" stop-opacity="0"/>
+      <stop offset="0.55" stop-color="#120a06" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#120a06" stop-opacity="0.8"/>
+    </linearGradient>
+    <filter id="ts" x="-10%" y="-50%" width="120%" height="200%">
+      <feDropShadow dx="0" dy="1.2" stdDeviation="1.4" flood-color="#000" flood-opacity="0.85"/>
+    </filter>
+    <radialGradient id="dust" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#e8cfa4" stop-opacity="0.9"/>
+      <stop offset="0.55" stop-color="#d9b88a" stop-opacity="0.6"/>
+      <stop offset="1" stop-color="#c9a070" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="0" y="200" width="660" height="200" fill="url(#shade)"/>
+
+  <!-- Finder draws icon labels in black over a picture background and a DMG
+       can't hide them, so lift the ground behind each label (baseline ~16px
+       below the icons' bottom edge at y=234) with a soft sunlit-dust glow. -->
+  <g id="label-glow">
+    <ellipse cx="180" cy="254" rx="62" ry="15" fill="url(#dust)"/>
+    <ellipse cx="480" cy="254" rx="78" ry="15" fill="url(#dust)"/>
+  </g>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" filter="url(#ts)">
+    <path d="M262 172 C300 140 352 140 384 162" stroke="#3a2810" stroke-width="7"/>
+    <path d="M262 172 C300 140 352 140 384 162" stroke="#e8c27a" stroke-width="5"/>
+    <path d="M262 172 C300 140 352 140 384 162" stroke="#8a6a2e" stroke-width="5" stroke-dasharray="2 4"/>
+    <path d="M398 172 L379 168 L388 155 Z" fill="#e8c27a" stroke="#3a2810" stroke-width="2.5"/>
+  </g>
+  <g filter="url(#ts)">
+    <text x="400" y="306" text-anchor="middle" font-family="Rockwell, 'American Typewriter', serif" font-weight="700" font-size="17" letter-spacing="0.6" fill="#f4ede2">Drag it into the corral, partner.</text>
+    <text x="400" y="325" text-anchor="middle" font-family="Rockwell, 'American Typewriter', serif" font-size="11" letter-spacing="2.4" fill="#e0b04a">★  HEAD ’EM UP · MOVE ’EM OUT  ★</text>
+  </g>
+</svg>

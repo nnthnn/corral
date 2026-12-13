@@ -329,6 +329,10 @@ universal:
 icons:
     ./scripts/make-app-icons.sh
 
+# Re-render the macOS DMG window background (needs rsvg-convert + ImageMagick 7)
+dmg-background:
+    ./scripts/make-dmg-background.sh
+
 # Build and run the standalone debug binary
 run: build
     ./target/debug/corral-app

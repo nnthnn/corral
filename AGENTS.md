@@ -188,6 +188,7 @@ just install-hooks   # point git at .githooks/ — ONCE per repo, shared by all 
 just format …        # format just the files named (what pre-commit runs)
 just cli list        # exercise the corral CLI (any args)
 just icons           # regenerate app icons (needs ImageMagick 7)
+just dmg-background  # re-render the macOS DMG window background (see Gotchas)
 ```
 
 `just ci` is the local equivalent of the CI workflow, not a second, different
@@ -625,6 +626,24 @@ see: matching was a plain substring, so killing session `abc` also killed
   tracked source. That script deliberately leaves `docs/assets/icon.png`
   alone: the README and landing page use that transparent Buck cut-out as the
   marketing mark, since it reads better without a tile at logo sizes.
+- **The macOS DMG window background is generated, and its art layer is not
+  reproducible from a clean checkout.** `just dmg-background`
+  (`scripts/make-dmg-background.sh`) composites three layers into
+  `src-tauri/dmg/background{.png,@2x.png,.tiff}`: `scene.png` (muted with
+  `-modulate 95,60` and cropped so the painted corral lands under the
+  Applications drop spot), `overlay.svg` (ground shade, label glows for
+  Finder's black icon labels, lasso arrow, caption), then Buck bottom-left.
+  It needs `rsvg-convert` + ImageMagick 7; `tiffutil` is macOS-only. The
+  layout constants (660x400, icons at x=180/x=480, y=170) are duplicated in
+  `bundle.macOS.dmg` in `tauri.conf.json`, so keep the two in sync.
+  `scene.png` is an AI render (Z-Image Turbo via ComfyUI) made by
+  `scripts/comfy-generate.py` from `scene.prompt.txt`; regenerating it needs a
+  ComfyUI server with the specific model files, so **the committed
+  `scene.png` is the source of truth** and `just dmg-background` only produces
+  the same output from it onward. The `background.tiff` is the file
+  `tauri.conf.json` actually ships, so a host without `tiffutil` writing only
+  the PNGs would leave a stale DMG — re-render on macOS. Like the dmg itself,
+  the result can only be verified with a real `just bundle` on a Mac.
 - **git is shelled out**, not libgit2 — keeps deps small and matches the rest
   of corral's argv-vector `Command` style. `git.rs::git()` errors on nonzero
   exit; `git_diff()` tolerates exit 1.
