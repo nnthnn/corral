@@ -67,13 +67,19 @@ def main():
             if status.get("status_str") == "error":
                 print("ERROR", pending.pop(pid), json.dumps(status.get("messages"))[:800])
                 continue
+            saved = False
             for node in entry.get("outputs", {}).values():
                 for img in node.get("images", []):
                     q = urllib.parse.urlencode({k: img[k] for k in ("filename", "subfolder", "type")})
                     path = os.path.join(outdir, pending[pid])
                     open(path, "wb").write(get(f"/view?{q}"))
                     print("saved", path, flush=True)
-            pending.pop(pid, None)
+                    saved = True
+            # A history entry with no error but no images is not a success:
+            # keep the job pending so it's reported below instead of being
+            # dropped as if it had produced a file.
+            if saved:
+                pending.pop(pid)
         time.sleep(2)
     if pending:
         print("timed out:", list(pending.values()))

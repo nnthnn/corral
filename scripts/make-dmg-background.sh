@@ -18,7 +18,9 @@
 # combined HiDPI background.tiff (the one Tauri uses).
 #
 # Requires rsvg-convert (librsvg) and ImageMagick 7 (`magick`); tiffutil is
-# macOS-only, so the .tiff is skipped elsewhere. Bash-3.2-safe.
+# macOS-only, so the .tiff can only be built there. Because tauri.conf.json
+# ships that .tiff, a stale one on a non-macOS host is an error rather than a
+# silently-successful run. Bash-3.2-safe.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -57,6 +59,15 @@ magick "$out/background@2x.png" -resize 660x400 -strip \
 if command -v tiffutil >/dev/null; then
   tiffutil -cathidpicheck "$out/background.png" "$out/background@2x.png" \
     -out "$out/background.tiff" >/dev/null 2>&1
+  echo "wrote $out/background{.png,@2x.png,.tiff}"
+else
+  # tauri.conf.json points the DMG at background.tiff, so a stale one here is
+  # the file that actually ships. Fail rather than report success.
+  echo "note: background.tiff not rebuilt (tiffutil is macOS-only)" >&2
+  if [ -f "$out/background.tiff" ]; then
+    echo "error: $out/background.tiff is stale and can't be rebuilt here;" >&2
+    echo "       re-run this script on macOS." >&2
+    exit 1
+  fi
+  echo "wrote $out/background{.png,@2x.png}"
 fi
-
-echo "wrote $out/background{.png,@2x.png,.tiff}"
