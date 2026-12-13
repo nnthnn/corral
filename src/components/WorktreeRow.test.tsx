@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { GitStatus, Worktree } from "../types";
@@ -67,7 +67,7 @@ describe("WorktreeRow", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("shows the Merged feature-status icon instead of an agent-activity dot", () => {
+  it("dims a merged worktree, and draws no agent mark without a session", () => {
     const status: GitStatus = {
       branch: "feat/churning",
       ahead: 0,
@@ -96,11 +96,12 @@ describe("WorktreeRow", () => {
         onRemove={vi.fn()}
       />,
     );
-    expect(screen.getByTitle("Merged")).toBeInTheDocument();
-    expect(document.querySelector(".sess-dot")).toBeNull();
+    expect(document.querySelector(".wt-item")).toHaveClass("done");
+    expect(screen.queryByTitle("Agent stopped")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Working")).not.toBeInTheDocument();
   });
 
-  it("replaces the feature-status icon with the shortcut number while Ctrl is held", () => {
+  it("replaces the agent mark with the shortcut number while Ctrl is held", () => {
     const status: GitStatus = {
       branch: "feat/churning",
       ahead: 0,
@@ -130,11 +131,11 @@ describe("WorktreeRow", () => {
         shortcutNumber={3}
       />,
     );
-    expect(screen.queryByTitle("Merged")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Agent stopped")).not.toBeInTheDocument();
     expect(screen.getByTitle("Ctrl+3")).toHaveTextContent("3");
   });
 
-  it("shows the pr_open dot when the backend poll has cached an open PR", () => {
+  it("shows the PR's number when the backend poll has cached an open PR", () => {
     const status: GitStatus = {
       branch: "feat/churning",
       ahead: 0,
@@ -173,7 +174,7 @@ describe("WorktreeRow", () => {
         onRemove={vi.fn()}
       />,
     );
-    expect(screen.getByTitle("PR open")).toBeInTheDocument();
+    expect(screen.getByTitle("PR #7 open")).toHaveTextContent("#7");
   });
 
   it("prefers a confirmed no-PR from the live store over a stale poll's pr_state", () => {
@@ -218,11 +219,10 @@ describe("WorktreeRow", () => {
         onRemove={vi.fn()}
       />,
     );
-    expect(screen.queryByTitle("PR open")).not.toBeInTheDocument();
-    expect(screen.getByTitle("Committed")).toBeInTheDocument();
+    expect(screen.queryByTitle(/^PR #1/)).not.toBeInTheDocument();
   });
 
-  it("shows the pr_draft dot for a draft PR", () => {
+  it("marks a draft PR as a draft", () => {
     const status: GitStatus = {
       branch: "feat/churning",
       ahead: 0,
@@ -261,8 +261,17 @@ describe("WorktreeRow", () => {
         onRemove={vi.fn()}
       />,
     );
-    expect(screen.getByTitle("Draft PR")).toBeInTheDocument();
+    expect(screen.getByTitle("PR #7 draft")).toBeInTheDocument();
   });
+
+  const openPr = {
+    number: 7,
+    url: "https://x",
+    state: "open" as const,
+    is_draft: false,
+    version: null,
+    review_decision: "",
+  };
 
   /** A clean, remote-having status — the shape a worktree with a PR has. */
   const cleanStatus: GitStatus = {
@@ -290,6 +299,7 @@ describe("WorktreeRow", () => {
       <WorktreeRow
         wt={{
           ...wt(cleanStatus),
+          pr_state: openPr,
           pr_checks: { total: 3, pending: 2, failed: 0 },
         }}
         filterText=""
@@ -298,9 +308,7 @@ describe("WorktreeRow", () => {
         onRemove={vi.fn()}
       />,
     );
-    expect(
-      screen.getByTitle("Pull request checks running"),
-    ).toBeInTheDocument();
+    expect(screen.getByTitle("PR #7 checks running")).toBeInTheDocument();
   });
 
   it("shows a CI-failed indicator from the backend poll summary", () => {
@@ -308,6 +316,7 @@ describe("WorktreeRow", () => {
       <WorktreeRow
         wt={{
           ...wt(cleanStatus),
+          pr_state: openPr,
           pr_checks: { total: 3, pending: 1, failed: 1 },
         }}
         filterText=""
@@ -316,7 +325,7 @@ describe("WorktreeRow", () => {
         onRemove={vi.fn()}
       />,
     );
-    expect(screen.getByTitle("Pull request checks failed")).toBeInTheDocument();
+    expect(screen.getByTitle("PR #7 checks failed")).toBeInTheDocument();
   });
 
   it("prefers live polled checks over the backend's coarse summary", () => {
@@ -339,6 +348,7 @@ describe("WorktreeRow", () => {
       <WorktreeRow
         wt={{
           ...wt(cleanStatus),
+          pr_state: openPr,
           pr_checks: { total: 3, pending: 2, failed: 0 },
         }}
         filterText=""
@@ -347,10 +357,10 @@ describe("WorktreeRow", () => {
         onRemove={vi.fn()}
       />,
     );
-    expect(screen.getByTitle("Pull request checks failed")).toBeInTheDocument();
+    expect(screen.getByTitle("PR #7 checks failed")).toBeInTheDocument();
   });
 
-  it("renders no feature-status icon when there's no git status", () => {
+  it("warns, where the PR would be, when the status is null (read as broken, as before)", () => {
     render(
       <WorktreeRow
         wt={wt(null)}
@@ -360,10 +370,12 @@ describe("WorktreeRow", () => {
         onRemove={vi.fn()}
       />,
     );
-    expect(screen.queryByTitle("New")).not.toBeInTheDocument();
+    expect(
+      screen.getByTitle("Not a git repository: safe to remove"),
+    ).toBeInTheDocument();
   });
 
-  it("selects the row when clicking the right-slot indicator", () => {
+  it("selects the row when clicking its PR mark", () => {
     const status: GitStatus = {
       branch: "feat/churning",
       ahead: 1,
@@ -386,14 +398,14 @@ describe("WorktreeRow", () => {
     const onSelect = vi.fn();
     render(
       <WorktreeRow
-        wt={wt(status)}
+        wt={{ ...wt(status), pr_state: openPr }}
         filterText=""
         active={false}
         onSelect={onSelect}
         onRemove={vi.fn()}
       />,
     );
-    screen.getByText("↑1").click();
+    screen.getByTitle("PR #7 open").click();
     expect(onSelect).toHaveBeenCalledWith("corral/churning");
   });
 
@@ -557,5 +569,204 @@ describe("WorktreeRow", () => {
     expect(screen.getByRole("button", { name: "churning" })).not.toHaveClass(
       "exiting",
     );
+  });
+
+  it("marks what the agent is doing on the left", () => {
+    const session = (running: boolean, waiting: boolean) => ({
+      id: "corral/churning",
+      project: "corral",
+      feature: "churning",
+      running,
+      exit_code: running ? null : 0,
+      killed: false,
+      waiting,
+      last_summary: null,
+    });
+    const row = () =>
+      render(
+        <WorktreeRow
+          wt={wt(null)}
+          filterText=""
+          active={false}
+          onSelect={vi.fn()}
+          onRemove={vi.fn()}
+        />,
+      );
+    useStore.setState({
+      sessions: new Map([["corral/churning", session(true, false)]]),
+    });
+    const { unmount } = row();
+    expect(screen.getByTitle("Working")).toBeInTheDocument();
+    unmount();
+
+    useStore.setState({
+      sessions: new Map([["corral/churning", session(true, true)]]),
+    });
+    const waiting = row();
+    expect(screen.getByTitle("Waiting for you")).toBeInTheDocument();
+    // A waiting agent's title reads a step louder than its neighbours'.
+    expect(document.querySelector(".wt-item")).toHaveClass("waiting");
+    waiting.unmount();
+
+    useStore.setState({
+      sessions: new Map([["corral/churning", session(false, false)]]),
+    });
+    const stopped = row();
+    expect(screen.getByTitle("Agent stopped")).toBeInTheDocument();
+    stopped.unmount();
+
+    // An error exit names itself, so a crash doesn't pass for a clean stop.
+    useStore.setState({
+      sessions: new Map([
+        ["corral/churning", { ...session(false, false), exit_code: 1 }],
+      ]),
+    });
+    row();
+    expect(screen.getByTitle("Agent exited (1)")).toBeInTheDocument();
+  });
+
+  it("shows line counts, quietly, only while there's no PR", () => {
+    const dirty: GitStatus = {
+      branch: "feat/churning",
+      ahead: 2,
+      behind: 0,
+      staged: 1,
+      modified: 0,
+      untracked: 0,
+      added: 42,
+      removed: 7,
+      conflicts: 0,
+      commits_ahead_of_base: 2,
+      merged_into_base: false,
+      conflicts_with_base: false,
+      has_remote: true,
+      last_commit_message: "",
+      last_commit_time: 0,
+      base_added: 0,
+      base_removed: 0,
+    };
+    render(
+      <WorktreeRow
+        wt={wt(dirty)}
+        filterText=""
+        active={false}
+        onSelect={vi.fn()}
+        onRemove={vi.fn()}
+      />,
+    );
+    // No PR: the counts, so unpushed work doesn't read as clean.
+    expect(screen.getByTitle("Lines changed, no PR yet")).toHaveTextContent(
+      "+42 −7",
+    );
+    expect(screen.queryByText("↑2")).not.toBeInTheDocument();
+    cleanup();
+    // With a PR, its mark takes the slot.
+    render(
+      <WorktreeRow
+        wt={{
+          ...wt(dirty),
+          pr_state: {
+            number: 9,
+            url: "u",
+            state: "open",
+            is_draft: false,
+            version: null,
+            review_decision: "",
+          },
+        }}
+        filterText=""
+        active={false}
+        onSelect={vi.fn()}
+        onRemove={vi.fn()}
+      />,
+    );
+    expect(screen.getByTitle("PR #9 open")).toBeInTheDocument();
+    expect(screen.queryByTitle("Lines changed, no PR yet")).toBeNull();
+  });
+
+  it("marks a session saved from an earlier run, so launch isn't blank", () => {
+    render(
+      <WorktreeRow
+        wt={{ ...wt(null), has_resumable_session: true }}
+        filterText=""
+        active={false}
+        onSelect={vi.fn()}
+        onRemove={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByTitle("Session saved from an earlier run"),
+    ).toBeInTheDocument();
+  });
+
+  it("drops a stale PR mark for a folder that isn't a git worktree", () => {
+    render(
+      <WorktreeRow
+        wt={{
+          ...wt(null),
+          pr_state: {
+            number: 5,
+            url: "u",
+            state: "open",
+            is_draft: false,
+            version: null,
+            review_decision: "",
+          },
+        }}
+        filterText=""
+        active={false}
+        onSelect={vi.fn()}
+        onRemove={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByTitle("Not a git repository: safe to remove"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTitle(/^PR #5/)).toBeNull();
+  });
+
+  it("shows a base conflict beside the PR mark, not instead of it", () => {
+    const conflicted: GitStatus = {
+      branch: "feat/churning",
+      ahead: 0,
+      behind: 0,
+      staged: 0,
+      modified: 0,
+      untracked: 0,
+      added: 0,
+      removed: 0,
+      conflicts: 0,
+      commits_ahead_of_base: 2,
+      merged_into_base: false,
+      conflicts_with_base: true,
+      has_remote: true,
+      last_commit_message: "",
+      last_commit_time: 0,
+      base_added: 10,
+      base_removed: 0,
+    };
+    render(
+      <WorktreeRow
+        wt={{
+          ...wt(conflicted),
+          pr_state: {
+            number: 5,
+            url: "u",
+            state: "open",
+            is_draft: false,
+            version: null,
+            review_decision: "",
+          },
+        }}
+        filterText=""
+        active={false}
+        onSelect={vi.fn()}
+        onRemove={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByTitle("Would conflict with the base branch"),
+    ).toBeInTheDocument();
+    expect(screen.getByTitle("PR #5 open")).toBeInTheDocument();
   });
 });

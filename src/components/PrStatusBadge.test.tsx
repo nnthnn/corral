@@ -40,9 +40,8 @@ describe("PrStatusBadge", () => {
     expect(container.firstElementChild).toHaveClass("pr-status-badge", "none");
   });
 
-  it("uses the same branch-plus glyph as the sidebar's no-PR rows", () => {
-    // `FeatureStatusIcon` draws `GitBranchPlus` for a worktree with no PR; the
-    // chip must match rather than its own separate icon.
+  it("uses the branch-plus glyph for a worktree with no PR", () => {
+    // A branch with a `+`: work that hasn't been proposed yet.
     const { container } = render(<PrStatusBadge info={null} />);
     expect(container.querySelector(".lucide-git-branch-plus")).not.toBeNull();
   });

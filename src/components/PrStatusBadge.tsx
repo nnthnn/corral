@@ -26,8 +26,7 @@ export const PR_STATUS_LABEL: Record<PrStateKey, string> = {
 };
 
 const STATUS_ICON = {
-  // Same glyph `FeatureStatusIcon` draws for a worktree with no PR — a branch
-  // with a `+`, i.e. work that hasn't been proposed yet.
+  // A branch with a `+`: work that hasn't been proposed yet.
   none: GitBranchPlus,
   draft: GitPullRequestDraft,
   open: GitPullRequest,

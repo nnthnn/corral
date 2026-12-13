@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { GitStatus, PrInfo, Worktree } from "./types";
 import {
   adjacentWorktreeId,
+  agentMark,
   clampWidth,
   deriveLifecycleState,
   firstProseParagraph,
@@ -17,7 +18,8 @@ import {
   orderProjects,
   relativeTime,
   reorderProjects,
-  rightSlotIndicator,
+  rowDiff,
+  rowPrMark,
   sessionId,
   shortenPath,
   splitRenamedPath,
@@ -36,29 +38,6 @@ function worktree(status: GitStatus | null): Worktree {
     status,
     has_resumable_session: false,
     note: "",
-  };
-}
-
-function gitStatus(overrides: Partial<GitStatus> = {}): GitStatus {
-  return {
-    branch: "feat/churning",
-    ahead: 0,
-    behind: 0,
-    staged: 0,
-    modified: 0,
-    untracked: 0,
-    added: 0,
-    removed: 0,
-    conflicts: 0,
-    commits_ahead_of_base: 0,
-    merged_into_base: false,
-    conflicts_with_base: false,
-    has_remote: false,
-    last_commit_message: "",
-    last_commit_time: 0,
-    base_added: 0,
-    base_removed: 0,
-    ...overrides,
   };
 }
 
@@ -782,177 +761,108 @@ describe("reorderProjects", () => {
   });
 });
 
-describe("rightSlotIndicator", () => {
-  it("prioritizes a running Run command over everything else, including attention", () => {
-    const status = gitStatus({ staged: 1, ahead: 2 });
-    expect(rightSlotIndicator(status, true, true)).toEqual({
-      kind: "running",
-    });
+describe("agentMark", () => {
+  const st = (cls: string, label = cls) => ({ cls, label });
+
+  it("names what a live agent is doing", () => {
+    expect(agentMark(st("working"))).toBe("working");
+    expect(agentMark(st("waiting", "waiting at the gate"))).toBe("waiting");
+    expect(agentMark(st("stopped"))).toBe("stopped");
+    expect(agentMark(st("done"))).toBe("stopped");
   });
 
-  it("reports running even with no git status at all", () => {
-    expect(rightSlotIndicator(null, false, true)).toEqual({
-      kind: "running",
-    });
+  it("tells an error exit from a clean stop", () => {
+    expect(agentMark(st("stopped", "exited (1)"))).toBe("exited");
+    expect(agentMark(st("stopped", "exited"))).toBe("exited");
   });
 
-  it("prioritizes attention over everything else when nothing is running", () => {
-    const status = gitStatus({ staged: 1, ahead: 2 });
-    expect(rightSlotIndicator(status, true, false)).toEqual({
-      kind: "attention",
-    });
+  it("marks a saved session on launch, and live state wins over it", () => {
+    expect(agentMark(null)).toBe("none");
+    expect(agentMark(null, true)).toBe("saved");
+    expect(agentMark(st("working"), true)).toBe("working");
+  });
+});
+
+describe("rowDiff", () => {
+  const status = (o: Partial<GitStatus> = {}): GitStatus => ({
+    branch: "b",
+    ahead: 0,
+    behind: 0,
+    staged: 0,
+    modified: 0,
+    untracked: 0,
+    added: 0,
+    removed: 0,
+    conflicts: 0,
+    commits_ahead_of_base: 0,
+    merged_into_base: false,
+    conflicts_with_base: false,
+    has_remote: false,
+    last_commit_message: "",
+    last_commit_time: 0,
+    base_added: 0,
+    base_removed: 0,
+    ...o,
   });
 
-  it("falls back to uncommitted diff stats when dirty with no attention", () => {
-    const status = gitStatus({
-      staged: 1,
-      modified: 2,
-      untracked: 3,
-      added: 12,
-      removed: 4,
-      ahead: 1,
-    });
-    expect(rightSlotIndicator(status, false, false)).toEqual({
-      kind: "diff",
-      added: 12,
-      removed: 4,
-    });
-  });
-
-  it("falls back to branch-vs-base diff stats when clean but ahead of base", () => {
-    const status = gitStatus({ base_added: 40, base_removed: 5, ahead: 1 });
-    expect(rightSlotIndicator(status, false, false)).toEqual({
-      kind: "diff",
-      added: 40,
-      removed: 5,
-    });
-  });
-
-  it("falls back to ahead/behind when clean with no diff stats", () => {
-    const status = gitStatus({ ahead: 2, behind: 1 });
-    expect(rightSlotIndicator(status, false, false)).toEqual({
-      kind: "sync",
-      ahead: 2,
-      behind: 1,
-    });
-  });
-
-  it("returns none when clean and in sync", () => {
-    const status = gitStatus({});
-    expect(rightSlotIndicator(status, false, false)).toEqual({ kind: "none" });
-  });
-
-  it("returns none when there's no git status at all", () => {
-    expect(rightSlotIndicator(null, false, false)).toEqual({ kind: "none" });
-  });
-
-  it("still reports attention with no git status", () => {
-    expect(rightSlotIndicator(null, true, false)).toEqual({
-      kind: "attention",
-    });
-  });
-
-  it("reports conflict above diff/sync signals", () => {
-    const status = gitStatus({
-      conflicts_with_base: true,
-      ahead: 1,
-      base_added: 3,
-      base_removed: 1,
-    });
-    expect(rightSlotIndicator(status, false, false)).toEqual({
-      kind: "conflict",
-    });
-  });
-
-  it("hides conflict and CI signals for a merged worktree", () => {
-    const status = gitStatus({
-      conflicts_with_base: true,
-      ahead: 1,
-      base_added: 3,
-      base_removed: 1,
-    });
-    const checks = { total: 3, pending: 1, failed: 1 };
-    // A squash merge leaves the branch looking conflicted with (and CI-stale
-    // against) a base it already landed in — the row should read as done.
-    expect(rightSlotIndicator(status, false, false, checks, true)).toEqual({
-      kind: "diff",
-      added: 3,
-      removed: 1,
-    });
-    // Session signals still win over the merged suppression.
-    expect(rightSlotIndicator(status, true, false, checks, true)).toEqual({
-      kind: "attention",
-    });
-    expect(rightSlotIndicator(status, false, true, checks, true)).toEqual({
-      kind: "running",
-    });
-  });
-
-  it("still reports attention/running above conflict", () => {
-    const status = gitStatus({ conflicts_with_base: true });
-    expect(rightSlotIndicator(status, true, false)).toEqual({
-      kind: "attention",
-    });
-    expect(rightSlotIndicator(status, false, true)).toEqual({
-      kind: "running",
-    });
-  });
-
-  it("reports failed CI above conflict and diff stats", () => {
-    const status = gitStatus({
-      conflicts_with_base: true,
-      base_added: 3,
-      base_removed: 1,
-    });
+  it("counts uncommitted edits while there are any, else the branch", () => {
     expect(
-      rightSlotIndicator(status, false, false, {
-        total: 3,
-        pending: 0,
-        failed: 1,
-      }),
-    ).toEqual({ kind: "checks-failed" });
-  });
-
-  it("reports failed CI below attention and a running Run command", () => {
-    const checks = { total: 3, pending: 0, failed: 1 };
-    const status = gitStatus({});
-    expect(rightSlotIndicator(status, true, false, checks)).toEqual({
-      kind: "attention",
-    });
-    expect(rightSlotIndicator(status, false, true, checks)).toEqual({
-      kind: "running",
+      rowDiff(status({ modified: 1, added: 5, removed: 2, base_added: 90 })),
+    ).toEqual({ added: 5, removed: 2 });
+    expect(rowDiff(status({ base_added: 1811, base_removed: 375 }))).toEqual({
+      added: 1811,
+      removed: 375,
     });
   });
 
-  it("reports running CI above diff/sync but below conflict", () => {
-    const checks = { total: 3, pending: 2, failed: 0 };
-    expect(
-      rightSlotIndicator(
-        gitStatus({ base_added: 9, base_removed: 2 }),
-        false,
-        false,
-        checks,
-      ),
-    ).toEqual({ kind: "checks-running" });
-    expect(
-      rightSlotIndicator(
-        gitStatus({ conflicts_with_base: true }),
-        false,
-        false,
-        checks,
-      ),
-    ).toEqual({ kind: "conflict" });
+  it("falls back to the branch's counts when the edits have no counted lines", () => {
+    // Untracked files or deletions only: dirty, but no added/removed lines.
+    expect(rowDiff(status({ untracked: 2, base_added: 30 }))).toEqual({
+      added: 30,
+      removed: 0,
+    });
   });
 
-  it("falls through when the PR has no checks at all", () => {
-    const status = gitStatus({ ahead: 2 });
+  it("is nothing for a clean branch or no status", () => {
+    expect(rowDiff(status())).toBeNull();
+    expect(rowDiff(null)).toBeNull();
+  });
+});
+
+describe("rowPrMark", () => {
+  const open = pr({ state: "open" });
+  const checks = (failed: number, pending: number) => ({
+    total: 3,
+    failed,
+    pending,
+  });
+
+  it("is nothing without a PR", () => {
+    expect(rowPrMark(null, checks(1, 0), false)).toBeNull();
+  });
+
+  it("puts history first: merged and closed beat any stale check runs", () => {
+    expect(rowPrMark(open, checks(1, 1), true)?.tone).toBe("merged");
+    expect(rowPrMark(pr({ state: "merged" }), checks(1, 0), false)?.tone).toBe(
+      "merged",
+    );
+    expect(rowPrMark(pr({ state: "closed" }), checks(1, 0), false)?.tone).toBe(
+      "closed",
+    );
+  });
+
+  it("ranks a failure over running checks, and both over a quiet PR", () => {
+    expect(rowPrMark(open, checks(1, 1), false)?.tone).toBe("failed");
+    expect(rowPrMark(open, checks(0, 1), false)?.tone).toBe("running");
+    expect(rowPrMark(open, checks(0, 0), false)?.tone).toBe("open");
+    // No checks at all, or none known yet: still a plain open PR.
+    expect(rowPrMark(open, null, false)?.tone).toBe("open");
     expect(
-      rightSlotIndicator(status, false, false, {
-        total: 0,
-        pending: 0,
-        failed: 0,
-      }),
-    ).toEqual({ kind: "sync", ahead: 2, behind: 0 });
+      rowPrMark(open, { total: 0, failed: 0, pending: 0 }, false)?.tone,
+    ).toBe("open");
+    expect(
+      rowPrMark(pr({ state: "open", is_draft: true }), null, false),
+    ).toEqual({ number: open.number, tone: "draft" });
   });
 });
 

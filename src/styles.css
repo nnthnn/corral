@@ -100,9 +100,12 @@
   .wt-group-head.drag-over-after {
     box-shadow: inset 0 -2px 0 0 var(--color-primary);
   }
+  /* One line, 36px: a row is a mark, a title and a short right slot (a PR
+   * number or line counts, plus a conflict or Run mark), so the 48px it used
+   * to take (for two-line content it no longer has) read as gaps. */
   .wt-item {
-    @apply flex items-center gap-2 py-2 px-2 min-h-12 rounded-md cursor-pointer;
-    max-height: 3rem;
+    @apply flex items-center gap-2 py-1.5 px-2 min-h-9 rounded-md cursor-pointer;
+    max-height: 2.25rem;
     transition:
       max-height 200ms ease-out,
       opacity 200ms ease-out,
@@ -140,35 +143,18 @@
   .wt-item.unread .wt-name {
     @apply text-text font-bold;
   }
+  /* An agent waiting on you reads a step louder than the rows around it,
+   * wherever the selection is (its amber mark says why). */
+  .wt-item.waiting .wt-name {
+    @apply text-text font-semibold;
+  }
+  /* Merged work is history: it stays listed, quieter. */
+  .wt-item.done:not(.active) .wt-name {
+    @apply text-muted;
+  }
 
   mark.match {
     @apply bg-transparent text-primary font-bold;
-  }
-
-  .mini {
-    @apply font-mono text-muted text-label;
-  }
-  .mini.ahead {
-    @apply text-primary;
-  }
-  .mini.behind {
-    @apply text-warning;
-  }
-  .mini.dirty {
-    @apply text-warning;
-  }
-  .mini.conflict {
-    @apply text-danger;
-  }
-  /* Reserve color for the row you're actually looking at — everywhere else,
-   * git-stat badges fade to the same muted gray as the rest of the row. */
-  .wt-item:not(.active) .mini.ahead,
-  .wt-item:not(.active) .mini.behind,
-  .wt-item:not(.active) .mini.dirty,
-  .wt-item:not(.active) .mini.conflict,
-  .wt-item:not(.active) .mini.stat-add,
-  .wt-item:not(.active) .mini.stat-del {
-    @apply text-muted;
   }
 
   /* Rounded-corner "border" is an inset box-shadow, not a real border. A real
