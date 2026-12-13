@@ -29,6 +29,13 @@ export function TerminalHost() {
   );
   const activeTab = useStore((s) => s.activeTab);
   const settingsOpen = useStore((s) => s.settingsOpen);
+  // `sessionMgr.has(selectedId)` in the effect below is only reactive through
+  // this counter (bumped by `onTerminalsChanged` when an entry is created or
+  // disposed). Without it, a worktree whose terminal is created *after* it was
+  // selected — a preview/not-yet-running worktree, where `running` is false —
+  // would leave the effect on its earlier `hideAll()` branch, so a live
+  // session's output would never be revealed or replayed.
+  const terminalsVersion = useStore((s) => s.terminalsVersion);
 
   useEffect(() => {
     if (!containerRef.current || useStore.getState().sessionMgr) return;
@@ -67,17 +74,25 @@ export function TerminalHost() {
     useStore.setState({ sessionMgr });
   }, []);
 
-  // `settingsOpen` isn't read in the body — it's a reset trigger so `show()`
-  // (and its repaint fix below) reruns when the settings panel closes.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional reset-on-key-change
+  // `terminalsVersion` is in the deps list but not read syntactically: the
+  // effect's `sessionMgr.has()` result is only reactive through it (see the
+  // selector above), and Biome can't see through the method call.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: has() is reactive only via terminalsVersion
   useEffect(() => {
     const { sessionMgr } = useStore.getState();
     if (!sessionMgr) return;
-    if (!selectedId) {
+    // The agent pane is only actually on screen when a worktree is selected,
+    // the Agent tab is active, and Settings is closed. Any other combination
+    // has `#agent-pane` `display:none`, so the terminal must be treated as
+    // hidden: `hideAll()` clears `activeId`, which is what makes the
+    // `session-output` listener defer (rather than render into a pane nobody
+    // can see) and `show()` replay it on return.
+    const agentVisible = !!selectedId && activeTab === "agent" && !settingsOpen;
+    if (!agentVisible) {
       sessionMgr.hideAll();
       return;
     }
-    if (activeTab !== "agent") return;
+    if (!selectedId) return;
     // Re-run `show()` (not just on selection change) whenever the Agent tab
     // becomes active again: switching away hides `#agent-pane` via the
     // `hidden` DOM attribute, and this webkit2gtk build doesn't reliably
@@ -86,7 +101,7 @@ export function TerminalHost() {
     // fixes it (same fix already relied on when switching worktrees).
     if (sessionMgr.has(selectedId) || running) sessionMgr.show(selectedId);
     else sessionMgr.hideAll();
-  }, [selectedId, running, activeTab, settingsOpen]);
+  }, [selectedId, running, activeTab, settingsOpen, terminalsVersion]);
 
   return (
     <div

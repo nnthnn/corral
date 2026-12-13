@@ -93,6 +93,33 @@ describe("TerminalHost", () => {
     expect(hideAll).toHaveBeenCalled();
   });
 
+  it("hides the terminal while a non-Agent tab is active", () => {
+    // The agent pane is display:none behind another tab, and `activeId` has to
+    // be cleared so hidden output is deferred rather than rendered. Leaving the
+    // tab used to just `return` from the effect, leaving `activeId` set.
+    has.mockReturnValue(true);
+    useStore.setState({ selectedId: "corral/hulling" });
+    const { rerender } = render(<TerminalHost />);
+    hideAll.mockClear();
+
+    useStore.setState({ activeTab: "run" });
+    rerender(<TerminalHost />);
+
+    expect(hideAll).toHaveBeenCalled();
+  });
+
+  it("hides the terminal while Settings is open", () => {
+    has.mockReturnValue(true);
+    useStore.setState({ selectedId: "corral/hulling" });
+    const { rerender } = render(<TerminalHost />);
+    hideAll.mockClear();
+
+    useStore.setState({ settingsOpen: true });
+    rerender(<TerminalHost />);
+
+    expect(hideAll).toHaveBeenCalled();
+  });
+
   it("re-shows the terminal when returning to the agent tab", () => {
     has.mockReturnValue(true);
     useStore.setState({ selectedId: "corral/hulling", activeTab: "file" });

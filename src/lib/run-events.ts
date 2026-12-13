@@ -2,7 +2,11 @@ import { listen } from "@tauri-apps/api/event";
 import { useStore } from "../store";
 import type { RunState } from "../types";
 import { decodeBase64 } from "./base64";
-import { appendBoundedOutput, MAX_RUN_OUTPUT_BYTES } from "./output-buffer";
+import {
+  appendBoundedOutput,
+  EMPTY_OUTPUT,
+  MAX_RUN_OUTPUT_BYTES,
+} from "./output-buffer";
 
 interface OutputEvent {
   key: string;
@@ -15,7 +19,7 @@ interface ExitEvent {
   code: number | null;
 }
 
-function appendOutput(prev: RunState | undefined, data: number[]): RunState {
+function appendOutput(prev: RunState | undefined, data: Uint8Array): RunState {
   return {
     ...appendBoundedOutput(prev, data, MAX_RUN_OUTPUT_BYTES),
     // Output only arrives from a live process, so this is a safe liveness
@@ -40,7 +44,7 @@ export async function initRun(): Promise<void> {
   await listen<OutputEvent>("run-output", (event) => {
     const { key, data } = event.payload;
     const run = new Map(useStore.getState().run);
-    run.set(key, appendOutput(run.get(key), Array.from(decodeBase64(data))));
+    run.set(key, appendOutput(run.get(key), decodeBase64(data)));
     useStore.setState({ run });
   });
 
@@ -49,7 +53,7 @@ export async function initRun(): Promise<void> {
     const run = new Map(useStore.getState().run);
     const prev = run.get(key);
     run.set(key, {
-      output: prev?.output ?? [],
+      output: prev?.output ?? EMPTY_OUTPUT,
       dropped: prev?.dropped ?? 0,
       running: false,
       exit_code: code,

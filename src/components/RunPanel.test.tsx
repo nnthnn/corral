@@ -14,6 +14,8 @@ import type { Worktree } from "../types";
 import { RunPanel } from "./RunPanel";
 import styles from "./RunPanel.module.css";
 
+const bytes = (...values: number[]) => Uint8Array.from(values);
+
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 // jsdom has no real layout/canvas, so xterm.js can't render meaningfully in
@@ -149,7 +151,7 @@ describe("RunPanel", () => {
       }),
     );
     expect(useStore.getState().run.get("corral/weeding")).toEqual({
-      output: [],
+      output: bytes(),
       running: true,
       exit_code: null,
     });
@@ -161,7 +163,10 @@ describe("RunPanel", () => {
 
     useStore.setState({
       run: new Map([
-        ["corral/weeding", { output: [104], running: true, exit_code: null }],
+        [
+          "corral/weeding",
+          { output: bytes(104), running: true, exit_code: null },
+        ],
       ]),
     });
     rerender(<RunPanel wt={wt} />);
@@ -171,7 +176,10 @@ describe("RunPanel", () => {
   it("shows a Stop button only while running, and stops on click", async () => {
     useStore.setState({
       run: new Map([
-        ["corral/weeding", { output: [104], running: true, exit_code: null }],
+        [
+          "corral/weeding",
+          { output: bytes(104), running: true, exit_code: null },
+        ],
       ]),
     });
     vi.mocked(invoke).mockResolvedValue(undefined);
@@ -244,7 +252,7 @@ describe("RunPanel", () => {
       run: new Map([
         [
           "corral/weeding",
-          { output: [104, 105], running: false, exit_code: 0 },
+          { output: bytes(104, 105), running: false, exit_code: 0 },
         ],
       ]),
     });
@@ -257,7 +265,7 @@ describe("RunPanel", () => {
   it("shows the exit code once stopped", () => {
     useStore.setState({
       run: new Map([
-        ["corral/weeding", { output: [], running: false, exit_code: 1 }],
+        ["corral/weeding", { output: bytes(), running: false, exit_code: 1 }],
       ]),
     });
     render(<RunPanel wt={wt} />);
@@ -272,7 +280,12 @@ describe("RunPanel", () => {
       run: new Map([
         [
           "corral/weeding",
-          { output, dropped: 0, running: false, exit_code: null },
+          {
+            output: bytes(...output),
+            dropped: 0,
+            running: false,
+            exit_code: null,
+          },
         ],
       ]),
     });
@@ -303,7 +316,7 @@ describe("RunPanel", () => {
       ]),
     );
     expect(useStore.getState().run.get("corral/weeding")).toEqual({
-      output: [],
+      output: bytes(),
       running: false,
       exit_code: null,
     });
@@ -343,7 +356,7 @@ describe("RunPanel", () => {
       run: new Map([
         [
           "corral/weeding",
-          { output: [104], dropped: 0, running: false, exit_code: 3 },
+          { output: bytes(104), dropped: 0, running: false, exit_code: 3 },
         ],
       ]),
     });
@@ -372,7 +385,7 @@ describe("RunPanel", () => {
     await waitFor(() => {
       const e = useStore.getState().run.get("corral/weeding");
       expect(e?.running).toBe(false);
-      expect(e?.output).toEqual([104]);
+      expect(Array.from(e?.output ?? [])).toEqual([104]);
     });
     fireEvent.click(runButton);
 
@@ -388,9 +401,9 @@ describe("RunPanel", () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
-    expect(useStore.getState().run.get("corral/weeding")?.output).toEqual([
-      104,
-    ]);
+    expect(
+      Array.from(useStore.getState().run.get("corral/weeding")?.output ?? []),
+    ).toEqual([104]);
   });
 
   it("never lets a reattach answer settle a run started while it was in flight", async () => {
@@ -433,7 +446,7 @@ describe("RunPanel", () => {
     });
     const entry = useStore.getState().run.get("corral/weeding");
     expect(entry?.running).toBe(true);
-    expect(entry?.output).toEqual([]);
+    expect(entry?.output.length).toBe(0);
   });
 
   it("leaves the log alone when the probe finds a live run", async () => {
@@ -446,7 +459,7 @@ describe("RunPanel", () => {
       run: new Map([
         [
           "corral/weeding",
-          { output: [104], dropped: 0, running: false, exit_code: 0 },
+          { output: bytes(104), dropped: 0, running: false, exit_code: 0 },
         ],
       ]),
     });
@@ -468,9 +481,9 @@ describe("RunPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
 
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(useStore.getState().run.get("corral/weeding")?.output).toEqual([
-      104,
-    ]);
+    expect(
+      Array.from(useStore.getState().run.get("corral/weeding")?.output ?? []),
+    ).toEqual([104]);
     expect(writtenText()).toBe("h");
     expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
   });
@@ -483,7 +496,7 @@ describe("RunPanel", () => {
       run: new Map([
         [
           "corral/weeding",
-          { output: [], dropped: 0, running: true, exit_code: null },
+          { output: bytes(), dropped: 0, running: true, exit_code: null },
         ],
       ]),
     });
@@ -556,7 +569,7 @@ describe("RunPanel", () => {
       const run = new Map(useStore.getState().run);
       // A real `-output` event for a run started in another window.
       const entry: OutputEntry = {
-        output: [120],
+        output: bytes(120),
         dropped: 0,
         running: true,
         exit_code: null,
@@ -581,7 +594,7 @@ describe("RunPanel", () => {
       run: new Map([
         [
           "corral/weeding",
-          { output: [104], dropped: 0, running: false, exit_code: 0 },
+          { output: bytes(104), dropped: 0, running: false, exit_code: 0 },
         ],
       ]),
     });
@@ -612,7 +625,7 @@ describe("RunPanel", () => {
     await act(async () => {
       const run = new Map(useStore.getState().run);
       const entry: OutputEntry = {
-        output: [104, 105],
+        output: bytes(104, 105),
         dropped: 0,
         running: true,
         exit_code: null,
@@ -625,9 +638,9 @@ describe("RunPanel", () => {
     });
 
     await waitFor(() => expect(writtenText()).toBe("hi"));
-    expect(useStore.getState().run.get("corral/weeding")?.output).toEqual([
-      104, 105,
-    ]);
+    expect(
+      Array.from(useStore.getState().run.get("corral/weeding")?.output ?? []),
+    ).toEqual([104, 105]);
     expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
   });
 
@@ -672,7 +685,7 @@ describe("RunPanel", () => {
       run: new Map([
         [
           "corral/weeding",
-          { output: [], dropped: 0, running: true, exit_code: null },
+          { output: bytes(), dropped: 0, running: true, exit_code: null },
         ],
       ]),
     });
@@ -687,7 +700,7 @@ describe("RunPanel", () => {
       ).not.toBeInTheDocument(),
     );
     expect(useStore.getState().run.get("corral/weeding")).toEqual({
-      output: [],
+      output: bytes(),
       dropped: 0,
       running: false,
       exit_code: null,
@@ -860,7 +873,10 @@ describe("RunPanel", () => {
   it("disables targets while a run is in progress", async () => {
     useStore.setState({
       run: new Map([
-        ["corral/weeding", { output: [104], running: true, exit_code: null }],
+        [
+          "corral/weeding",
+          { output: bytes(104), running: true, exit_code: null },
+        ],
       ]),
     });
     vi.mocked(invoke).mockImplementation((cmd) =>
@@ -909,7 +925,10 @@ describe("RunPanel terminal refit", () => {
   it("resizes the run PTY when its container box changes", () => {
     useStore.setState({
       run: new Map([
-        ["corral/weeding", { output: [104], running: true, exit_code: null }],
+        [
+          "corral/weeding",
+          { output: bytes(104), running: true, exit_code: null },
+        ],
       ]),
     });
     const triggerResize = captureResizeObserver();

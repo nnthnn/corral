@@ -5,6 +5,8 @@ import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { TabBar } from "./TabBar";
 
+const bytes = (...values: number[]) => Uint8Array.from(values);
+
 const wt: Worktree = {
   project: "corral",
   feature: "hulling",
@@ -332,7 +334,7 @@ describe("TabBar Run tab", () => {
       worktrees: [wt],
       selectedId: "corral/hulling",
       run: new Map([
-        ["corral/hulling", { output: [], running: true, exit_code: null }],
+        ["corral/hulling", { output: bytes(), running: true, exit_code: null }],
       ]),
     });
     render(<TabBar />);
@@ -345,7 +347,7 @@ describe("TabBar Run tab", () => {
       worktrees: [wt],
       selectedId: "corral/hulling",
       run: new Map([
-        ["corral/hulling", { output: [], running: false, exit_code: 0 }],
+        ["corral/hulling", { output: bytes(), running: false, exit_code: 0 }],
       ]),
     });
     render(<TabBar />);
@@ -360,7 +362,7 @@ describe("TabBar Setup tab", () => {
       worktrees: [wt],
       selectedId: "corral/hulling",
       provisioning: new Map([
-        ["corral/hulling", { output: [], running: true, exit_code: null }],
+        ["corral/hulling", { output: bytes(), running: true, exit_code: null }],
       ]),
     });
     render(<TabBar />);
@@ -373,7 +375,7 @@ describe("TabBar Setup tab", () => {
       worktrees: [wt],
       selectedId: "corral/hulling",
       provisioning: new Map([
-        ["corral/hulling", { output: [], running: false, exit_code: 0 }],
+        ["corral/hulling", { output: bytes(), running: false, exit_code: 0 }],
       ]),
     });
     render(<TabBar />);

@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   decodeSnapshot,
   drainOutput,
+  EMPTY_OUTPUT,
   MAX_RUN_OUTPUT_BYTES,
   outcomeUnknown,
   reconcileReattach,
@@ -187,7 +188,7 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     // (a fresh Run replacing the buffer), which clears the terminal.
     const delta = drainOutput(state, entry.written);
     if (delta.reset) entry.term.reset();
-    if (delta.data.length > 0) entry.term.write(new Uint8Array(delta.data));
+    if (delta.data.length > 0) entry.term.write(delta.data);
     entry.written = delta.next;
   }, [id, state]);
 
@@ -314,7 +315,7 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     }
     resetLog();
     const run = new Map(useStore.getState().run);
-    run.set(id, { output: [], running: true, exit_code: null });
+    run.set(id, { output: EMPTY_OUTPUT, running: true, exit_code: null });
     useStore.setState({ run });
     try {
       await invoke("start_run", {
@@ -324,7 +325,11 @@ export function RunPanel({ wt }: { wt: Worktree }) {
       });
     } catch (err) {
       const rolledBack = new Map(useStore.getState().run);
-      rolledBack.set(id, { output: [], running: false, exit_code: null });
+      rolledBack.set(id, {
+        output: EMPTY_OUTPUT,
+        running: false,
+        exit_code: null,
+      });
       useStore.setState({ run: rolledBack });
       showError(`Run wouldn't start: ${err}`);
     }
