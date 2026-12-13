@@ -1365,6 +1365,10 @@ pub fn clear_worktree_state(keys: &[String]) {
             "dismissed review findings",
             crate::review_findings::remove_dismissed_keys(keys),
         ),
+        (
+            "pins",
+            crate::settings::retain_pinned(|id| !keys.iter().any(|k| k == id)).map(drop),
+        ),
     ];
     for (what, result) in cleared {
         if let Err(e) = result {
@@ -1407,6 +1411,10 @@ pub fn clear_project_state(project: &str) {
             "dismissed review findings",
             crate::review_findings::remove_dismissed_prefix(&prefix),
         ),
+        (
+            "pins",
+            crate::settings::retain_pinned(|id| !id.starts_with(&prefix)),
+        ),
     ];
     for (what, result) in cleared {
         if let Err(e) = result {
@@ -1426,6 +1434,14 @@ pub fn clear_project_state(project: &str) {
 /// notes_pruned, titles_pruned)`.
 pub fn prune_orphaned_state() -> Result<(usize, usize, usize, usize, usize)> {
     let live_keys = live_session_keys(&list()?);
+    // Not part of the returned counts (the caller logs those per store); a
+    // pin left for a gone worktree would otherwise reattach to a new one of
+    // the same name.
+    match crate::settings::retain_pinned(|id| live_keys.contains(id)) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("prune_orphaned_state: dropped {n} orphaned pin(s)"),
+        Err(e) => tracing::warn!("prune_orphaned_state: failed to prune pins: {e}"),
+    }
     Ok((
         agent_session::retain_keys(&live_keys)?,
         crate::worktree_notes::retain_keys(&live_keys)?,

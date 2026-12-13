@@ -305,7 +305,6 @@ export function WorktreeRow({
               square
               className="text-muted hover:text-text"
               aria-label={pinned ? `Unpin ${id}` : `Pin ${id} to the top`}
-              title={pinned ? "Unpin" : "Pin to the top"}
               onClick={(e) => {
                 e.stopPropagation();
                 onTogglePin(id);

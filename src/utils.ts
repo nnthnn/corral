@@ -345,8 +345,13 @@ export function orderedWorktreeIds(
   worktrees: Worktree[],
   projects: string[],
   projectOrder: string[],
-  isVisible?: (wt: Worktree) => boolean,
-  pinned: readonly string[] = [],
+  {
+    isVisible,
+    pinned = [],
+  }: {
+    isVisible?: (wt: Worktree) => boolean;
+    pinned?: readonly string[];
+  } = {},
 ): string[] {
   const ids: string[] = [];
   const pinnedIds = new Set<string>();
@@ -401,13 +406,9 @@ export function adjacentWorktreeId(
   removedId: string,
   pinned: readonly string[] = [],
 ): string | null {
-  const flattened = orderedWorktreeIds(
-    worktrees,
-    projects,
-    projectOrder,
-    undefined,
+  const flattened = orderedWorktreeIds(worktrees, projects, projectOrder, {
     pinned,
-  );
+  });
   const index = flattened.indexOf(removedId);
   if (index === -1) return null;
   if (flattened[index + 1] !== undefined) return flattened[index + 1];

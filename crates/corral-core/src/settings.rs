@@ -298,6 +298,49 @@ pub fn save(settings: &Settings) -> Result<()> {
     save_under(&settings_path()?, settings)
 }
 
+/// Drop the `pinned_worktrees` entries `keep` rejects, so a pin can't outlive
+/// its worktree and reattach to a new one that reuses the name (placeholder
+/// names come from a small pool). Called by the same removal paths that clear
+/// the per-worktree stores (`worktree::clear_worktree_state` and friends),
+/// so `corral done` unpins too. Best-effort: settings are otherwise owned by
+/// the webview, which drops the pin from its own copy as well (else its next
+/// save would write it back). Writes only when something was dropped, and
+/// never creates the file. Returns how many pins were dropped.
+pub fn retain_pinned(keep: impl Fn(&str) -> bool) -> Result<usize> {
+    // Removal tests run real `worktree::remove`s with names like
+    // `corral/hulling`; they must not rewrite the developer's own
+    // `settings.json` (or unpin their real worktrees of that name). The
+    // logic is tested through `retain_pinned_under`.
+    if cfg!(test) {
+        let _ = keep;
+        return Ok(0);
+    }
+    retain_pinned_under(&settings_path()?, keep)
+}
+
+fn retain_pinned_under(path: &std::path::Path, keep: impl Fn(&str) -> bool) -> Result<usize> {
+    if !path.exists() {
+        return Ok(0);
+    }
+    let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let file_name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    json_store::with_locked_path(dir, &file_name, |path| {
+        let mut settings: Settings = json_store::load_or_default(path, "settings")?;
+        let before = settings.pinned_worktrees.len();
+        settings.pinned_worktrees.retain(|id| keep(id));
+        let dropped = before - settings.pinned_worktrees.len();
+        if dropped > 0 {
+            json_store::backup_existing(path, "settings");
+            json_store::save_pretty(path, &settings)?;
+        }
+        Ok(dropped)
+    })
+}
+
 /// Forget the stored Linear API key (the explicit "remove it" half of
 /// [`set_linear_api_key`] — saving a blank key through [`save`] is a no-op,
 /// since the webview's copy of `Settings` is always blank).
@@ -468,6 +511,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retain_pinned_drops_only_rejected_pins() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert_eq!(retain_pinned_under(&path, |_| false).unwrap(), 0);
+        assert!(!path.exists(), "never creates the file");
+
+        let s = Settings {
+            pinned_worktrees: vec!["corral/a".into(), "corral/b".into(), "other/x".into()],
+            scrollback_kb: 512,
+            ..Settings::default()
+        };
+        save_under(&path, &s).unwrap();
+        let dropped = retain_pinned_under(&path, |id| id != "corral/b").unwrap();
+        assert_eq!(dropped, 1);
+        let loaded = load_under(&path).unwrap();
+        assert_eq!(loaded.pinned_worktrees, vec!["corral/a", "other/x"]);
+        assert_eq!(loaded.scrollback_kb, 512, "other fields survive");
+        assert_eq!(retain_pinned_under(&path, |_| true).unwrap(), 0);
+    }
+
+    #[test]
     fn new_fields_default_to_conservative_values() {
         let s = Settings::default();
         assert!(!s.skip_permissions);
@@ -480,6 +544,7 @@ mod tests {
         assert_eq!(s.changes_width, 384);
         assert!(s.caffeinate_enabled);
         assert!(s.project_order.is_empty());
+        assert!(s.pinned_worktrees.is_empty());
         assert_eq!(s.terminal_command, DEFAULT_TERMINAL_COMMAND);
         assert!(!s.idle_timeout_enabled);
         assert_eq!(s.idle_timeout_minutes, 30);
@@ -512,6 +577,7 @@ mod tests {
         assert_eq!(s.changes_width, 384);
         assert!(s.caffeinate_enabled);
         assert!(s.project_order.is_empty());
+        assert!(s.pinned_worktrees.is_empty());
         // On by default: a settings.json written before this field existed
         // gets the badge, so the only way someone loses it is by opting out.
         assert!(s.dock_badge_enabled);

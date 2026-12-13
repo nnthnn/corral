@@ -577,33 +577,37 @@ describe("orderedWorktreeIds", () => {
   it("applies the sidebar filter when given a predicate", () => {
     const worktrees = [wt("corral", "a"), wt("corral", "b")];
     expect(
-      orderedWorktreeIds(worktrees, ["corral"], [], (w) => w.feature === "b"),
+      orderedWorktreeIds(worktrees, ["corral"], [], {
+        isVisible: (w) => w.feature === "b",
+      }),
     ).toEqual(["corral/b"]);
   });
 
   it("lists pinned worktrees first, in pin order, and not again in their project", () => {
     const worktrees = [wt("corral", "a"), wt("corral", "b"), wt("other", "x")];
     expect(
-      orderedWorktreeIds(worktrees, ["corral", "other"], [], undefined, [
-        "other/x",
-        "corral/b",
-      ]),
+      orderedWorktreeIds(worktrees, ["corral", "other"], [], {
+        pinned: ["other/x", "corral/b"],
+      }),
     ).toEqual(["other/x", "corral/b", "corral/a"]);
   });
 
   it("skips pinned ids that no longer match a worktree", () => {
     const worktrees = [wt("corral", "a")];
     expect(
-      orderedWorktreeIds(worktrees, ["corral"], [], undefined, ["corral/gone"]),
+      orderedWorktreeIds(worktrees, ["corral"], [], {
+        pinned: ["corral/gone"],
+      }),
     ).toEqual(["corral/a"]);
   });
 
   it("filters pinned rows like any other", () => {
     const worktrees = [wt("corral", "a"), wt("corral", "b")];
     expect(
-      orderedWorktreeIds(worktrees, ["corral"], [], (w) => w.feature === "b", [
-        "corral/a",
-      ]),
+      orderedWorktreeIds(worktrees, ["corral"], [], {
+        isVisible: (w) => w.feature === "b",
+        pinned: ["corral/a"],
+      }),
     ).toEqual(["corral/b"]);
   });
 });

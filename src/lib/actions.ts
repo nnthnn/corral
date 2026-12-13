@@ -204,6 +204,9 @@ export async function removeWorktree(
     restoreRemovedRow(wt, focusMovedTo);
     throw failure.error;
   }
+  // The backend unpins in `settings.json` too, but the webview's copy is the
+  // one that gets saved next, so it has to forget the pin itself.
+  unpinWorktrees([id]);
   showSuccess("Cleared out.");
 }
 
@@ -341,6 +344,31 @@ function finishRowExit(id: string, flash: boolean): void {
     focusAdjacentWorktree(id);
     if (flash) useStore.setState({ reselectFlash: true });
   }
+}
+
+/** Ids mid-rename: `loadAll` mustn't read one vanishing from the list as a
+ * removal and unpin it, since an `fs-changed` reload can land between the
+ * backend's rename and `moveWorktreeState` carrying the pin across. */
+const renamingIds = new Set<string>();
+
+/** Marks `id` as mid-rename (see `renamingIds`); call the returned function
+ * once the rename has finished or failed. */
+export function holdThroughRename(id: string): () => void {
+  renamingIds.add(id);
+  return () => renamingIds.delete(id);
+}
+
+export function isRenaming(id: string): boolean {
+  return renamingIds.has(id);
+}
+
+/** Drops `ids` from the pinned worktrees, so a pin can't outlive its
+ * worktree and reattach to a new one that reuses the name. A no-op (no
+ * settings write) when none of them is pinned. */
+export function unpinWorktrees(ids: readonly string[]): void {
+  const pinned = useStore.getState().settings.pinned_worktrees;
+  const kept = pinned.filter((p) => !ids.includes(p));
+  if (kept.length !== pinned.length) toggleSetting("pinned_worktrees", kept);
 }
 
 /** Carries `from`'s PR record and pin across to `to` after a rename (see

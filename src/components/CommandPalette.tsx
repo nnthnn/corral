@@ -94,7 +94,9 @@ function actionsFor(ticketLabel: string): Action[] {
  * (and a Run stopped) from any tab, not only from the pane that shows it, and
  * the row pinned without finding it in the sidebar. Process actions are
  * offered only when they'd do something: Stop while running, Start while
- * not, nothing for a folder with no git worktree to run in.
+ * not, nothing for a folder with no git worktree to run in. Pin/Unpin is
+ * offered for any selected worktree, a broken folder included, as the row's
+ * own pin button is.
  *
  * Pure: the facts come in as booleans the palette subscribes to, so the offer
  * moves while the palette is open (an agent that starts or exits under it)
@@ -229,8 +231,7 @@ export function CommandPalette() {
       worktrees,
       projects,
       projectOrder,
-      undefined,
-      pinnedOrder,
+      { pinned: pinnedOrder },
     ).flatMap((id) => byId.get(id) ?? []);
     // Defensive: a worktree whose project isn't in `projects` (shouldn't
     // happen once loaded, but don't drop it if it ever does).

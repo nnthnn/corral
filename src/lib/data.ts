@@ -3,8 +3,10 @@ import { useStore } from "../store";
 import { wtId } from "../utils";
 import {
   clearSelection,
+  isRenaming,
   selectWorktree,
   syncSelectedWorktree,
+  unpinWorktrees,
 } from "./actions";
 import { invoke } from "./tauri";
 import { showError } from "./toasts";
@@ -18,6 +20,17 @@ export async function loadAll(): Promise<void> {
     ]);
     const sessions = new Map<string, SessionInfo>();
     for (const s of sessList) sessions.set(s.id, s);
+    // A worktree that was here last load and isn't now went away outside
+    // this window (`corral done`, another window): forget its pin, or this
+    // window's next settings save writes it back over the backend's unpin.
+    // Only ones seen go, so a pin isn't dropped before the first load.
+    const live = new Set(worktrees.map(wtId));
+    unpinWorktrees(
+      useStore
+        .getState()
+        .worktrees.map(wtId)
+        .filter((id) => !live.has(id) && !isRenaming(id)),
+    );
     useStore.setState({ worktrees, sessions, projects, loadError: null });
     // Fire-and-forget: icon lookups resolve asynchronously and "pop in" once
     // ready; `loadAll` doesn't wait on them so unrelated callers (create/

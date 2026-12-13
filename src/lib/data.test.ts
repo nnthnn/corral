@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionInfo } from "../session";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
+import { holdThroughRename } from "./actions";
 import { loadAll } from "./data";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -35,6 +36,51 @@ beforeEach(() => {
 });
 
 describe("loadAll", () => {
+  const listing = (...wts: Worktree[]) =>
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === "list_worktrees") return wts;
+      if (cmd === "list_projects") return ["corral"];
+      if (cmd === "list_sessions") return [];
+      return { base: null, files: [] };
+    });
+  const pinned = (ids: string[]) =>
+    useStore.setState({
+      settings: { ...useStore.getState().settings, pinned_worktrees: ids },
+    });
+
+  it("unpins a worktree that went away since the last load", async () => {
+    pinned(["corral/hulling", "corral/churning"]);
+    listing(wt("corral", "hulling"), wt("corral", "churning"));
+    await loadAll();
+    expect(useStore.getState().settings.pinned_worktrees).toHaveLength(2);
+    // `corral done churning`, from outside this window.
+    listing(wt("corral", "hulling"));
+    await loadAll();
+    expect(useStore.getState().settings.pinned_worktrees).toEqual([
+      "corral/hulling",
+    ]);
+  });
+
+  it("keeps pins it has never seen live, and ones mid-rename", async () => {
+    // First load: nothing was here before, so nothing "went away".
+    pinned(["corral/hulling"]);
+    listing();
+    await loadAll();
+    expect(useStore.getState().settings.pinned_worktrees).toEqual([
+      "corral/hulling",
+    ]);
+
+    listing(wt("corral", "hulling"));
+    await loadAll();
+    const release = holdThroughRename("corral/hulling");
+    listing(wt("corral", "shucking"));
+    await loadAll();
+    release();
+    expect(useStore.getState().settings.pinned_worktrees).toEqual([
+      "corral/hulling",
+    ]);
+  });
+
   it("populates worktrees and sessions, keeping the current selection if still valid", async () => {
     useStore.setState({ selectedId: "corral/hulling" });
     vi.mocked(invoke)

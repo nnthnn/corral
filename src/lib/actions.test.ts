@@ -270,6 +270,37 @@ describe("removeWorktree", () => {
     }
   });
 
+  it("unpins a removed worktree, but not one whose removal failed", async () => {
+    const pinned = (ids: string[]) =>
+      useStore.setState({
+        settings: { ...useStore.getState().settings, pinned_worktrees: ids },
+      });
+    vi.useFakeTimers();
+    try {
+      pinned(["other/x", "corral/hulling"]);
+      vi.mocked(invoke).mockResolvedValueOnce(undefined);
+      useStore.setState({ worktrees: [wt] });
+      const ok = removeWorktree(wt, true);
+      await vi.advanceTimersByTimeAsync(200);
+      await ok;
+      expect(useStore.getState().settings.pinned_worktrees).toEqual([
+        "other/x",
+      ]);
+
+      pinned(["corral/hulling"]);
+      vi.mocked(invoke).mockRejectedValueOnce(new Error("locked"));
+      useStore.setState({ worktrees: [wt], removingIds: new Set() });
+      const failed = removeWorktree(wt, true).catch(() => {});
+      await vi.advanceTimersByTimeAsync(200);
+      await failed;
+      expect(useStore.getState().settings.pinned_worktrees).toEqual([
+        "corral/hulling",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("ignores a second call for a row that is already being removed", async () => {
     // Both calls would otherwise plan the same worktree on the backend; the
     // second's `prepare_removal` fails with "not found" and its row would be
