@@ -430,20 +430,35 @@ export function relativeTime(unixSeconds: number, nowMs = Date.now()): string {
 }
 
 /** What a sidebar row's agent is doing: the left-hand mark, and the thing
- * most worth a glance. `waiting` is the agent asking for you; `stopped` is a
- * session that ended (killed, done or exited) or one saved from an earlier
- * run (`resumable`), either way one Resume away; `none` is no session at
- * all. The saved case matters on launch, when nothing is live yet: without
- * it every row opens blank. */
-export type AgentMark = "working" | "waiting" | "stopped" | "none";
+ * most worth a glance.
+ *
+ * - `working` / `waiting`: live, and `waiting` is the agent asking for you.
+ * - `stopped`: a live session that ended cleanly (killed or done).
+ * - `exited`: one that ended with an error (a nonzero exit, or no code), so a
+ *   crash doesn't look like a finished run.
+ * - `saved`: no live session, but one saved from an earlier run. This is the
+ *   launch case: nothing is live yet, and without it every row opens blank.
+ * - `none`: no session at all.
+ *
+ * Takes `sessionStatus`'s answer whole: its `label` is what tells a clean
+ * stop (`stopped`) from an error exit (`exited (n)`), both `cls: "stopped"`. */
+export type AgentMark =
+  | "working"
+  | "waiting"
+  | "stopped"
+  | "exited"
+  | "saved"
+  | "none";
 
 export function agentMark(
-  statusClass: string | undefined,
+  status: { cls: string; label: string } | null | undefined,
   resumable = false,
 ): AgentMark {
-  if (statusClass === "working") return "working";
-  if (statusClass === "waiting") return "waiting";
-  return statusClass || resumable ? "stopped" : "none";
+  if (!status) return resumable ? "saved" : "none";
+  if (status.cls === "working") return "working";
+  if (status.cls === "waiting") return "waiting";
+  if (status.label.startsWith("exited")) return "exited";
+  return "stopped";
 }
 
 /** The PR mark on a sidebar row's right: its number, coloured by what needs
@@ -457,10 +472,13 @@ export type RowPrMark = {
 };
 
 /** The line counts a sidebar row shows when it has no PR, so a branch full
- * of unpushed work doesn't read like a clean one. Uncommitted edits win while
- * there are any (they're what's changing now), else the branch's diff
- * against its base. `null` for nothing to count; once a PR exists, its mark
- * takes this slot (`rowPrMark`). */
+ * of unpushed work doesn't read like a clean one. Uncommitted line changes
+ * win while there are any (they're what's changing now), else the branch's
+ * diff against its base — including for a tree whose only changes are new
+ * or deleted files with no counted lines. `null` for nothing to count; once
+ * a PR exists, its mark takes this slot (`rowPrMark`). Ahead/behind arrows
+ * are deliberately not here: the hover card shows them, and a branch ahead
+ * of its base already has base counts. */
 export function rowDiff(
   status: GitStatus | null,
 ): { added: number; removed: number } | null {

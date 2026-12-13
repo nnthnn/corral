@@ -360,7 +360,7 @@ describe("WorktreeRow", () => {
     expect(screen.getByTitle("PR #7 checks failed")).toBeInTheDocument();
   });
 
-  it("warns, where the PR would be, when there's no git status", () => {
+  it("warns, where the PR would be, when the status is null (read as broken, as before)", () => {
     render(
       <WorktreeRow
         wt={wt(null)}
@@ -611,8 +611,18 @@ describe("WorktreeRow", () => {
     useStore.setState({
       sessions: new Map([["corral/churning", session(false, false)]]),
     });
-    row();
+    const stopped = row();
     expect(screen.getByTitle("Agent stopped")).toBeInTheDocument();
+    stopped.unmount();
+
+    // An error exit names itself, so a crash doesn't pass for a clean stop.
+    useStore.setState({
+      sessions: new Map([
+        ["corral/churning", { ...session(false, false), exit_code: 1 }],
+      ]),
+    });
+    row();
+    expect(screen.getByTitle("Agent exited (1)")).toBeInTheDocument();
   });
 
   it("shows line counts, quietly, only while there's no PR", () => {
@@ -674,7 +684,7 @@ describe("WorktreeRow", () => {
     expect(screen.queryByTitle("Lines changed, no PR yet")).toBeNull();
   });
 
-  it("marks a session saved from an earlier run as stopped, so launch isn't blank", () => {
+  it("marks a session saved from an earlier run, so launch isn't blank", () => {
     render(
       <WorktreeRow
         wt={{ ...wt(null), has_resumable_session: true }}
@@ -684,7 +694,9 @@ describe("WorktreeRow", () => {
         onRemove={vi.fn()}
       />,
     );
-    expect(screen.getByTitle("Agent stopped")).toBeInTheDocument();
+    expect(
+      screen.getByTitle("Session saved from an earlier run"),
+    ).toBeInTheDocument();
   });
 
   it("drops a stale PR mark for a folder that isn't a git worktree", () => {

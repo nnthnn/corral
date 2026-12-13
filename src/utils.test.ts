@@ -762,17 +762,24 @@ describe("reorderProjects", () => {
 });
 
 describe("agentMark", () => {
-  it("names what the agent is doing, and nothing without a session", () => {
-    expect(agentMark("working")).toBe("working");
-    expect(agentMark("waiting")).toBe("waiting");
-    // Killed, done and exited all read as a session to resume.
-    expect(agentMark("stopped")).toBe("stopped");
-    expect(agentMark("done")).toBe("stopped");
-    expect(agentMark(undefined)).toBe("none");
-    // A session saved from an earlier run is one Resume away too, so a row
-    // isn't blank on launch just because nothing is live yet.
-    expect(agentMark(undefined, true)).toBe("stopped");
-    expect(agentMark("working", true)).toBe("working");
+  const st = (cls: string, label = cls) => ({ cls, label });
+
+  it("names what a live agent is doing", () => {
+    expect(agentMark(st("working"))).toBe("working");
+    expect(agentMark(st("waiting", "waiting at the gate"))).toBe("waiting");
+    expect(agentMark(st("stopped"))).toBe("stopped");
+    expect(agentMark(st("done"))).toBe("stopped");
+  });
+
+  it("tells an error exit from a clean stop", () => {
+    expect(agentMark(st("stopped", "exited (1)"))).toBe("exited");
+    expect(agentMark(st("stopped", "exited"))).toBe("exited");
+  });
+
+  it("marks a saved session on launch, and live state wins over it", () => {
+    expect(agentMark(null)).toBe("none");
+    expect(agentMark(null, true)).toBe("saved");
+    expect(agentMark(st("working"), true)).toBe("working");
   });
 });
 
@@ -808,6 +815,14 @@ describe("rowDiff", () => {
     });
   });
 
+  it("falls back to the branch's counts when the edits have no counted lines", () => {
+    // Untracked files or deletions only: dirty, but no added/removed lines.
+    expect(rowDiff(status({ untracked: 2, base_added: 30 }))).toEqual({
+      added: 30,
+      removed: 0,
+    });
+  });
+
   it("is nothing for a clean branch or no status", () => {
     expect(rowDiff(status())).toBeNull();
     expect(rowDiff(null)).toBeNull();
@@ -840,6 +855,11 @@ describe("rowPrMark", () => {
     expect(rowPrMark(open, checks(1, 1), false)?.tone).toBe("failed");
     expect(rowPrMark(open, checks(0, 1), false)?.tone).toBe("running");
     expect(rowPrMark(open, checks(0, 0), false)?.tone).toBe("open");
+    // No checks at all, or none known yet: still a plain open PR.
+    expect(rowPrMark(open, null, false)?.tone).toBe("open");
+    expect(
+      rowPrMark(open, { total: 0, failed: 0, pending: 0 }, false)?.tone,
+    ).toBe("open");
     expect(
       rowPrMark(pr({ state: "open", is_draft: true }), null, false),
     ).toEqual({ number: open.number, tone: "draft" });

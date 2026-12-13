@@ -100,8 +100,9 @@
   .wt-group-head.drag-over-after {
     box-shadow: inset 0 -2px 0 0 var(--color-primary);
   }
-  /* One line, 36px: a row is a mark, a title and a PR number, so the 48px
-   * it used to take (for two-line content it no longer has) read as gaps. */
+  /* One line, 36px: a row is a mark, a title and a short right slot (a PR
+   * number or line counts, plus a conflict or Run mark), so the 48px it used
+   * to take (for two-line content it no longer has) read as gaps. */
   .wt-item {
     @apply flex items-center gap-2 py-1.5 px-2 min-h-9 rounded-md cursor-pointer;
     max-height: 2.25rem;

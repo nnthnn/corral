@@ -33,7 +33,20 @@ import { WorktreeHoverCard } from "./WorktreeHoverCard";
 
 /** The row's left mark: what its agent is doing. Blank with no session, so
  * the marks that are there stand out. */
-function AgentStateMark({ mark }: { mark: AgentMark }) {
+const STOPPED_TITLE = {
+  stopped: "Agent stopped",
+  exited: "Agent exited with an error",
+  saved: "Session saved from an earlier run",
+};
+
+function AgentStateMark({
+  mark,
+  exitLabel,
+}: {
+  mark: AgentMark;
+  /** `sessionStatus`'s label for an error exit ("exited (1)"), as its title. */
+  exitLabel?: string;
+}) {
   const box = "inline-flex flex-none size-5.5 items-center justify-center";
   if (mark === "working") {
     return (
@@ -49,10 +62,17 @@ function AgentStateMark({ mark }: { mark: AgentMark }) {
       </span>
     );
   }
-  if (mark === "stopped") {
+  if (mark === "stopped" || mark === "exited" || mark === "saved") {
+    // One ring, three readings: an error exit is red so a crash doesn't pass
+    // for a finished run; the title says which of the other two it is.
     return (
-      <span className={box} title="Agent stopped">
-        <span className="size-[7px] rounded-full border-[1.5px] border-muted" />
+      <span className={box} title={exitLabel ?? STOPPED_TITLE[mark]}>
+        <span
+          className={clsx(
+            "size-[7px] rounded-full border-[1.5px]",
+            mark === "exited" ? "border-danger" : "border-muted",
+          )}
+        />
       </span>
     );
   }
@@ -123,8 +143,13 @@ export function WorktreeRow({
   const prInfo = resolvePr(wt, prByWtId).info;
   const justMerged = useStore((s) => s.justMergedIds.has(id));
   const mergeComplete = isMergeComplete(wt.status, prInfo, justMerged);
-  const agent = useStore((s) =>
-    agentMark(sessionStatus(s, id)?.cls, wt.has_resumable_session),
+  const sessionLabel = useStore((s) => sessionStatus(s, id)?.label);
+  const sessionCls = useStore((s) => sessionStatus(s, id)?.cls);
+  const agent = agentMark(
+    sessionCls && sessionLabel
+      ? { cls: sessionCls, label: sessionLabel }
+      : null,
+    wt.has_resumable_session,
   );
   const attention = useStore((s) => wantsAttention(s, id));
   const running = useStore((s) => s.run.get(id)?.running ?? false);
@@ -138,8 +163,9 @@ export function WorktreeRow({
   const prMark = rowPrMark(prInfo, checks, mergeComplete);
   // No PR: the line counts, quietly, so unpushed work still shows.
   const diff = prMark ? null : rowDiff(wt.status);
-  // A `null` status is a folder git doesn't recognise (see
-  // `deriveLifecycleState`'s "broken"): say so where the PR would be.
+  // A `null` status reads as broken, as it always has in the sidebar
+  // (`deriveLifecycleState`'s "broken"; see `isUnregistered` for the stricter
+  // test other surfaces use): say so where the PR would be.
   const broken = wt.status === null;
   const conflict = !mergeComplete && !!wt.status?.conflicts_with_base;
   const rowRef = useRef<HTMLDivElement>(null);
@@ -201,7 +227,14 @@ export function WorktreeRow({
           {shortcutNumber}
         </span>
       ) : (
-        <AgentStateMark mark={agent} />
+        <AgentStateMark
+          mark={agent}
+          exitLabel={
+            agent === "exited" && sessionLabel
+              ? `Agent ${sessionLabel}`
+              : undefined
+          }
+        />
       )}
       <span className="wt-name flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis">
         <Highlight text={worktreeTitle(wt)} needle={filterText} />
