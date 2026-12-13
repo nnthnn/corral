@@ -126,15 +126,23 @@ pub fn file_diff(project: String, feature: String, path: String) -> Result<Strin
 /// Discard uncommitted changes to a single file (restoring it to `HEAD`, or
 /// deleting it if untracked/new). Destructive — the frontend confirms with the
 /// user before calling this.
+///
+/// `async` + `spawn_blocking`: reverting is a `git checkout`/`git restore`
+/// subprocess, and this is the one command in the family that *writes* to the
+/// repo — a frozen window during it also hides what failed.
 #[tauri::command]
-pub fn revert_file(
+pub async fn revert_file(
     project: String,
     feature: String,
     path: String,
     old_path: Option<String>,
 ) -> Result<(), String> {
-    let wt = resolve(&project, &feature)?;
-    corral_core::git::revert_file(&wt, &path, old_path.as_deref()).str_err()
+    tauri::async_runtime::spawn_blocking(move || {
+        let wt = resolve(&project, &feature)?;
+        corral_core::git::revert_file(&wt, &path, old_path.as_deref()).str_err()
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// `async` + `spawn_blocking` (see `merge_worktree`): beyond listing the
