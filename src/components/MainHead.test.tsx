@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GithubSlot } from "../store";
-import { useStore } from "../store";
+import { useStore, worktreeTabIds } from "../store";
 import type { Worktree } from "../types";
 import { MainHead } from "./MainHead";
 import styles from "./MainHead.module.css";
@@ -353,6 +353,16 @@ describe("MainHead PR state badge (DEV-29)", () => {
     useStore.setState({ activeTab: "agent" });
     fireEvent.click(screen.getByRole("button", { name: /#56\s*open/ }));
     expect(useStore.getState().activeTab).toBe("pr");
+  });
+
+  it("opens the PR tab from a merged PR's badge too, a tab that exists", () => {
+    // The badge and the PR tab are both keyed on `resolvePr(...).info`, so a
+    // merged or closed PR still has a tab to open.
+    selectWith(pr("merged"));
+    useStore.setState({ activeTab: "agent" });
+    fireEvent.click(screen.getByRole("button", { name: /#56\s*merged/ }));
+    expect(useStore.getState().activeTab).toBe("pr");
+    expect(worktreeTabIds(useStore.getState())).toContain("pr");
   });
 
   it("renders no badge for a worktree without a PR", () => {

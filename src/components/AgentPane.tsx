@@ -9,8 +9,9 @@ import { TerminalHost } from "./TerminalHost";
 
 /** The Agent pane's own toolbar, over its terminal: what the agent is doing,
  * and the controls that act on it. Run and Setup keep theirs in their panes
- * the same way. Only drawn over a terminal — without one, `Detail`'s briefing
- * is the pane, and it carries its own Start/Resume. */
+ * the same way. Drawn over a terminal or a running session; a stopped
+ * worktree with no terminal gets `Detail`'s briefing alone, which carries its
+ * own Start/Resume. */
 function AgentToolbar({
   wt,
   status,
@@ -23,15 +24,13 @@ function AgentToolbar({
       {status && (
         <span
           className={clsx(
-            "agent-toolbar-status inline-flex min-w-0 items-center gap-1.5 text-sub",
+            "agent-toolbar-status min-w-0 truncate text-sub first-letter:uppercase",
             status.cls === "working" || status.cls === "waiting"
               ? "text-text"
               : "text-muted",
           )}
         >
-          <span className="truncate first-letter:uppercase">
-            {status.label}
-          </span>
+          {status.label}
         </span>
       )}
       <div className="ml-auto">
@@ -77,7 +76,12 @@ export function AgentPane({ hidden }: { hidden: boolean }) {
 
   return (
     <div id="agent-pane" className="tab-pane absolute inset-0" hidden={hidden}>
-      {wt && hasTerminal && <AgentToolbar wt={wt} status={status} />}
+      {/* Over a terminal, and over the briefing's "Starting…" too: a
+          session is `running` a moment before its terminal attaches, and if
+          it never does, Stop has to be reachable from here. */}
+      {wt && (hasTerminal || running) && (
+        <AgentToolbar wt={wt} status={status} />
+      )}
       <div className="relative flex-1 min-h-0">
         <TerminalHost />
         {/* Over the briefing only (a terminal's toolbar says it), and only

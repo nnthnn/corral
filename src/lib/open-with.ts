@@ -1,8 +1,7 @@
 import type { OpenChoice, OpenChoiceGroup } from "../components/OpenWithMenu";
-import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { openEditor, openTerminal } from "./agent-actions";
-import { scheduleSettingsSave } from "./settings";
+import { setSettings } from "./settings";
 
 /** The apps the header's "Open with" menu offers.
  *
@@ -95,16 +94,10 @@ export function openIn(
   choice: OpenChoice,
   kind: "editor" | "terminal",
 ): void {
-  // One write for both fields, so a save can't land between them.
-  useStore.setState((s) => ({
-    settings: {
-      ...s.settings,
-      [kind === "editor" ? "open_with_editor" : "open_with_terminal"]:
-        choice.key,
-      open_with_kind: kind,
-    },
-  }));
-  scheduleSettingsSave();
+  setSettings({
+    [kind === "editor" ? "open_with_editor" : "open_with_terminal"]: choice.key,
+    open_with_kind: kind,
+  });
   if (kind === "editor") {
     void openEditor(wt, choice.command, choice.label);
   } else {

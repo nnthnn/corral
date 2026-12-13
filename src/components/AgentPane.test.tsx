@@ -107,9 +107,13 @@ describe("AgentPane", () => {
         ],
       ]),
     });
-    render(<AgentPane hidden={false} />);
-    expect(screen.queryByText("waiting at the gate")).not.toBeInTheDocument();
-    expect(screen.queryByText("working")).not.toBeInTheDocument();
+    const { container } = render(<AgentPane hidden={false} />);
+    // No floating chip; the toolbar (up while the terminal attaches) is
+    // where the state shows.
+    expect(container.querySelector(".status-chip-floating")).toBeNull();
+    expect(container.querySelector(".agent-toolbar")).toHaveTextContent(
+      "waiting at the gate",
+    );
   });
 
   it("shows a floating status chip once a session has stopped", () => {
@@ -166,6 +170,11 @@ describe("AgentPane", () => {
     });
     render(<AgentPane hidden={false} />);
     expect(screen.getByText("Starting…")).toBeInTheDocument();
+    // The toolbar is up already, so a session whose terminal never attaches
+    // can still be stopped from here.
+    expect(
+      screen.getByRole("button", { name: "Stop agent" }),
+    ).toBeInTheDocument();
   });
 
   it("gives a terminal its own toolbar: the agent's state and its controls", () => {
