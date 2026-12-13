@@ -139,17 +139,40 @@ export function reviewInstructionsMarkdown(
   const small =
     files.length <= SMALL_MAX_FILES && added + removed <= SMALL_MAX_LINES;
   const base = scope.base ?? "HEAD (no base branch detected)";
+  const hot = hotspots(files);
+  const empty = files.length === 0;
+
+  // `base: null` can't name the diff, so spell out which of its two causes
+  // applies. Saying "no base detected" for a worktree that is simply checked
+  // out *on* its base read as a whole-branch review that found nothing, when
+  // there really is a working-tree diff to review. The comparison itself
+  // lives in Rust (`ReviewScope::on_base`); this only words it.
+  const what = scope.on_base
+    ? `Worktree: \`${wt.path}\`
+Branch: \`${wt.branch}\` (this *is* the base branch)
+Base: \`${scope.head ?? scope.base ?? wt.branch}\` — the worktree is on it, so it can't be diffed against itself
+Diff: ${files.length} file${files.length === 1 ? "" : "s"}, +${added}/−${removed} (uncommitted, relative to \`HEAD\`)`
+    : `Worktree: \`${wt.path}\`
+Branch: \`${wt.branch}\`
+Base: \`${base}\`
+Diff: ${files.length} file${files.length === 1 ? "" : "s"}, +${added}/−${removed}`;
+
   // The SHA is what names the diff (and what the Changes pane shows); the
   // branch name alone can't, since `origin/<base>` has moved on and may be
   // stale. Fall back to the branch name only when no fork point resolved.
   const diffRef = scope.merge_base ?? scope.base ?? "HEAD";
-  const hot = hotspots(files);
-  const empty = files.length === 0;
+  const diffLine = scope.on_base
+    ? `The diff is \`git diff HEAD\` — the uncommitted work in a checkout of the base branch itself. There is no branch history to review here, only what hasn't been committed yet. \`git diff --cached\` adds anything staged. Read changed files in full — a diff hides the context the change depends on.`
+    : `The diff is \`git diff ${diffRef}\` — ${scope.merge_base ? `the branch's fork point from \`${base}\`, which is what the Changes pane shows (unlike \`origin/${base}\`, which has moved on and needs fetching)` : "the review's base"}. Add \`git diff\` (no arguments) to pick up any uncommitted work on top. Read changed files in full — a diff hides the context the change depends on.`;
 
-  const scopeList = empty
-    ? `No changed files are recorded against a base branch yet. Review whatever
+  const nothingYet = scope.on_base
+    ? `No uncommitted changes are recorded, and the worktree is checked out on its base
+branch — there is no branch diff to review.`
+    : `No changed files are recorded against a base branch yet. Review whatever
 uncommitted work exists in the worktree against \`HEAD\`; if there is none,
-say there is nothing to review and stop.`
+say there is nothing to review and stop.`;
+  const scopeList = empty
+    ? nothingYet
     : `${files.map(fileLine).join("\n")}
 
 Suggested hotspots (structural guesses — verify, don't trust):
@@ -184,10 +207,7 @@ is fine.`;
 
   return `# Code review \`${wt.branch}\`
 
-Worktree: \`${wt.path}\`
-Branch: \`${wt.branch}\`
-Base: \`${base}\`
-Diff: ${files.length} file${files.length === 1 ? "" : "s"}, +${added}/−${removed} (committed and uncommitted)
+${what}
 
 You are reviewing this branch the way a careful senior engineer would before it
 merges. Your job is to find the problems that matter — the ones that would
@@ -196,7 +216,7 @@ wrong mental model — and to say clearly when there are none.
 
 ## Scope
 
-The diff is \`git diff ${diffRef}\` — ${scope.merge_base ? `the branch's fork point from \`${base}\`, which is what the Changes pane shows (unlike \`origin/${base}\`, which has moved on and needs fetching)` : "the review's base"}. Add \`git diff\` (no arguments) to pick up any uncommitted work on top. Read changed files in full — a diff hides the context the change depends on.
+${diffLine}
 
 ${scopeList}
 

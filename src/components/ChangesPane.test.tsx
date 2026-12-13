@@ -171,7 +171,13 @@ describe("ChangesPane", () => {
       });
       vi.mocked(invoke).mockImplementation(async (cmd: string) => {
         if (cmd === "review_scope")
-          return { base: "main", merge_base: null, files: [] };
+          return {
+            base: "main",
+            merge_base: null,
+            head: "feat/hulling",
+            on_base: false,
+            files: [],
+          };
         if (cmd === "save_text_attachment") return "/tmp/review.md";
         return undefined;
       });

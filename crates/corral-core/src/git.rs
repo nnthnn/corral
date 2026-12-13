@@ -537,20 +537,36 @@ pub fn detect_base_branch(dir: &Path) -> Option<String> {
         }
     };
 
-    if let Ok(sym) = git(
-        dir,
-        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
-    ) && let Some(name) = sym.rsplit('/').next()
+    if let Some(name) = origin_head_branch(dir)
         && name != head
     {
-        return Some(name.to_string());
+        return Some(name);
     }
     for cand in ["main", "master", "develop"] {
-        if cand != head && git(dir, &["rev-parse", "--verify", "--quiet", cand]).is_ok() {
+        if cand != head && rev_parses(dir, cand) {
             return Some(cand.to_string());
         }
     }
     None
+}
+
+/// The branch `origin/HEAD` points at (the remote's default branch), if the
+/// remote tracking ref is set — same read as [`detect_base_branch`]'s first
+/// candidate, exposed so callers can ask a different question of it (e.g.
+/// `review::scope`'s "is this worktree *on* its base?").
+pub fn origin_head_branch(dir: &Path) -> Option<String> {
+    let sym = git(
+        dir,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    )
+    .ok()?;
+    Some(sym.rsplit('/').next()?.to_string())
+}
+
+/// Whether `rev` resolves to a commit in `dir`. Best-effort, like the rest of
+/// this module's derived-status helpers.
+pub fn rev_parses(dir: &Path, rev: &str) -> bool {
+    git(dir, &["rev-parse", "--verify", "--quiet", rev]).is_ok()
 }
 
 /// Commits `HEAD` has beyond `base` that `base` doesn't have — this branch's
@@ -919,10 +935,24 @@ pub struct BranchChanges {
     /// diff (the review prompt) don't have to re-derive it — a base branch
     /// name doesn't name a diff.
     pub merge_base: Option<String>,
+    /// The branch `HEAD` is on, or `None` for a detached checkout.
+    ///
+    /// Why this is here rather than left to a second `current_branch()` call:
+    /// `base: None` has more than one cause, and a caller can't tell them
+    /// apart from the rest of this struct. A worktree sitting *on* its base
+    /// still has a full working-tree diff (the `None` arm below) — real work
+    /// to review — while an unrelated history usually has nothing. Comparing
+    /// this against the base name is what separates those two. Read with the
+    /// same single `symbolic-ref` call `detect_base_branch` makes, so this
+    /// adds no subprocess.
+    pub head: Option<String>,
     pub files: Vec<ChangedFile>,
 }
 
 pub fn branch_changes(dir: &Path) -> Result<BranchChanges> {
+    // Detached or unreadable: no branch name. The branch-level fields below
+    // already describe that state, so a failure isn't an error here.
+    let head = git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok();
     let diff_base = resolve_diff_base(dir)?;
     let merge_base = diff_base.as_ref().map(|(_, mb)| mb.clone());
     let mut files;
@@ -1028,6 +1058,7 @@ pub fn branch_changes(dir: &Path) -> Result<BranchChanges> {
     Ok(BranchChanges {
         base: diff_base.map(|(base, _)| base),
         merge_base,
+        head,
         files,
     })
 }
