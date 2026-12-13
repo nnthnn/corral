@@ -47,20 +47,21 @@ export function focusFirstProjectCreate(): void {
   useStore.setState({ worktreeNudgeTarget: first });
 }
 
-export async function openDeleteDialog(wt: Worktree): Promise<void> {
-  const id = wtId(wt);
-  if (useStore.getState().sessions.get(id)?.running) {
-    showError("Stop the agent before removing this worktree.");
-    return;
-  }
-  // Open from the row's own status — no `loadAll()` first. That re-read was a
-  // full `git status` scan of every worktree on every X click, just to catch
-  // "an agent committed via its own PTY shell since the last fetch" — a gap
-  // this function already closes the common case of by refusing to open while
-  // the agent is running. It also made the click *feel* dead: the dialog only
-  // appeared once the scan finished, and the scan now queues behind any
-  // in-flight worktree removal (`worktree_lock`). A slightly stale warning is
-  // acceptable — it's advisory, and the removal is `--force` regardless.
+/** Opens the remove-worktree confirm for `wt` — including while its agent is
+ * still running. The confirm is all the consent the removal needs: the backend
+ * kills the session before it touches the directory (`remove_worktree` →
+ * `kill_session_best_effort`), so a live agent is no reason to make the user
+ * stop it by hand first. Refusing here made the X feel broken on exactly the
+ * row they wanted gone.
+ *
+ * Open from the row's own status — no `loadAll()` first. That re-read was a
+ * full `git status` scan of every worktree on every X click, just to catch "an
+ * agent committed via its own PTY shell since the last fetch", and it made the
+ * click *feel* dead: the dialog only appeared once the scan finished, and the
+ * scan queues behind any in-flight worktree removal (`worktree_lock`). A
+ * slightly stale warning is acceptable — it's advisory, and the removal is
+ * `--force` regardless. */
+export function openDeleteDialog(wt: Worktree): void {
   useStore.setState({ deleteTarget: wt });
 }
 

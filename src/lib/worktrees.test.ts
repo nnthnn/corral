@@ -319,13 +319,14 @@ describe("focusFirstProjectCreate", () => {
 });
 
 describe("openDeleteDialog", () => {
-  it("refuses when the agent is still running", async () => {
+  // A running agent is no obstacle: confirming the removal stops it for the
+  // user (the backend kills the session before touching the directory), so
+  // the confirm must open on such a row like any other.
+  it("opens even while the agent is still running", async () => {
     useStore.setState({ sessions: new Map([["corral/hulling", session()]]) });
     await openDeleteDialog(wt);
-    expect(useStore.getState().toasts.map((t) => t.message)).toContain(
-      "Stop the agent before removing this worktree.",
-    );
-    expect(useStore.getState().deleteTarget).toBeNull();
+    expect(useStore.getState().deleteTarget).toBe(wt);
+    expect(useStore.getState().toasts).toEqual([]);
   });
 
   it("opens on the row's own status, without re-reading the worktree list", async () => {
