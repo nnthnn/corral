@@ -365,7 +365,10 @@ describe("ChangesPane", () => {
     // No text diff is asked for — the preview is the whole point.
     expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
     expect(useStore.getState().activeTab).toBe("file");
-    expect(useStore.getState().fileTab).toEqual({ path: "docs/logo.png" });
+    expect(useStore.getState().fileTab).toEqual({
+      path: "docs/logo.png",
+      body: "preview",
+    });
     // One file tab now serves both bodies, so there's no tab swap — the row
     // the user clicked stays the marked one in the list they clicked it in.
     expect(useStore.getState().changesPanelTab).toBe("changes");

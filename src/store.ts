@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { FileBody } from "./lib/files";
 import { type PrEntry, resolvePr } from "./lib/pr";
 import type { SessionInfo, SessionManager } from "./session";
 import type {
@@ -108,7 +109,13 @@ export interface AppState {
    * file has text changes and the preview/rendered view when it doesn't (an
    * image, a markdown/SVG preview flipped to Source, a plain unversioned
    * file) — see `viewFor` in `lib/files.ts`. */
-  fileTab: { path: string } | null;
+  fileTab: {
+    path: string;
+    /** Which body was resolved for this file (`auto` until the first load
+     * decides). Kept so a watcher-driven reload re-fetches the same body —
+     * a diff stays a diff after an edit on disk. */
+    body?: FileBody;
+  } | null;
   /** Loaded diff text (or a formatted error string) for the active
    * `fileTab`, when its view is the diff kind. */
   diffContent: string | null;

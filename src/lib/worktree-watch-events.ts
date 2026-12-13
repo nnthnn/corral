@@ -1,7 +1,9 @@
 import { listen } from "@tauri-apps/api/event";
 import { useStore } from "../store";
+import type { Worktree } from "../types";
 import { wtId } from "../utils";
 import { loadChanges } from "./changes";
+import { reloadFileView } from "./files";
 import { invoke } from "./tauri";
 
 interface WorktreeChangedPayload {
@@ -25,10 +27,14 @@ export async function initWorktreeWatch(): Promise<void> {
     const id = `${project}/${feature}`;
     if (s.selectedId !== id) return;
     const wt = s.worktrees.find((w) => wtId(w) === id);
-    if (wt) {
-      loadChanges(wt);
-      if (git_changed) refreshStatus(wt.project, wt.feature);
-    }
+    if (!wt) return;
+    loadChanges(wt);
+    // The open file's body was fetched once when it was opened, so an agent
+    // editing the very file the user is reading left the Diff/File tab stale
+    // until they clicked away and back — until now.
+    const open = s.fileTab?.path;
+    if (open) queueOpenFileReload(wt, open);
+    if (git_changed) refreshStatus(wt.project, wt.feature);
   });
 }
 
@@ -57,4 +63,57 @@ async function refreshStatus(project: string, feature: string): Promise<void> {
     // Best-effort, matches `loadChanges`' failure handling — a stale
     // status is preferable to surfacing an error for a background refresh.
   }
+}
+
+/** How long to wait after the last watcher event before re-reading the open
+ * file. The same trailing debounce `scheduleChangesRefresh` uses: a rapid
+ * edit (an agent saving repeatedly, a build rewriting generated code) fires
+ * a burst of events, and this must become one refetch, not one per event. */
+const RELOAD_DEBOUNCE_MS = 1500;
+
+/** Pending reload per worktree+path. A newer event for the same file restarts
+ * its timer, so a burst becomes one refetch. */
+const reloadTimers = new Map<string, number>();
+
+/** Forget any queued reload — lets a test's timer be dropped instead of firing
+ * into the next test. */
+export function resetQueuedReloads(): void {
+  for (const timer of reloadTimers.values()) window.clearTimeout(timer);
+  reloadTimers.clear();
+}
+
+/** Queue a re-read of `path` (the currently open file) once the changes
+ * settle. `run` is injectable for tests; the real one is `reloadOpenFile`. */
+export function queueOpenFileReload(
+  wt: Worktree,
+  path: string,
+  run: (wt: Worktree, path: string) => Promise<void> = reloadOpenFile,
+): void {
+  const key = `${wtId(wt)}:${path}`;
+  const pending = reloadTimers.get(key);
+  if (pending !== undefined) window.clearTimeout(pending);
+  reloadTimers.set(
+    key,
+    window.setTimeout(() => {
+      reloadTimers.delete(key);
+      void run(wt, path);
+    }, RELOAD_DEBOUNCE_MS),
+  );
+}
+
+/** Re-read the open file from disk, keeping the reader in place: the body's
+ * scroll offset is restored once the new text lands, since the whole point is
+ * that the file changing under them must not move what they're reading. A
+ * native text selection in a preview is dropped by the re-render; that is
+ * accepted rather than faked. `reloadFileView` drops the answer if the user
+ * has opened something else by the time it resolves. */
+export async function reloadOpenFile(
+  wt: Worktree,
+  path: string,
+): Promise<void> {
+  const body = document.querySelector<HTMLElement>(".diff-body");
+  const before = body?.scrollTop ?? 0;
+  await reloadFileView(wt, path);
+  const after = document.querySelector<HTMLElement>(".diff-body");
+  if (after) after.scrollTop = before;
 }

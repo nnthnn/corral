@@ -3,10 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import {
+  forgetFileLoads,
   imageDataUrl,
   isSvgPath,
   loadDir,
   openFile,
+  reloadFileView,
   svgDataUrl,
 } from "./files";
 import { refreshReviewFindings } from "./review";
@@ -34,6 +36,9 @@ beforeEach(() => {
   // keys on that selection.
   useStore.setState({ selectedId: "corral/hulling" });
   vi.mocked(invoke).mockReset();
+  // Load generations outlive a store reset (they're a module-level map), so a
+  // test that opened `src/a.ts` would otherwise supersede the next one.
+  forgetFileLoads();
 });
 
 describe("image helpers", () => {
@@ -107,7 +112,12 @@ describe("openFile", () => {
       feature: "hulling",
       path: "README.md",
     });
-    expect(useStore.getState().fileTab).toEqual({ path: "README.md" });
+    // The body is recorded on the tab so the watcher's reload can re-fetch
+    // the same one instead of re-deriving it.
+    expect(useStore.getState().fileTab).toEqual({
+      path: "README.md",
+      body: "preview",
+    });
     expect(useStore.getState().activeTab).toBe("file");
     expect(useStore.getState().fileContent).toEqual({
       kind: "text",
@@ -138,7 +148,10 @@ describe("openFile", () => {
     const first = openFile(wt, "first.txt");
     await openFile(wt, "second.txt");
     await first;
-    expect(useStore.getState().fileTab).toEqual({ path: "second.txt" });
+    expect(useStore.getState().fileTab).toEqual({
+      path: "second.txt",
+      body: "preview",
+    });
     expect(useStore.getState().fileContent).toEqual({
       kind: "text",
       text: "fresh",
@@ -165,5 +178,58 @@ describe("openFile", () => {
       kind: "text",
       text: "churning",
     });
+  });
+});
+
+describe("reloadFileView (DEV-14)", () => {
+  it("re-fetches the body the file was opened with, not a re-derived one", async () => {
+    // Opened as a preview (an untracked file, say), then it changed on disk:
+    // the reload must ask for the preview again. Re-deriving would consult the
+    // Changes list, which may now say "modified" and flip the body under the
+    // reader.
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "is_image_file") return false;
+      if (cmd === "read_worktree_file") return { kind: "text", text: "one" };
+      return null;
+    });
+    await openFile(wt, "src/a.ts", "preview");
+    expect(useStore.getState().fileContent).toEqual({
+      kind: "text",
+      text: "one",
+    });
+
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "read_worktree_file") return { kind: "text", text: "two" };
+      if (cmd === "file_diff") return "+two";
+      return null;
+    });
+    await reloadFileView(wt, "src/a.ts");
+
+    expect(useStore.getState().fileContent).toEqual({
+      kind: "text",
+      text: "two",
+    });
+    expect(useStore.getState().diffContent).toBeNull();
+    expect(invoke).toHaveBeenCalledWith("read_worktree_file", {
+      project: "corral",
+      feature: "hulling",
+      path: "src/a.ts",
+    });
+    expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
+  });
+
+  it("leaves a different file open alone", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "is_image_file") return false;
+      if (cmd === "read_worktree_file") return { kind: "text", text: "b" };
+      return null;
+    });
+    await openFile(wt, "src/b.ts", "preview");
+    vi.mocked(invoke).mockClear();
+
+    // The watcher fired, but the reader has since opened another file.
+    await reloadFileView(wt, "src/a.ts");
+    expect(invoke).not.toHaveBeenCalled();
+    expect(useStore.getState().fileTab?.path).toBe("src/b.ts");
   });
 });
