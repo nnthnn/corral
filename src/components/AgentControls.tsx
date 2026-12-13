@@ -11,7 +11,7 @@ import { agentButtonLabel, startAgent, stopAgent } from "../lib/agent-actions";
 import { settledPrInfo } from "../lib/pr";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
-import { isMergeComplete, wtId } from "../utils";
+import { isMergeComplete, isUnregistered, wtId } from "../utils";
 import { Button } from "./Button";
 import { Tooltip } from "./Tooltip";
 
@@ -67,6 +67,13 @@ export function AgentControls({ wt }: { wt: Worktree | null }) {
   useEffect(() => setSuppressStart(false), [id]);
 
   if (!wt || !id) return null;
+
+  // A leftover directory has no repo to start an agent in — `start_session`
+  // would just fail, and the pane's own state already offers the one action
+  // that helps (Remove). Render the empty row so the toolbar doesn't resize.
+  if (isUnregistered(wt)) {
+    return <div className="agent-controls ml-auto shrink-0" />;
+  }
 
   return (
     <div className="agent-controls ml-auto flex shrink-0 items-center gap-1.5 pl-3">

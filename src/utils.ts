@@ -111,15 +111,21 @@ export function deriveLifecycleState(
 }
 
 /** Whether this worktree's directory isn't a git worktree at all — the state
- * `deriveLifecycleState` calls "broken" (its `status` is the `null` that only
- * an unreadable `git status` produces).
+ * `deriveLifecycleState` calls "broken" (its `status` is `null`).
  *
- * Keyed on the *reason*, not on `status` being null, on purpose: a worktree
- * fixture built without a git status is just an under-specified fixture in
- * tests and other non-list callers, and it should render as an ordinary
- * worktree rather than as a leftover folder. Real worktrees from
- * `worktree::list()` always carry `status_error` when (and only when) their
- * git status failed. */
+ * **Why this exists next to `deriveLifecycleState`'s `if (!status)`** rather
+ * than being that check: `status === null` alone can't tell "this leftover
+ * directory has no repo" from "this fixture/caller never asked for a status"
+ * (a `Worktree` from `create`/`rename` or a test can carry `null` legitimately).
+ * Only the backend's `status_error` — set exactly when a real `git status` in
+ * `list()` failed — marks the leftover. So the two predicates deliberately
+ * differ, and every surface that *acts* on the distinction (the middle pane's
+ * briefing vs. the removal state, the agent toolbar) uses this one, while the
+ * sidebar's icon keeps `deriveLifecycleState` — an under-specified row should
+ * still read as "broken" there.
+ *
+ * Reactively safe: `status_error` is a plain field on the worktree — callers
+ * pass the new value into the store via `loadAll`, so no subscription bug. */
 export function isUnregistered(wt: {
   status: GitStatus | null;
   status_error?: string | null;
