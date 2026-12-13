@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { statusOnlyRead } from "../lib/pr";
@@ -9,6 +10,7 @@ import { Detail } from "./Detail";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
 const wt: Worktree = {
   project: "corral",
@@ -438,5 +440,163 @@ describe("Detail", () => {
     };
     render(<Detail wt={mergedLocallyStalePrState} />);
     expect(screen.getByText("Merged into main.")).toBeInTheDocument();
+  });
+});
+
+describe("Detail briefing", () => {
+  const status = {
+    branch: "feat/hulling",
+    ahead: 0,
+    behind: 0,
+    staged: 0,
+    modified: 2,
+    untracked: 1,
+    added: 0,
+    removed: 0,
+    conflicts: 0,
+    commits_ahead_of_base: 4,
+    merged_into_base: false,
+    conflicts_with_base: false,
+    has_remote: true,
+    last_commit_message: "Tighten the clamped-jump test",
+    last_commit_time: Math.floor(Date.now() / 1000) - 600,
+    base_added: 120,
+    base_removed: 7,
+  };
+  const briefed: Worktree = {
+    ...wt,
+    title: "Fix Settings Layout",
+    status,
+    has_resumable_session: true,
+    note: "Waiting on the WebKit check",
+  };
+
+  it("says where the work stands before resuming", () => {
+    useStore.setState({
+      selectedId: "corral/hulling",
+      changes: { base: "main", files: [] },
+    });
+    render(<Detail wt={briefed} />);
+    expect(screen.getByText("Fix Settings Layout")).toBeInTheDocument();
+    expect(screen.getByText("feat/hulling")).toBeInTheDocument();
+    expect(
+      screen.getByText("Tighten the clamped-jump test"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("4 commits ahead of main")).toBeInTheDocument();
+    expect(screen.getByText("3 uncommitted")).toBeInTheDocument();
+    expect(screen.getByText("2 modified · 1 untracked")).toBeInTheDocument();
+    expect(screen.getByText("Waiting on the WebKit check")).toBeInTheDocument();
+  });
+
+  it("leads with the agent's last activity when the session left one", () => {
+    useStore.setState({
+      sessions: new Map([
+        [
+          "corral/hulling",
+          {
+            id: "corral/hulling",
+            project: "corral",
+            feature: "hulling",
+            running: false,
+            exit_code: 0,
+            killed: false,
+            last_summary: "Fixed the settle check",
+          },
+        ],
+      ]),
+    } as never);
+    render(<Detail wt={briefed} />);
+    expect(screen.getByText("Last activity")).toBeInTheDocument();
+    expect(screen.getByText("Fixed the settle check")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Tighten the clamped-jump test"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("offers a fresh session beside Resume", () => {
+    vi.mocked(invoke).mockResolvedValue({
+      id: "corral/hulling",
+      project: "corral",
+      feature: "hulling",
+      running: true,
+      exit_code: null,
+      killed: false,
+    });
+    render(<Detail wt={briefed} />);
+    fireEvent.click(screen.getByText("New session"));
+    expect(invoke).toHaveBeenCalledWith("start_session", {
+      project: "corral",
+      feature: "hulling",
+      fresh: true,
+    });
+  });
+
+  it("has no fresh-session button when there is nothing to resume", () => {
+    render(<Detail wt={{ ...briefed, has_resumable_session: false }} />);
+    expect(screen.queryByText("New session")).not.toBeInTheDocument();
+    expect(screen.getByText("Start agent")).toBeInTheDocument();
+  });
+
+  it("says a clean tree level with base plainly", () => {
+    render(
+      <Detail
+        wt={{
+          ...briefed,
+          note: "",
+          status: {
+            ...status,
+            modified: 0,
+            untracked: 0,
+            commits_ahead_of_base: 0,
+            base_added: 0,
+            base_removed: 0,
+          },
+        }}
+      />,
+    );
+    expect(screen.getByText("Level with base")).toBeInTheDocument();
+    expect(screen.getByText("Nothing uncommitted")).toBeInTheDocument();
+    // Level with base, the newest commit is the base's, not this branch's.
+    expect(
+      screen.queryByText("Tighten the clamped-jump test"),
+    ).not.toBeInTheDocument();
+  });
+
+  const openPr = {
+    number: 64,
+    url: "https://github.com/nnthnn/corral/pull/64",
+    state: "open" as const,
+    is_draft: false,
+    version: null,
+    review_decision: "",
+  };
+
+  it("shows the live record's open PR with its checks, and opens it on click", () => {
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { read: statusOnlyRead(openPr) }]]),
+    });
+    render(
+      <Detail
+        wt={{ ...briefed, pr_checks: { total: 3, pending: 0, failed: 1 } }}
+      />,
+    );
+    expect(screen.getByText("1 check failing")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("#64"));
+    expect(openUrl).toHaveBeenCalledWith(openPr.url);
+  });
+
+  it("doesn't take the poll's open PR at face value before the live read answers", () => {
+    // The poll can still say "open" for a PR merged since.
+    render(<Detail wt={{ ...briefed, pr_state: openPr }} />);
+    expect(screen.queryByText("#64")).not.toBeInTheDocument();
+  });
+
+  it("warns about conflicts with the base branch", () => {
+    render(
+      <Detail
+        wt={{ ...briefed, status: { ...status, conflicts_with_base: true } }}
+      />,
+    );
+    expect(screen.getByText("Conflicts with base")).toBeInTheDocument();
   });
 });
