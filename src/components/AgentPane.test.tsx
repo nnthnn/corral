@@ -116,7 +116,7 @@ describe("AgentPane", () => {
     );
   });
 
-  it("shows a floating status chip once a session has stopped", () => {
+  it("shows a floating status chip over the briefing once a session has stopped", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
