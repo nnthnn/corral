@@ -346,6 +346,9 @@ export interface Settings {
   open_with_editor: string;
   /** The terminal half's last pick, same shape as `open_with_editor`. */
   open_with_terminal: string;
+  /** Which group the button's main half opens: that of the last menu pick.
+   * Empty = none yet, which opens the editor. */
+  open_with_kind: "" | "editor" | "terminal";
   idle_timeout_enabled: boolean;
   idle_timeout_minutes: number;
   /** Path or command name used to spawn agent sessions. Empty = default

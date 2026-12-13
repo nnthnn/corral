@@ -15,7 +15,12 @@ import {
   githubPrHint,
   openGithubSettings,
 } from "../lib/github";
-import { OPEN_WITH_GROUPS, openIn, openWithTargets } from "../lib/open-with";
+import {
+  OPEN_WITH_GROUPS,
+  openIn,
+  openWithCurrent,
+  openWithTargets,
+} from "../lib/open-with";
 import { prRecordKnown, resolvePr } from "../lib/pr";
 import { toggleSetting } from "../lib/settings";
 import { useTicketSource } from "../lib/tickets";
@@ -180,31 +185,36 @@ function OpenWith({ wt }: { wt: Worktree }) {
   const terminalKey = useStore((s) => s.settings.open_with_terminal);
   const editorCommand = useStore((s) => s.settings.editor_command);
   const terminalCommand = useStore((s) => s.settings.terminal_command);
-  const { editor, terminal } = openWithTargets({
+  const lastKind = useStore((s) => s.settings.open_with_kind);
+  const targets = openWithTargets({
     editor_command: editorCommand,
     terminal_command: terminalCommand,
     open_with_editor: editorKey,
     open_with_terminal: terminalKey,
   });
-  // One button, two groups. The editor is the headline action; the terminal
-  // entries sit in the same menu, so this stays one control in the header
-  // rather than two pairs of split buttons.
-  const current = editor ?? terminal;
+  // One button, two groups, so this stays one control in the header rather
+  // than two split buttons. The main half follows the last pick: choosing a
+  // terminal from the menu makes the button open that terminal.
+  const current = openWithCurrent(targets, lastKind);
   if (!current) return null;
   return (
     <OpenWithMenu
       groups={OPEN_WITH_GROUPS}
-      current={current}
-      currentKind={editor ? "editor" : "terminal"}
+      current={current.choice}
+      currentKind={current.kind}
       onPick={(choice, kind) => openIn(wt, choice, kind)}
     />
   );
 }
 
-/** Worktree-level actions for the selected worktree. The terminal's own
- * controls — Start/Resume, New session, Stop, Repaint — deliberately live in
- * the tab bar instead (`AgentControls`), as does removing a worktree (the
- * sidebar row's X), which shouldn't sit a stray click away from Stop. */
+/** The selected worktree's identity and its worktree-level actions. The
+ * agent's own controls (Start/Resume, New session, Stop, Repaint) live in the
+ * Agent pane's toolbar (`AgentControls`), and removing a worktree in the
+ * sidebar row's X, which shouldn't sit a stray click away from Stop.
+ *
+ * The title is the rename target (a pencil shows on hover), and the PR badge
+ * opens the PR tab: the header names the worktree and its PR, and each name
+ * is the way to act on it. */
 function MainHeadActions({ wt }: { wt: Worktree }) {
   // The ticket button opens the picker, whose source is derived — so name it
   // for what it will actually search.
@@ -222,44 +232,63 @@ function MainHeadActions({ wt }: { wt: Worktree }) {
   return (
     <header className={HEADER_CLASS} data-tauri-drag-region>
       <SidebarToggle />
-      <div className="crumb flex items-baseline gap-1.5 min-w-0 overflow-hidden">
+      <div className="crumb flex min-w-0 items-center gap-1.5 overflow-hidden">
         <span className="crumb-project text-muted shrink-0">{wt.project}</span>
         <span className="crumb-sep text-muted shrink-0">/</span>
-        <span className="crumb-feature min-w-0 font-semibold whitespace-nowrap overflow-hidden text-ellipsis">
-          {worktreeTitle(wt)}
-        </span>
+        {/* No Tooltip: its wrapper span would stop the title truncating.
+            The pencil that appears on hover says what a click does. */}
+        <button
+          type="button"
+          aria-label={`Rename ${worktreeTitle(wt)}`}
+          onClick={() => openRenameDialog(wt)}
+          className={clsx(
+            styles.rename,
+            "flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md border-none bg-transparent px-1.5 py-0.5 text-left text-inherit [font:inherit] hover:bg-surface-2",
+          )}
+        >
+          <span className="crumb-feature min-w-0 font-semibold whitespace-nowrap overflow-hidden text-ellipsis">
+            {worktreeTitle(wt)}
+          </span>
+          <Pencil
+            size={12}
+            className={clsx(styles.pencil, "shrink-0 text-muted")}
+          />
+        </button>
       </div>
       {/* The PR's state at a glance (DEV-29): a worktree whose PR is draft or
         merged is otherwise indistinguishable from one with no PR at all
         without opening the PR tab. Shares `PrStatusBadge` with the PR pane so
         the two can't disagree. A PR the record doesn't name yet renders
-        nothing — no "Checking…" chip next to every branch with a remote. */}
-      {prInfo && <PrStatusBadge info={prInfo} />}
+        nothing — no "Checking…" chip next to every branch with a remote.
+        It's also the way to the PR: clicking opens its tab, so the Changes
+        pane no longer needs its own "PR #N" link. */}
+      {prInfo && (
+        <Tooltip label={`Open PR #${prInfo.number}`} placement="bottom">
+          <button
+            type="button"
+            onClick={() => useStore.setState({ activeTab: "pr" })}
+            className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border-none bg-transparent px-1.5 py-0.5 text-inherit [font:inherit] hover:bg-surface-2"
+          >
+            <span className="font-mono text-label text-muted">
+              #{prInfo.number}
+            </span>
+            <PrStatusBadge info={prInfo} />
+          </button>
+        </Tooltip>
+      )}
       <div className="head-actions ml-auto flex gap-1.5 items-center shrink-0">
         <GithubWarning wt={wt} />
-        <div className={styles.quartet}>
-          <Tooltip label={ticketLabel}>
-            <Button
-              variant="ghost"
-              icon
-              aria-label={ticketLabel}
-              onClick={() => useStore.setState({ linearDialogOpen: true })}
-            >
-              <Ticket size={16} />
-            </Button>
-          </Tooltip>
-          <Tooltip label="Rename">
-            <Button
-              variant="ghost"
-              icon
-              aria-label="Rename worktree"
-              onClick={() => openRenameDialog(wt)}
-            >
-              <Pencil size={16} />
-            </Button>
-          </Tooltip>
-          <OpenWith wt={wt} />
-        </div>
+        <Tooltip label={ticketLabel}>
+          <Button
+            variant="ghost"
+            icon
+            aria-label={ticketLabel}
+            onClick={() => useStore.setState({ linearDialogOpen: true })}
+          >
+            <Ticket size={16} />
+          </Button>
+        </Tooltip>
+        <OpenWith wt={wt} />
         <div className="ml-2">
           <ChangesToggle />
         </div>

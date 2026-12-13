@@ -1004,7 +1004,7 @@ describe("ChangesPane", () => {
   });
 });
 
-describe("ChangesPane PR button", () => {
+describe("ChangesPane header", () => {
   const openPrInfo = {
     number: 7,
     url: "https://github.com/x/y/pull/7",
@@ -1014,17 +1014,7 @@ describe("ChangesPane PR button", () => {
     review_decision: "",
   };
 
-  it("shows no PR button when the worktree has no known PR", () => {
-    useStore.setState({
-      worktrees: [wt],
-      selectedId: "corral/hulling",
-      changes: { base: "main", files: [] },
-    });
-    render(<ChangesPane />);
-    expect(screen.queryByText(/^PR #/)).not.toBeInTheDocument();
-  });
-
-  it("shows a button labeled with the PR number once a PR exists", () => {
+  it("doesn't link the PR: the main header's badge opens its tab", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
@@ -1034,66 +1024,13 @@ describe("ChangesPane PR button", () => {
       ]),
     });
     render(<ChangesPane />);
-    expect(screen.getByText("PR #7")).toBeInTheDocument();
-  });
-
-  it("opens the PR tab on click", () => {
-    useStore.setState({
-      worktrees: [wt],
-      selectedId: "corral/hulling",
-      activeTab: "agent",
-      changes: { base: "main", files: [] },
-      prByWtId: new Map([
-        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
-      ]),
-    });
-    render(<ChangesPane />);
-    fireEvent.click(screen.getByText("PR #7"));
-    expect(useStore.getState().activeTab).toBe("pr");
-  });
-
-  it("shows an open-in-browser link next to the PR button", () => {
-    useStore.setState({
-      worktrees: [wt],
-      selectedId: "corral/hulling",
-      changes: { base: "main", files: [] },
-      prByWtId: new Map([
-        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
-      ]),
-    });
-    render(<ChangesPane />);
-    expect(
-      screen.getByRole("button", { name: "Open PR in browser" }),
-    ).toBeInTheDocument();
-  });
-
-  it("opens the PR url in the browser from the link", () => {
-    useStore.setState({
-      worktrees: [wt],
-      selectedId: "corral/hulling",
-      changes: { base: "main", files: [] },
-      prByWtId: new Map([
-        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
-      ]),
-    });
-    render(<ChangesPane />);
-    fireEvent.click(screen.getByRole("button", { name: "Open PR in browser" }));
-    expect(vi.mocked(openUrl)).toHaveBeenCalledWith(openPrInfo.url);
-  });
-
-  it("shows no open-in-browser link without a PR", () => {
-    useStore.setState({
-      worktrees: [wt],
-      selectedId: "corral/hulling",
-      changes: { base: "main", files: [] },
-    });
-    render(<ChangesPane />);
+    expect(screen.queryByText(/PR #7/)).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Open PR in browser" }),
     ).not.toBeInTheDocument();
   });
 
-  it("puts the actions first, the blocked-checks note under them, and the PR links on the summary row", () => {
+  it("puts the actions first and the blocked-checks note under them", () => {
     const remoteWt: Worktree = {
       ...wt,
       status: {
@@ -1157,12 +1094,6 @@ describe("ChangesPane PR button", () => {
         },
       ]),
     );
-    // The PR's links moved down to the summary row.
-    expect(header?.textContent).not.toContain("PR #7");
-    const summary = document.querySelector(".changes-summary");
-    expect(
-      summary?.querySelector(".changes-pr-controls")?.textContent,
-    ).toContain("PR #7");
   });
 
   const file = (

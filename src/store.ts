@@ -39,6 +39,7 @@ export const DEFAULT_SETTINGS: Settings = {
   terminal_command: "ghostty",
   open_with_editor: "",
   open_with_terminal: "",
+  open_with_kind: "",
   idle_timeout_enabled: false,
   idle_timeout_minutes: 30,
   claude_executable_path: "",

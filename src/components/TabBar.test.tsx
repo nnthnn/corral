@@ -51,24 +51,10 @@ describe("TabBar", () => {
     );
   });
 
-  it("renders the bar with the agent controls even when Agent is the only tab", () => {
-    // The bar stays mounted for a selected worktree so the pinned controls
-    // (Play / New session) always have a home.
-    useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
-    render(<TabBar />);
-    expect(screen.getByText("Agent")).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Start agent" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "New session" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Repaint terminal" }),
-    ).toBeInTheDocument();
-  });
-
-  it("shows Stop in the bar once the session is running", () => {
+  it("renders the bar, tabs only, even when Agent is the only tab", () => {
+    // The bar stays mounted for a selected worktree so the panes below don't
+    // shift. The agent's controls live in the Agent pane's toolbar now, not
+    // here, so they can't show over the Run log or the PR.
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
@@ -89,9 +75,12 @@ describe("TabBar", () => {
       ]),
     });
     render(<TabBar />);
+    expect(screen.getByText("Agent")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Stop agent" }),
-    ).toBeInTheDocument();
+      screen.queryByRole("button", {
+        name: /Start agent|Resume agent|Stop agent|New session|Repaint terminal/,
+      }),
+    ).toBeNull();
   });
 
   it("renders nothing at all when no worktree is selected, even with no usable gh", () => {
