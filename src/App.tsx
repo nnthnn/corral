@@ -1,3 +1,4 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect } from "react";
 import { ChangesPane } from "./components/ChangesPane";
 import { CommandPalette } from "./components/CommandPalette";
@@ -54,24 +55,44 @@ function usePaneCollapseSync(): void {
 }
 
 /**
- * Clears the app-icon badge the moment the window regains focus.
+ * Clears the app-icon badge when the window comes back to the foreground.
  *
  * A dot means "something happened while you were elsewhere", so coming back
- * is answering it — no matter which worktree is selected, or whether it's on
- * screen. Clicking a notification focuses the window, so that path clears too.
+ * is answering it — no matter which worktree is selected, whether it's on
+ * screen, or whether it still exists. Clicking a notification focuses the
+ * window, so that path clears it too. This is the only clear path: selecting
+ * a row deliberately does *not* clear it on its own, because a selection can
+ * be made programmatically (focus restore after a removal, the join after
+ * `corral new`) while you are not looking.
  *
- * Web `focus` (rather than Tauri's `onFocusChanged`) on purpose: it's the same
- * signal `maybeNotifyWaiting`/`notifyExit` already use via `document.hasFocus()`
- * to decide a notification is warranted, and it needs no extra permission or
- * event listener to keep working. Re-focusing this window doesn't trigger an
- * app-wide re-badge because nothing recomputes the badge from store state —
- * only a new notification sets it.
+ * Tauri's per-window `onFocusChanged`, not the DOM `focus` event: the latter
+ * bubbles up from every inner element, so moving focus between a button and
+ * the terminal would look like "you returned". `document.hasFocus()` (what
+ * `maybeNotifyWaiting` checks) and this event agree on the case that matters —
+ * the whole window gaining focus. Nothing recomputes a badge from the event;
+ * it only ever clears, so a stray one costs nothing.
  */
 function useClearBadgeOnFocus(): void {
   useEffect(() => {
-    const clear = () => clearNotificationBadge();
-    window.addEventListener("focus", clear);
-    return () => window.removeEventListener("focus", clear);
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    getCurrentWindow()
+      .onFocusChanged(({ payload: focused }) => {
+        if (focused) clearNotificationBadge();
+      })
+      .then((stop) => {
+        // The listener can resolve after this effect is torn down (StrictMode
+        // double-mount, a fast unmount); drop it instead of leaking.
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch(() => {
+        /* no window API (tests, non-Tauri host): no badge to clear */
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, []);
 }
 

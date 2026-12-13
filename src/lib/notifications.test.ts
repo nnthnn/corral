@@ -77,7 +77,7 @@ describe("notify", () => {
     useStore.setState((s) => ({
       settings: { ...s.settings, notifications_enabled: true },
     }));
-    notify("corral/hulling", "title", "body");
+    notify("title", "body");
     expect(invoke).toHaveBeenCalledWith("send_notification", {
       title: "title",
       body: "body",
@@ -89,7 +89,7 @@ describe("notify", () => {
     useStore.setState((s) => ({
       settings: { ...s.settings, notifications_enabled: false },
     }));
-    notify("corral/hulling", "title", "body");
+    notify("title", "body");
     // The two have separate switches: only the popup is suppressed here.
     expect(invoke).not.toHaveBeenCalledWith(
       "send_notification",
@@ -228,9 +228,8 @@ describe("playSound", () => {
 });
 
 describe("the app-icon badge", () => {
-  // The badge is only set from the notification path, which is the one thing
-  // that makes it reliable: no visibility rule involved. What *clears* it is
-  // focus, so most of these run with the window unfocused.
+  // The badge is only set from the notification path, which is what makes it
+  // reliable: no visibility rule involved.
   beforeEach(() => {
     resetDockBadgeForTests();
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
@@ -246,7 +245,7 @@ describe("the app-icon badge", () => {
   const lastBadge = () => badges()[badges().length - 1];
 
   it("badges when a notification goes out", () => {
-    notify("corral/a", "title", "body");
+    notify("title", "body");
     expect(badges()).toEqual(["1"]);
   });
 
@@ -255,40 +254,50 @@ describe("the app-icon badge", () => {
     expect(lastBadge()).toBe("1");
   });
 
-  it("clears on any focus, regardless of the worktree involved", () => {
-    notify("corral/a", "title", "body");
+  it("clears on the app being focused again", () => {
+    // The focus transition itself, not a direct clear call: this is the path
+    // the window event drives (see `App`'s useClearBadgeOnFocus).
+    notify("title", "body");
     clearNotificationBadge();
     expect(lastBadge()).toBeNull();
   });
 
-  it("clears even when a different worktree is the one selected", () => {
-    // The badge is "you were elsewhere"; coming back answers it whatever is
-    // on screen, so this must not be gated on matching the notification.
-    useStore.setState({ selectedId: "corral/other" });
-    notify("corral/a", "title", "body");
-    clearNotificationBadge();
-    expect(lastBadge()).toBeNull();
+  it("does not depend on a focus or notification id", () => {
+    // The regression that made the badge never appear: it must not be
+    // suppressed by any visibility rule. Selection is irrelevant too — the
+    // clear path no longer takes an id, so selecting anything cannot resolve
+    // it on its own.
+    useStore.setState({ selectedId: "corral/a" });
+    notify("title", "body");
+    expect(lastBadge()).toBe("1");
   });
 
   it("is idempotent: clearing twice sends one clear", () => {
-    notify("corral/a", "title", "body");
+    notify("title", "body");
     clearNotificationBadge();
     clearNotificationBadge();
     expect(badges()).toEqual(["1", null]);
   });
 
   it("sets the dot again for a later notification", () => {
-    notify("corral/a", "title", "body");
+    notify("title", "body");
     clearNotificationBadge();
-    notify("corral/a", "title 2", "body 2");
+    notify("title 2", "body 2");
     expect(badges()).toEqual(["1", null, "1"]);
   });
 
-  it("doesn't leave the dot lit when the app is already focused", () => {
-    // Re-focusing must not resurrect a previous notification: the new one is
-    // set and immediately cleared, so the icon ends dark.
+  it("doesn't badge at all when the app is already focused", () => {
+    // You're looking at it; a dot would be a flicker. No set, no clear.
     vi.mocked(document.hasFocus).mockReturnValue(true);
-    notify("corral/a", "title", "body");
+    notify("title", "body");
+    expect(badges()).toEqual([]);
+  });
+
+  it("clears an earlier notification when a new one arrives while focused", () => {
+    notify("title", "body");
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    notify("title 2", "body 2");
+    // The dot from the first notification must not outlive the second.
     expect(badges()).toEqual(["1", null]);
   });
 
@@ -296,7 +305,7 @@ describe("the app-icon badge", () => {
     useStore.setState((s) => ({
       settings: { ...s.settings, notifications_enabled: false },
     }));
-    notify("corral/a", "title", "body");
+    notify("title", "body");
     expect(lastBadge()).toBe("1");
     // ...but the popup itself is suppressed.
     expect(invoke).not.toHaveBeenCalledWith(
@@ -309,15 +318,7 @@ describe("the app-icon badge", () => {
     useStore.setState((s) => ({
       settings: { ...s.settings, dock_badge_enabled: false },
     }));
-    notify("corral/a", "title", "body");
+    notify("title", "body");
     expect(badges()).toEqual([]);
-  });
-
-  it("doesn't depend on the worktree being selected", () => {
-    // The regression that made the badge never appear: it must not be
-    // suppressed by any visibility rule.
-    useStore.setState({ selectedId: "corral/a" });
-    notify("corral/a", "title", "body");
-    expect(lastBadge()).toBe("1");
   });
 });

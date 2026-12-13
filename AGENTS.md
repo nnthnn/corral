@@ -579,19 +579,26 @@ see: matching was a plain substring, so killing session `abc` also killed
   tauri-plugin-notification uses in dev.
 - **The macOS Dock badge tracks *notifications*, not session state.** It is set
   in `notify()` (`lib/notifications.ts`), so anything that sends a notification
-  badges the icon, and it clears **on any focus of the window** (`App`'s
-  `useClearBadgeOnFocus`, listening to web `focus` — the same `hasFocus()`
-  signal that decides whether the notification was warranted at all). Not
-  scoped to a worktree on purpose: the dot means "something happened while you
-  were elsewhere", and coming back answers it whatever is selected. Don't
-  "improve" it by recomputing a count from
-  `sessions`/`worktrees`: that version existed first and could never light up
-  with a single worktree, because the only predicate available
-  (`wantsAttention`) excludes the selected one — the app always shows the
-  selected worktree, so the count was always 0. The backend call is a plain
-  Cocoa `NSApp.dockTile.setBadgeLabel` (`commands/system.rs`); it logs a warning
-  if macOS refuses the label (which happens only for an accessory-policy
-  process, i.e. no Dock tile at all).
+  badges the icon. It is a boolean, and it clears in exactly one place:
+  `App`'s `useClearBadgeOnFocus`, on the *window* focus edge (Tauri's
+  `onFocusChanged`; the DOM `focus` event bubbles up from inner elements, so it
+  would fire when you tab between a button and the terminal). Coming back to
+  the app answers it, whatever is selected.
+  - **`selectWorktree` deliberately does not clear it.** A selection is not
+    proof the user looked: `closeSession`'s focus restore, a failed removal's
+    re-focus, and the join after `corral new` all select programmatically, the
+    last of them right when a fresh session's onboarding prompt makes the agent
+    wait and notify. Clearing there would dark the dot for the one notification
+    the user never saw. If a new caller needs the badge gone, focus the window;
+    don't add a second clear path.
+  - Don't "improve" it by recomputing a count from `sessions`/`worktrees`. That
+    version existed first and could never light up when one worktree was being
+    watched, because the only ready-made predicate (`wantsAttention`) excludes
+    the selected one (it also starts unselected, but drops the count to zero
+    the moment the user clicks the notifying row).
+  - The backend call is a plain Cocoa `NSApp.dockTile.setBadgeLabel`
+    (`commands/system.rs`); it logs a warning if macOS refuses the label (which
+    happens only for an accessory-policy process, i.e. no Dock tile at all).
 - **`hook_listener`'s stale-socket cleanup was a no-op until it was fixed** —
   it removed the socket path *before* computing it, so a leftover file from a
   crashed process failed `bind` and silently disabled every status hook. If

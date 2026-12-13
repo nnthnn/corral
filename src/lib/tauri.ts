@@ -210,8 +210,8 @@ interface CommandMap {
     result: undefined;
   };
   /** The macOS Dock tile's red badge label (`null` clears it); other platforms
-   * ignore it. Sent only by `lib/notifications.ts` when a notification goes
-   * out, and cleared when you select that worktree. */
+   * ignore it. Set by `lib/notifications.ts` when a notification goes out,
+   * and cleared when the window regains focus. */
   set_dock_badge: { args: { label: string | null }; result: undefined };
 
   home_dir: { args: undefined; result: string | null };

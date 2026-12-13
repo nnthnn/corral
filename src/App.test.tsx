@@ -46,9 +46,23 @@ vi.mock("@xterm/addon-fit", () => ({
   },
 }));
 
+/** Focus handlers registered through `getCurrentWindow().onFocusChanged`,
+ * plus their unlisteners — what a real window event would call. */
+const focusHandlers = new Set<(e: { payload: boolean }) => void>();
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    onFocusChanged: (handler: (e: { payload: boolean }) => void) => {
+      focusHandlers.add(handler);
+      return Promise.resolve(() => focusHandlers.delete(handler));
+    },
+  }),
+}));
+
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
   resetDockBadgeForTests();
+  focusHandlers.clear();
+  vi.restoreAllMocks();
   vi.mocked(invoke).mockReset();
   vi.mocked(invoke).mockResolvedValue(undefined);
 });
@@ -89,23 +103,41 @@ describe("App", () => {
     expect(screen.getByText("Changes")).toBeInTheDocument(); // changes pane
   });
 
-  it("clears the app-icon badge when the window regains focus", () => {
-    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
-
-    // The one path that resolves a notification: coming back to the app,
-    // whatever worktree happens to be selected. `notify` is the only thing
-    // that sets the badge, so drive it through there.
+  it("clears the app-icon badge when the window regains focus", async () => {
+    // The clear is on the *window* focus edge: moving focus inside the app
+    // must not count as returning to it. `hasFocus` false = a notification is
+    // warranted, so the dot is left up for the focus event to resolve.
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
     render(<App />);
+    await vi.waitFor(() => expect(focusHandlers.size).toBe(1));
+
     act(() => {
-      notify("corral/hulling", "title", "body");
+      notify("title", "body");
     });
     expect(invoke).toHaveBeenCalledWith("set_dock_badge", { label: "1" });
+    expect(invoke).not.toHaveBeenCalledWith("set_dock_badge", {
+      label: null,
+    });
 
     act(() => {
-      window.dispatchEvent(new Event("focus"));
+      for (const handler of focusHandlers) handler({ payload: false });
+    });
+    // Losing focus says nothing about the user having seen it.
+    expect(invoke).not.toHaveBeenCalledWith("set_dock_badge", {
+      label: null,
+    });
+
+    act(() => {
+      for (const handler of focusHandlers) handler({ payload: true });
     });
     expect(invoke).toHaveBeenCalledWith("set_dock_badge", { label: null });
-    hasFocus.mockRestore();
+  });
+
+  it("stops listening for window focus on unmount", async () => {
+    const { unmount } = render(<App />);
+    await vi.waitFor(() => expect(focusHandlers.size).toBe(1));
+    unmount();
+    await vi.waitFor(() => expect(focusHandlers.size).toBe(0));
   });
 
   it("toggles body classes for collapsed panes and open settings", () => {

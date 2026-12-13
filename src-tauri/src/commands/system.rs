@@ -113,11 +113,20 @@ pub fn send_notification(
 /// `tauri-plugin-notification`'s bundled `setBadgeCount` (which does the same
 /// thing) so corral keeps its own notification surface in one place.
 ///
-/// Every other platform does nothing: Windows has no badge on its taskbar
-/// button, and Linux's badge (a Unity launcher count) is toolkit-specific
-/// rather than an API — and wouldn't show on this system's Hyprland setup
-/// anyway. Doing nothing is correct there, so the frontend can call this
-/// unconditionally on every change without branching per platform.
+/// **A bundled build already gets a dot from AppKit.** A notification sent by
+/// an `.app` is attributed to it, and macOS draws its own indicator on that
+/// app's Dock tile until the notification is clicked (which also focuses the
+/// window, so the two clear together). What this command adds is the unbundled
+/// case — `just run` / `just build` / dev — where the notification is
+/// attributed to Terminal and corral's own tile would otherwise never show
+/// anything. Calling it in the bundled case just draws the same dot
+/// explicitly, which is harmless.
+///
+/// Every other platform does nothing: Linux's badge (a Unity launcher count)
+/// is toolkit-specific rather than an API — and wouldn't show on this system's
+/// Hyprland setup anyway — and Windows taskbar badges need a Shell overlay
+/// this app doesn't implement. Doing nothing is correct there, so the frontend
+/// can call this unconditionally without branching per platform.
 ///
 /// Must stay an ordinary command body: unlike the `getter!`-based browser
 /// calls, `dockTile`/`setBadgeLabel` are plain setters, so they don't park
@@ -135,12 +144,15 @@ fn set_macos_dock_badge(label: Option<String>) {
     use objc2_app_kit::NSApplication;
     use objc2_foundation::{MainThreadMarker, NSString};
 
-    // Tauri commands are dispatched on the main thread, which is the thread
-    // `sharedApplication` requires.
-    let Some(mtm) = MainThreadMarker::new() else {
-        tracing::warn!("set_dock_badge: not on the main thread");
-        return;
-    };
+    // `sharedApplication` requires the main thread, and a plain (non-`async`)
+    // command body runs on it. A `main-thread-only` marker is the compile-time
+    // way to say so — no runtime guard that can never fire.
+    #[expect(
+        clippy::expect_used,
+        reason = "non-async Tauri commands run on the main thread by construction"
+    )]
+    let mtm = MainThreadMarker::new()
+        .expect("set_dock_badge is a non-async Tauri command, so it runs on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     let label = label.filter(|l| !l.is_empty());
     let ns_label = label.as_deref().map(NSString::from_str);

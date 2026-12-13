@@ -160,9 +160,10 @@ pub struct Settings {
     /// Show a red badge on the macOS Dock icon when a notification is sent
     /// (an agent starts waiting, or exits). On by default: it's the one
     /// attention cue that works when corral is entirely behind other windows.
-    /// It tracks notifications, not session state, and clears when you select
-    /// that worktree — see `lib/notifications.ts`. The backend only stores the
-    /// preference; it's told the label to show (`commands::system::set_dock_badge`).
+    /// It tracks notifications, not session state, and clears when the window
+    /// comes back to the foreground — see `lib/notifications.ts`. The backend
+    /// only stores the preference; it's told the label to show
+    /// (`commands::system::set_dock_badge`).
     pub dock_badge_enabled: bool,
     /// Personal Linear API key, used by the Linear ticket commands to read
     /// issue titles/bodies. Empty means "Linear integration not set up".
@@ -500,6 +501,9 @@ mod tests {
         assert_eq!(s.changes_width, 384);
         assert!(s.caffeinate_enabled);
         assert!(s.project_order.is_empty());
+        // On by default: a settings.json written before this field existed
+        // gets the badge, so the only way someone loses it is by opting out.
+        assert!(s.dock_badge_enabled);
     }
 
     #[test]
