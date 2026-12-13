@@ -410,26 +410,6 @@
   .copy-path .btn.ghost:hover {
     background: transparent;
   }
-  .change-sync.uncommitted {
-    @apply text-muted;
-  }
-  .change-sync.committed {
-    @apply text-warning;
-  }
-  .change-sync.pushed {
-    @apply text-success;
-  }
-  /* Small bright dot layered on the sync icon when a file's committed copy is
-   * already pushed/committed but the working tree has fresh edits — keeps the
-   * branch state visible instead of downgrading the whole icon to
-   * "uncommitted". Uses the neutral text color (not warning, which is the
-   * same amber as the "committed" square) so it stays legible on all three
-   * icon colors. */
-  .change-sync-dot {
-    @apply absolute -top-0.5 -right-0.5 block size-1.5 rounded-full;
-    background-color: var(--color-text);
-    box-shadow: 0 0 0 1.5px var(--color-surface);
-  }
   .stat-add {
     @apply text-success;
   }

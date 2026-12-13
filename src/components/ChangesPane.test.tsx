@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { statusOnlyRead } from "../lib/pr";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
-import { ChangesPane } from "./ChangesPane";
+import { ChangesPane, changeGroup, groupLabel } from "./ChangesPane";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
@@ -879,8 +879,6 @@ describe("ChangesPane", () => {
     expect(
       within(group).getByLabelText("Merge conflict: resolve before continuing"),
     ).toBeInTheDocument();
-    // The group says where a file stands; rows carry no sync icon.
-    expect(document.querySelector(".change-sync")).toBeNull();
   });
 
   it("shows old → new filenames for a same-directory rename, with the shared dir shown once", () => {
@@ -1336,10 +1334,48 @@ describe("ChangesPane PR button", () => {
     });
     render(<ChangesPane />);
     const summary = document.querySelector(".changes-summary");
-    expect(summary?.textContent).toContain("2 files");
     expect(summary?.textContent).toContain("vs main");
     expect(
       document.querySelector(".changes-panel-tabs")?.textContent,
     ).not.toContain("vs main");
+  });
+});
+
+describe("changeGroup", () => {
+  const f = (
+    status: "modified" | "conflict",
+    sync_state: "uncommitted" | "committed" | "pushed",
+    dirty: boolean,
+  ) => ({
+    path: "a.rs",
+    status,
+    old_path: null,
+    staged: false,
+    sync_state,
+    dirty,
+    added: 1,
+    removed: 0,
+  });
+
+  it.each([
+    // A conflict wins over everything, dirty or not.
+    ["conflict", "uncommitted", true, "conflict"],
+    ["conflict", "pushed", false, "conflict"],
+    // New edits beat the committed copy's state.
+    ["modified", "pushed", true, "uncommitted"],
+    ["modified", "committed", true, "uncommitted"],
+    ["modified", "uncommitted", true, "uncommitted"],
+    // Clean files go by their committed copy.
+    ["modified", "committed", false, "unpushed"],
+    ["modified", "pushed", false, "pushed"],
+  ] as const)("%s / %s / dirty=%s → %s", (status, sync, dirty, group) => {
+    expect(changeGroup(f(status, sync, dirty))).toBe(group);
+  });
+
+  it("names the unpushed group by whether there is a remote, not by moving files", () => {
+    // Classification never looks at the remote; only the label does.
+    expect(groupLabel("unpushed", true)).toBe("Not pushed");
+    expect(groupLabel("unpushed", false)).toBe("Committed");
+    expect(groupLabel("pushed", false)).toBe("Pushed");
   });
 });
