@@ -596,8 +596,8 @@ mod tests {
         // back oldest first whatever order `gh` lists them in, each named by
         // its first author's login, falling back to the git name.
         let json = r#"{"number":7,"url":"https://x","state":"OPEN","isDraft":false,"title":"t","body":"b","author":{"login":"a"},"comments":[],"createdAt":"2026-12-12T10:00:00Z","commits":[
-            {"oid":"bbb","messageHeadline":"Second","committedDate":"2026-12-12T11:00:00Z","authors":[{"login":"","name":"Nathan"}]},
-            {"oid":"aaa","messageHeadline":"First","committedDate":"2026-12-12T09:00:00Z","authors":[{"login":"nnthnn","name":"Nathan"}]}
+            {"oid":"bbb","messageHeadline":"Second","committedDate":"2026-12-12T11:00:00Z","authors":[{"name":"Nathan","email":"n@x","id":"","login":""}]},
+            {"oid":"aaa","messageHeadline":"First","committedDate":"2026-12-12T09:00:00Z","authors":[{"name":"Nathan","email":"n@x","id":"U_1","login":"nnthnn"}]}
         ]}"#;
         let (_, _, details) = pr_view_from_json(json).unwrap();
         assert_eq!(details.created_at, "2026-12-12T10:00:00Z");

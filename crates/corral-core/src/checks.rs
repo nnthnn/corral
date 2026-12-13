@@ -231,6 +231,10 @@ pub(crate) struct GhCommit {
     authors: Vec<GhCommitAuthor>,
 }
 
+/// One of a commit's authors as `gh pr view --json commits` prints it. `gh`
+/// flattens GraphQL's `{ name, email, user { id, login } }` into
+/// `{ name, email, id, login }` (`api/export_pr.go`), so `login` sits beside
+/// `name`, and is empty when the git author isn't linked to a GitHub account.
 #[derive(Deserialize)]
 struct GhCommitAuthor {
     #[serde(default)]
