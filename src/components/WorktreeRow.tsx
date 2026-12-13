@@ -6,6 +6,8 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   GitPullRequestDraft,
+  Pin,
+  PinOff,
   X,
 } from "lucide-react";
 import { useRef } from "react";
@@ -122,6 +124,12 @@ interface WorktreeRowProps {
   active: boolean;
   onSelect: (id: string) => void;
   onRemove: (wt: Worktree) => void;
+  /** Whether the row is pinned to the top of the sidebar: sets the hover
+   * button to Unpin and shows the project name, since a pinned row sits
+   * outside its project's group. */
+  pinned?: boolean;
+  /** Shows the hover Pin/Unpin button when given. */
+  onTogglePin?: (id: string) => void;
   /** `Ctrl+N` number to show in place of the agent mark while Ctrl is held
    * (`useCtrlHoldHint` in `WorktreeTree`). Undefined = the agent mark. */
   shortcutNumber?: number;
@@ -133,6 +141,8 @@ export function WorktreeRow({
   active,
   onSelect,
   onRemove,
+  pinned = false,
+  onTogglePin,
   shortcutNumber,
 }: WorktreeRowProps) {
   const id = wtId(wt);
@@ -200,7 +210,7 @@ export function WorktreeRow({
       tabIndex={0}
       onClick={() => onSelect(id)}
       onKeyDown={(e) => {
-        // Ignore keys bubbled from the nested remove button — otherwise our
+        // Ignore keys bubbled from the nested pin/remove buttons — otherwise our
         // preventDefault() cancels its Enter/Space activation.
         if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
@@ -236,11 +246,25 @@ export function WorktreeRow({
           }
         />
       )}
-      <span className="wt-name flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis">
-        <Highlight text={worktreeTitle(wt)} needle={filterText} />
-      </span>
+      {pinned ? (
+        // A pinned row sits outside its project's group, so it names the
+        // project. The title gives way first: the project is short, and
+        // without it two pinned rows of the same name can't be told apart.
+        <span className="flex-1 min-w-0 flex items-baseline gap-1.5">
+          <span className="wt-name min-w-0 whitespace-nowrap overflow-hidden text-ellipsis">
+            <Highlight text={worktreeTitle(wt)} needle={filterText} />
+          </span>
+          <span className="wt-project flex-none max-w-[45%] whitespace-nowrap overflow-hidden text-ellipsis text-label text-muted">
+            <Highlight text={wt.project} needle={filterText} />
+          </span>
+        </span>
+      ) : (
+        <span className="wt-name flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis">
+          <Highlight text={worktreeTitle(wt)} needle={filterText} />
+        </span>
+      )}
       <span className="wt-side grid flex-none justify-items-end items-center">
-        <span className="wt-side-status col-start-1 row-start-1 flex items-center gap-1.5 transition-opacity duration-100 group-hover:opacity-0">
+        <span className="wt-side-status col-start-1 row-start-1 flex items-center gap-1.5 group-hover:hidden group-has-[:focus-visible]:hidden">
           {running && (
             <span title="Run command active">
               <WagonWheelSpinner className="size-3.5" />
@@ -270,18 +294,38 @@ export function WorktreeRow({
             )
           )}
         </span>
-        <Button
-          variant="ghost-danger"
-          square
-          className="col-start-1 row-start-1 text-muted opacity-0 pointer-events-none transition-opacity duration-100 group-hover:opacity-100 group-hover:pointer-events-auto hover:text-danger"
-          aria-label={`Remove ${id}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onRemove(wt);
-          }}
-        >
-          <X size={14} />
-        </Button>
+        {/* Swapped in on hover rather than overlaid: two buttons are wider
+         * than most status slots, and reserving their width on every row
+         * would cut every title short for a control only one row shows.
+         * Keyboard focus on the row shows them too, so Tab can reach them. */}
+        <span className="col-start-1 row-start-1 hidden items-center group-hover:flex group-has-[:focus-visible]:flex">
+          {onTogglePin && (
+            <Button
+              variant="ghost"
+              square
+              className="text-muted hover:text-text"
+              aria-label={pinned ? `Unpin ${id}` : `Pin ${id} to the top`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onTogglePin(id);
+              }}
+            >
+              {pinned ? <PinOff size={14} /> : <Pin size={14} />}
+            </Button>
+          )}
+          <Button
+            variant="ghost-danger"
+            square
+            className="text-muted hover:text-danger"
+            aria-label={`Remove ${id}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onRemove(wt);
+            }}
+          >
+            <X size={14} />
+          </Button>
+        </span>
       </span>
       {hover.open && anchorRectRef.current && (
         <WorktreeHoverCard

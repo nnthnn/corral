@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Plus, Settings } from "lucide-react";
+import { Pin, Plus, Settings } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import buckIcon from "../assets/buck/buck-icon.png";
 import buckPointing from "../assets/buck/buck-pointing.png";
@@ -12,6 +12,7 @@ import {
   openProjectSettingsDialog,
   setProjectOrder,
   toggleGroup,
+  togglePin,
 } from "../lib/worktrees";
 import { useStore, visibleWorktreeIds, wantsAttention } from "../store";
 import type { Worktree } from "../types";
@@ -19,6 +20,7 @@ import {
   matchesWorktreeFilter,
   moveProject,
   orderProjects,
+  pinnedWorktrees,
   reorderProjects,
   wtId,
 } from "../utils";
@@ -35,6 +37,7 @@ export function WorktreeTree() {
   const projects = useStore((s) => s.projects);
   const rowResurrection = useStore((s) => s.rowResurrection);
   const projectOrder = useStore((s) => s.settings.project_order);
+  const pinnedOrder = useStore((s) => s.settings.pinned_worktrees);
   const filterText = useStore((s) => s.filterText);
   const attentionOnly = useStore((s) => s.attentionOnly);
   const collapsedGroups = useStore((s) => s.collapsedGroups);
@@ -120,6 +123,10 @@ export function WorktreeTree() {
     matchesWorktreeFilter(wt, filterText) &&
     (!attentionOnly || wantsAttention(useStore.getState(), wtId(wt)));
 
+  // Pinned rows move to the top rather than being listed twice, so
+  // `Ctrl+1–9` and `Ctrl+[`/`]` (see `orderedWorktreeIds`) walk each row once.
+  const pinned = pinnedWorktrees(worktrees, pinnedOrder);
+  const pinnedIds = new Set(pinned.map(wtId));
   const orderedProjects = orderProjects(projects, projectOrder);
   const groups = new Map<string, Worktree[]>();
   // Every known project gets a group up front — including ones with no
@@ -127,6 +134,7 @@ export function WorktreeTree() {
   // actually gone, not just whenever its last worktree is cleaned up.
   for (const project of orderedProjects) groups.set(project, []);
   for (const wt of worktrees) {
+    if (pinnedIds.has(wtId(wt))) continue;
     const list = groups.get(wt.project) ?? [];
     list.push(wt);
     groups.set(wt.project, list);
@@ -151,27 +159,44 @@ export function WorktreeTree() {
   }
   let matched = 0;
   const groupNodes: ReactNode[] = [];
+  const row = (wt: Worktree, isPinned: boolean) => (
+    <WorktreeRow
+      key={wtId(wt)}
+      wt={wt}
+      filterText={filterText}
+      active={wtId(wt) === selectedId}
+      onSelect={selectWorktree}
+      onRemove={openDeleteDialog}
+      pinned={isPinned}
+      onTogglePin={togglePin}
+      shortcutNumber={shortcutNumbers.get(wtId(wt))}
+    />
+  );
+
+  // Not a project: no collapse, drag, gear or "+", and no group of its own
+  // in `collapsed_groups`. Hidden entirely when nothing is pinned.
+  const visiblePinned = pinned.filter(isRowVisible);
+  matched += visiblePinned.length;
+  if (visiblePinned.length > 0) {
+    groupNodes.push(
+      <div key="pinned" className="wt-group wt-pinned mb-4">
+        <div className="wt-group-head flex items-center gap-2 py-2 px-2 min-h-12 select-none">
+          <span className="size-5.5 flex-none grid place-items-center">
+            <Pin size={15} className="text-muted" aria-hidden />
+          </span>
+          <span className="text-body font-semibold text-text">Pinned</span>
+        </div>
+        {visiblePinned.map((wt) => row(wt, true))}
+      </div>,
+    );
+  }
 
   for (const [project, items] of groups) {
     const visibleItems = items.filter(isRowVisible);
     matched += visibleItems.length;
     if (narrowed && visibleItems.length === 0) continue;
     const collapsed = !narrowed && collapsedGroups.has(project);
-    const rows: ReactNode[] = [];
-    for (const wt of items) {
-      if (!isRowVisible(wt)) continue;
-      rows.push(
-        <WorktreeRow
-          key={wtId(wt)}
-          wt={wt}
-          filterText={filterText}
-          active={wtId(wt) === selectedId}
-          onSelect={selectWorktree}
-          onRemove={openDeleteDialog}
-          shortcutNumber={shortcutNumbers.get(wtId(wt))}
-        />,
-      );
-    }
+    const rows = visibleItems.map((wt) => row(wt, false));
 
     groupNodes.push(
       <div

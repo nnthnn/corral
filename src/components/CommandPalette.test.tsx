@@ -245,6 +245,31 @@ describe("CommandPalette", () => {
       expect(screen.queryByText("Start agent")).toBeNull();
     });
 
+    it("pins and unpins the selected worktree, and lists pins first", () => {
+      useStore.setState({
+        paletteOpen: true,
+        projects: ["corral"],
+        worktrees: [wt("a", "Alpha"), wt("b", "Bravo")],
+        selectedId: "corral/b",
+      });
+      render(<CommandPalette />);
+      fireEvent.change(input(), { target: { value: "pin worktree" } });
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect(useStore.getState().settings.pinned_worktrees).toEqual([
+        "corral/b",
+      ]);
+      act(() => {
+        useStore.setState({ paletteOpen: true });
+      });
+      fireEvent.change(input(), { target: { value: "" } });
+      const rows = screen
+        .getAllByRole("listitem")
+        .map((el) => el.textContent ?? "");
+      expect(rows[0]).toContain("Bravo");
+      expect(rows[1]).toContain("Alpha");
+      expect(screen.getByText("Unpin worktree")).toBeInTheDocument();
+    });
+
     it("offers nothing to run with no worktree selected", () => {
       useStore.setState({
         paletteOpen: true,

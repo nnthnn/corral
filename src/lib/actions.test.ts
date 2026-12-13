@@ -4,7 +4,12 @@ import { statusOnlyRead } from "../lib/pr";
 import type { SessionInfo } from "../session";
 import { useStore } from "../store";
 import type { PrInfo, Worktree } from "../types";
-import { clearSelection, removeWorktree, selectWorktree } from "./actions";
+import {
+  clearSelection,
+  moveWorktreeState,
+  removeWorktree,
+  selectWorktree,
+} from "./actions";
 import * as data from "./data";
 
 const bytes = (...values: number[]) => Uint8Array.from(values);
@@ -260,6 +265,37 @@ describe("removeWorktree", () => {
       );
       // No reload: the only backend call is the removal itself.
       expect(invoke).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("unpins a removed worktree, but not one whose removal failed", async () => {
+    const pinned = (ids: string[]) =>
+      useStore.setState({
+        settings: { ...useStore.getState().settings, pinned_worktrees: ids },
+      });
+    vi.useFakeTimers();
+    try {
+      pinned(["other/x", "corral/hulling"]);
+      vi.mocked(invoke).mockResolvedValueOnce(undefined);
+      useStore.setState({ worktrees: [wt] });
+      const ok = removeWorktree(wt, true);
+      await vi.advanceTimersByTimeAsync(200);
+      await ok;
+      expect(useStore.getState().settings.pinned_worktrees).toEqual([
+        "other/x",
+      ]);
+
+      pinned(["corral/hulling"]);
+      vi.mocked(invoke).mockRejectedValueOnce(new Error("locked"));
+      useStore.setState({ worktrees: [wt], removingIds: new Set() });
+      const failed = removeWorktree(wt, true).catch(() => {});
+      await vi.advanceTimersByTimeAsync(200);
+      await failed;
+      expect(useStore.getState().settings.pinned_worktrees).toEqual([
+        "corral/hulling",
+      ]);
     } finally {
       vi.useRealTimers();
     }
@@ -730,5 +766,31 @@ describe("removeWorktree", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("moveWorktreeState", () => {
+  it("keeps a renamed worktree's pin, in place", () => {
+    useStore.setState({
+      settings: {
+        ...useStore.getState().settings,
+        pinned_worktrees: ["other/x", "corral/hulling", "corral/b"],
+      },
+    });
+    moveWorktreeState("corral/hulling", "corral/shucking");
+    expect(useStore.getState().settings.pinned_worktrees).toEqual([
+      "other/x",
+      "corral/shucking",
+      "corral/b",
+    ]);
+  });
+
+  it("leaves the pins alone for an unpinned worktree", () => {
+    const pinned = ["other/x"];
+    useStore.setState({
+      settings: { ...useStore.getState().settings, pinned_worktrees: pinned },
+    });
+    moveWorktreeState("corral/hulling", "corral/shucking");
+    expect(useStore.getState().settings.pinned_worktrees).toBe(pinned);
   });
 });

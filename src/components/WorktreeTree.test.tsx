@@ -53,6 +53,73 @@ describe("WorktreeTree", () => {
     ).not.toHaveClass("project-add-nudge");
   });
 
+  it("moves pinned worktrees into a Pinned section at the top", () => {
+    useStore.setState({
+      worktrees: [wt("hulling"), wt("churning")],
+      settings: {
+        ...useStore.getState().settings,
+        pinned_worktrees: ["corral/churning", "corral/gone"],
+      },
+    });
+    const { container } = render(<WorktreeTree />);
+    const groups = container.querySelectorAll(".wt-group");
+    expect(groups[0]).toHaveTextContent("Pinned");
+    expect(groups[0].querySelectorAll(".wt-item")).toHaveLength(1);
+    expect(groups[0]).toHaveTextContent("churning");
+    // Labelled with its project, since it sits outside the group.
+    expect(groups[0].querySelector(".wt-project")).toHaveTextContent("corral");
+    // Listed once: not again under its project.
+    const names = [...container.querySelectorAll(".wt-item")].map((el) =>
+      el.getAttribute("aria-label"),
+    );
+    expect(names).toEqual(["churning", "hulling"]);
+  });
+
+  it("pins and unpins from the row", () => {
+    useStore.setState({ worktrees: [wt("hulling")] });
+    render(<WorktreeTree />);
+    expect(screen.queryByText("Pinned")).not.toBeInTheDocument();
+    act(() => {
+      screen
+        .getByRole("button", { name: "Pin corral/hulling to the top" })
+        .click();
+    });
+    expect(useStore.getState().settings.pinned_worktrees).toEqual([
+      "corral/hulling",
+    ]);
+    expect(screen.getByText("Pinned")).toBeInTheDocument();
+    act(() => {
+      screen.getByRole("button", { name: "Unpin corral/hulling" }).click();
+    });
+    expect(useStore.getState().settings.pinned_worktrees).toEqual([]);
+    expect(screen.queryByText("Pinned")).not.toBeInTheDocument();
+  });
+
+  it("numbers pinned rows first while Ctrl is held", () => {
+    vi.useFakeTimers();
+    try {
+      useStore.setState({
+        worktrees: [wt("hulling"), wt("churning")],
+        settings: {
+          ...useStore.getState().settings,
+          pinned_worktrees: ["corral/churning"],
+        },
+      });
+      const { container } = render(<WorktreeTree />);
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Control" }));
+        vi.advanceTimersByTime(2000);
+      });
+      const pinnedRow = container.querySelector(".wt-pinned .wt-item");
+      expect(pinnedRow?.querySelector('[title="Ctrl+1"]')).not.toBeNull();
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keyup", { key: "Control" }));
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reveals each row's Ctrl+N number while Ctrl is held", () => {
     vi.useFakeTimers();
     try {

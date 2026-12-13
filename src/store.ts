@@ -23,6 +23,7 @@ export const DEFAULT_SETTINGS: Settings = {
   diff_font_size: 16,
   collapsed_groups: [],
   project_order: [],
+  pinned_worktrees: [],
   sidebar_collapsed: false,
   changes_collapsed: false,
   sidebar_width: 320,
@@ -443,18 +444,16 @@ export function sessionStatus(
 }
 
 /** Ids of the worktree rows the sidebar is currently showing, in the exact
- * order it renders them (custom project order, then the text / attention
- * filter). Single source of truth for `Ctrl+1–9`, `Ctrl+[`/`]`, and the
- * hold-Ctrl shortcut hint. */
+ * order it renders them (pinned first, then the custom project order, then
+ * the text / attention filter). Single source of truth for `Ctrl+1–9`,
+ * `Ctrl+[`/`]`, and the hold-Ctrl shortcut hint. */
 export function visibleWorktreeIds(s: AppState): string[] {
-  return orderedWorktreeIds(
-    s.worktrees,
-    s.projects,
-    s.settings.project_order,
-    (wt) =>
+  return orderedWorktreeIds(s.worktrees, s.projects, s.settings.project_order, {
+    isVisible: (wt) =>
       matchesWorktreeFilter(wt, s.filterText) &&
       (!s.attentionOnly || wantsAttention(s, wtId(wt))),
-  );
+    pinned: s.settings.pinned_worktrees,
+  });
 }
 
 /** A backgrounded, waiting agent wants your attention — shared by the swinging

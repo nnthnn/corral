@@ -300,8 +300,44 @@ export function orderProjects(projects: string[], order: string[]): string[] {
   return [...ordered, ...remaining];
 }
 
-/** Worktree ids in the exact order `WorktreeTree` renders them: projects via
- * `orderProjects`, worktrees within a project in their existing array order.
+/** The pinned worktrees that still exist, in pin order. `pinned` can hold
+ * ids for worktrees that have since been removed (or renamed outside
+ * Corral); those are skipped here rather than cleaned up eagerly, and
+ * `togglePinned` drops them on the next change. */
+export function pinnedWorktrees(
+  worktrees: Worktree[],
+  pinned: readonly string[],
+): Worktree[] {
+  const byId = new Map(worktrees.map((wt) => [wtId(wt), wt]));
+  const out: Worktree[] = [];
+  const seen = new Set<string>();
+  for (const id of pinned) {
+    const wt = byId.get(id);
+    if (!wt || seen.has(id)) continue;
+    seen.add(id);
+    out.push(wt);
+  }
+  return out;
+}
+
+/** `pinned` with `id` added at the end, or removed if it was there — the full
+ * list to persist as the new `pinned_worktrees`. Ids that no longer match a
+ * worktree in `existing` are dropped on the way, so the setting doesn't grow
+ * forever with long-gone branches. */
+export function togglePinned(
+  pinned: readonly string[],
+  id: string,
+  existing: readonly string[],
+): string[] {
+  const live = new Set(existing);
+  const kept = pinned.filter((p) => p !== id && live.has(p));
+  return pinned.includes(id) ? kept : [...kept, id];
+}
+
+/** Worktree ids in the exact order `WorktreeTree` renders them: pinned
+ * worktrees first, in pin order, then projects via `orderProjects`, worktrees
+ * within a project in their existing array order. A pinned worktree is
+ * listed once, in the Pinned section, not again under its project.
  * `isVisible` lets callers mirror the sidebar's filter — the keyboard
  * shortcuts use it so `Ctrl+1–9` numbers the rows on screen, not the raw
  * `worktrees` array. */
@@ -309,13 +345,26 @@ export function orderedWorktreeIds(
   worktrees: Worktree[],
   projects: string[],
   projectOrder: string[],
-  isVisible?: (wt: Worktree) => boolean,
+  {
+    isVisible,
+    pinned = [],
+  }: {
+    isVisible?: (wt: Worktree) => boolean;
+    pinned?: readonly string[];
+  } = {},
 ): string[] {
-  const ordered = orderProjects(projects, projectOrder);
   const ids: string[] = [];
+  const pinnedIds = new Set<string>();
+  for (const wt of pinnedWorktrees(worktrees, pinned)) {
+    pinnedIds.add(wtId(wt));
+    if (isVisible && !isVisible(wt)) continue;
+    ids.push(wtId(wt));
+  }
+  const ordered = orderProjects(projects, projectOrder);
   for (const project of ordered) {
     for (const wt of worktrees) {
       if (wt.project !== project) continue;
+      if (pinnedIds.has(wtId(wt))) continue;
       if (isVisible && !isVisible(wt)) continue;
       ids.push(wtId(wt));
     }
@@ -345,17 +394,21 @@ export function insertWorktree(
 }
 
 /** Picks what should become selected after `removedId` is removed — the
- * next worktree in the same sidebar order `WorktreeTree` renders (projects
- * via `orderProjects`, worktrees within a project in their existing array
- * order), falling back to the previous one if `removedId` was last, or
- * `null` if it was the only worktree (or isn't found at all). */
+ * next worktree in the same sidebar order `WorktreeTree` renders (pinned
+ * first, then projects via `orderProjects`, worktrees within a project in
+ * their existing array order), falling back to the previous one if
+ * `removedId` was last, or `null` if it was the only worktree (or isn't
+ * found at all). */
 export function adjacentWorktreeId(
   worktrees: Worktree[],
   projects: string[],
   projectOrder: string[],
   removedId: string,
+  pinned: readonly string[] = [],
 ): string | null {
-  const flattened = orderedWorktreeIds(worktrees, projects, projectOrder);
+  const flattened = orderedWorktreeIds(worktrees, projects, projectOrder, {
+    pinned,
+  });
   const index = flattened.indexOf(removedId);
   if (index === -1) return null;
   if (flattened[index + 1] !== undefined) return flattened[index + 1];

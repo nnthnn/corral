@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useDialogRef } from "../hooks/useDialogRef";
-import { moveWorktreeState } from "../lib/actions";
+import { holdThroughRename, moveWorktreeState } from "../lib/actions";
 import { loadAll } from "../lib/data";
 import { invoke } from "../lib/tauri";
 import { useStore } from "../store";
@@ -35,6 +35,7 @@ export function RenameDialog() {
     if (!wt) return;
     const newName = name.trim();
     if (!newName) return;
+    const release = holdThroughRename(`${wt.project}/${wt.feature}`);
     try {
       const renamed = await invoke("rename_worktree", {
         project: wt.project,
@@ -52,6 +53,8 @@ export function RenameDialog() {
       await loadAll();
     } catch (err) {
       setError(String(err));
+    } finally {
+      release();
     }
   }
 

@@ -2,6 +2,8 @@ import clsx from "clsx";
 import {
   FolderGit2,
   FolderPlus,
+  Pin,
+  PinOff,
   Play,
   RefreshCw,
   Search,
@@ -23,9 +25,15 @@ import { addProject, openNewProjectDialog } from "../lib/projects";
 import { invoke } from "../lib/tauri";
 import { useTicketSource } from "../lib/tickets";
 import { showError } from "../lib/toasts";
+import { togglePin } from "../lib/worktrees";
 import { currentWt, useStore } from "../store";
 import type { Worktree } from "../types";
-import { isUnregistered, orderProjects, worktreeTitle, wtId } from "../utils";
+import {
+  isUnregistered,
+  orderedWorktreeIds,
+  worktreeTitle,
+  wtId,
+} from "../utils";
 import { Highlight } from "./Highlight";
 
 type GlobalActionId =
@@ -35,7 +43,12 @@ type GlobalActionId =
   | "new-project"
   | "linear";
 
-type ActionId = GlobalActionId | "start-agent" | "stop-agent" | "stop-run";
+type ActionId =
+  | GlobalActionId
+  | "start-agent"
+  | "stop-agent"
+  | "stop-run"
+  | "toggle-pin";
 
 interface Action {
   kind: "action";
@@ -77,19 +90,34 @@ function actionsFor(ticketLabel: string): Action[] {
   return ACTIONS.map((action) => ({ ...action, label: labels[action.id] }));
 }
 
-/** Actions on the selected worktree's processes, so the agent can be started
- * or stopped (and a Run stopped) from any tab, not only from the pane that
- * shows it. Offered only when they'd do something: Stop while running, Start
- * while not, nothing for a folder with no git worktree to run in.
+/** Actions on the selected worktree, so the agent can be started or stopped
+ * (and a Run stopped) from any tab, not only from the pane that shows it, and
+ * the row pinned without finding it in the sidebar. Process actions are
+ * offered only when they'd do something: Stop while running, Start while
+ * not, nothing for a folder with no git worktree to run in. Pin/Unpin is
+ * offered for any selected worktree, a broken folder included, as the row's
+ * own pin button is.
  *
- * Pure: the three facts come in as booleans the palette subscribes to, so
- * the offer moves while the palette is open (an agent that starts or exits
- * under it) instead of being a snapshot from when it opened. */
+ * Pure: the facts come in as booleans the palette subscribes to, so the offer
+ * moves while the palette is open (an agent that starts or exits under it)
+ * instead of being a snapshot from when it opened. */
 function worktreeActions(
   wt: Worktree | null | undefined,
-  procs: { agentRunning: boolean; agentStarting: boolean; runRunning: boolean },
+  procs: {
+    agentRunning: boolean;
+    agentStarting: boolean;
+    runRunning: boolean;
+    pinned: boolean;
+  },
 ): Action[] {
-  if (!wt || isUnregistered(wt)) return [];
+  if (!wt) return [];
+  const pin: Action = {
+    kind: "action",
+    id: "toggle-pin",
+    label: procs.pinned ? "Unpin worktree" : "Pin worktree",
+    Icon: procs.pinned ? PinOff : Pin,
+  };
+  if (isUnregistered(wt)) return [pin];
   const out: Action[] = [];
   if (procs.agentRunning) {
     out.push({
@@ -114,6 +142,7 @@ function worktreeActions(
       Icon: Square,
     });
   }
+  out.push(pin);
   return out;
 }
 
@@ -132,6 +161,8 @@ function runAction(id: ActionId): void {
       invoke("stop_run", { key: wtId(wt) }).catch((err) =>
         showError(`Run wouldn't stop: ${err}`),
       );
+  } else if (id === "toggle-pin") {
+    if (wt) togglePin(wtId(wt));
   } else if (id === "settings") useStore.setState({ settingsOpen: true });
   else if (id === "refresh") loadAll();
   else if (id === "add-project") void addProject();
@@ -160,6 +191,7 @@ export function CommandPalette() {
   const worktrees = useStore((s) => s.worktrees);
   const projects = useStore((s) => s.projects);
   const projectOrder = useStore((s) => s.settings.project_order);
+  const pinnedOrder = useStore((s) => s.settings.pinned_worktrees);
   // The selected worktree and the three facts its actions read, each as a
   // boolean: the `run` map is replaced on every streamed output chunk, so
   // subscribing to the map would rebuild the whole list per chunk to read one
@@ -175,6 +207,7 @@ export function CommandPalette() {
   const runRunning = useStore(
     (s) => !!selectedId && !!s.run.get(selectedId)?.running,
   );
+  const pinned = !!selectedId && pinnedOrder.includes(selectedId);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -190,15 +223,16 @@ export function CommandPalette() {
         ? "Attach Linear ticket"
         : "Attach ticket";
   const items = useMemo<Item[]>(() => {
-    // Flatten worktrees into the same order the sidebar renders (custom
-    // project order, then the worktrees array order within each project).
-    const ordered = orderProjects(projects, projectOrder);
-    const flat: Worktree[] = [];
-    for (const project of ordered) {
-      for (const wt of worktrees) {
-        if (wt.project === project) flat.push(wt);
-      }
-    }
+    // Flatten worktrees into the same order the sidebar renders (pinned,
+    // then custom project order, then the worktrees array order within each
+    // project).
+    const byId = new Map(worktrees.map((wt) => [wtId(wt), wt]));
+    const flat: Worktree[] = orderedWorktreeIds(
+      worktrees,
+      projects,
+      projectOrder,
+      { pinned: pinnedOrder },
+    ).flatMap((id) => byId.get(id) ?? []);
     // Defensive: a worktree whose project isn't in `projects` (shouldn't
     // happen once loaded, but don't drop it if it ever does).
     for (const wt of worktrees) {
@@ -214,6 +248,7 @@ export function CommandPalette() {
         agentRunning,
         agentStarting,
         runRunning,
+        pinned,
       }),
       ...actionsFor(ticketLabel),
     ].filter((action) => action.label.toLowerCase().includes(q));
@@ -222,12 +257,14 @@ export function CommandPalette() {
     worktrees,
     projects,
     projectOrder,
+    pinnedOrder,
     q,
     ticketLabel,
     selected,
     agentRunning,
     agentStarting,
     runRunning,
+    pinned,
   ]);
 
   // Reset the query/highlight and focus the input each time the palette opens.
