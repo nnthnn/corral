@@ -84,8 +84,10 @@ export function openWithTargets(settings: {
 }
 
 /** Launch `choice` into `wt` and remember it as that group's default *and*
- * as what the button's main half opens next — a terminal picked from the
- * menu makes the button "Open in iTerm2", not leave it on the editor. The
+ * as the group the button's main half follows — a terminal picked from the
+ * menu makes the button "Open in iTerm2", not leave it on the editor. It
+ * remembers the *group*, not the app: each group keeps its own pick, so the
+ * button shows whichever group was picked last (`openWithCurrent`). The
  * remembered pick is the menu's own memory — `editor_command` /
  * `terminal_command` in Settings are left alone, so picking a one-off app
  * doesn't quietly rewrite the configured default. */

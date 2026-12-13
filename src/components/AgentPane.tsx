@@ -77,8 +77,11 @@ export function AgentPane({ hidden }: { hidden: boolean }) {
   return (
     <div id="agent-pane" className="tab-pane absolute inset-0" hidden={hidden}>
       {/* Over a terminal, and over the briefing's "Starting…" too: a
-          session is `running` a moment before its terminal attaches, and if
-          it never does, Stop has to be reachable from here. */}
+          session is `running` a moment before its terminal attaches, so the
+          state and Stop are already in the toolbar there rather than waiting
+          for the xterm. (The briefing keeps its own Start through that gap —
+          see `TerminalHost`'s `loadingTerminal` — so this isn't the only way
+          to act on a session whose terminal never attaches.) */}
       {wt && (hasTerminal || running) && (
         <AgentToolbar wt={wt} status={status} />
       )}

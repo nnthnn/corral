@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
@@ -168,13 +168,21 @@ describe("AgentPane", () => {
         ],
       ]),
     });
-    render(<AgentPane hidden={false} />);
+    const { container } = render(<AgentPane hidden={false} />);
     expect(screen.getByText("Starting…")).toBeInTheDocument();
     // The toolbar is up already, so a session whose terminal never attaches
-    // can still be stopped from here.
+    // can still be stopped from here. It must be the *toolbar's* Stop: the
+    // briefing has none of its own, but asserting the button alone couldn't
+    // tell the two apart if it ever grew one (or if the toolbar gate dropped
+    // back to `hasTerminal`).
+    const toolbar = container.querySelector(".agent-toolbar");
+    expect(toolbar).not.toBeNull();
     expect(
-      screen.getByRole("button", { name: "Stop agent" }),
+      within(toolbar as HTMLElement).getByRole("button", {
+        name: "Stop agent",
+      }),
     ).toBeInTheDocument();
+    expect(container.querySelector(".status-chip-floating")).toBeNull();
   });
 
   it("gives a terminal its own toolbar: the agent's state and its controls", () => {
