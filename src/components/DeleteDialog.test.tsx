@@ -60,6 +60,37 @@ describe("DeleteDialog", () => {
     ).toBeInTheDocument();
   });
 
+  it("warns that a running agent will be stopped", () => {
+    useStore.setState({
+      deleteTarget: wt,
+      sessions: new Map([
+        [
+          "corral/hulling",
+          {
+            id: "corral/hulling",
+            project: "corral",
+            feature: "hulling",
+            running: true,
+            exit_code: null,
+            killed: false,
+            waiting: false,
+            last_summary: null,
+          },
+        ],
+      ]),
+    });
+    render(<DeleteDialog />);
+    expect(
+      screen.getByText(/Its agent is running and will be stopped/),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing about an agent when none is running", () => {
+    useStore.setState({ deleteTarget: wt });
+    render(<DeleteDialog />);
+    expect(screen.queryByText(/will be stopped/)).not.toBeInTheDocument();
+  });
+
   it("says a leftover directory is not a worktree, with no branch to delete", () => {
     const leftover: Worktree = {
       ...wt,

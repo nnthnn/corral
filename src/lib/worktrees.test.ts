@@ -319,21 +319,23 @@ describe("focusFirstProjectCreate", () => {
 });
 
 describe("openDeleteDialog", () => {
-  // A running agent is no obstacle: confirming the removal stops it for the
-  // user (the backend kills the session before touching the directory), so
-  // the confirm must open on such a row like any other.
-  it("opens even while the agent is still running", async () => {
+  // A running agent is no obstacle: the backend stops it as part of the
+  // removal, and the confirm dialog now says so, so there's no reason to make
+  // the user stop it by hand first. (That the backend kills before removing is
+  // `remove_worktree`'s contract, tested in `commands/worktrees.rs`; this test
+  // only pins that the UI no longer refuses the open.)
+  it("opens even while the agent is still running", () => {
     useStore.setState({ sessions: new Map([["corral/hulling", session()]]) });
-    await openDeleteDialog(wt);
+    openDeleteDialog(wt);
     expect(useStore.getState().deleteTarget).toBe(wt);
     expect(useStore.getState().toasts).toEqual([]);
   });
 
-  it("opens on the row's own status, without re-reading the worktree list", async () => {
+  it("opens on the row's own status, without re-reading the worktree list", () => {
     // A `loadAll()` here was a full `git status` scan on every click, and it
     // made the dialog feel dead when a removal was holding the lifecycle lock.
     useStore.setState({ worktrees: [wt] });
-    await openDeleteDialog(wt);
+    openDeleteDialog(wt);
     expect(data.loadAll).not.toHaveBeenCalled();
     expect(useStore.getState().deleteTarget).toBe(wt);
   });

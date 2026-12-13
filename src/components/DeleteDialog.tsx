@@ -4,7 +4,7 @@ import { removeWorktree } from "../lib/actions";
 import { showError } from "../lib/toasts";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
-import { isUnregistered, shortenPath } from "../utils";
+import { isUnregistered, shortenPath, wtId } from "../utils";
 import { Button } from "./Button";
 
 function close(): void {
@@ -55,6 +55,13 @@ export function DeleteDialog() {
   const st = wt.status;
   const dirty = st ? st.staged + st.modified + st.untracked : 0;
   const warnings: string[] = [];
+  // The backend stops the agent as part of the removal (see `openDeleteDialog`),
+  // so confirming while it's live is fine — but it must not be silent. A live
+  // agent can be mid-edit, and whatever it hadn't committed is in `dirty`
+  // above; say it's about to be stopped so "Remove" isn't a surprise.
+  if (useStore.getState().sessions.get(wtId(wt))?.running) {
+    warnings.push("Its agent is running and will be stopped.");
+  }
   if (dirty > 0) {
     warnings.push(
       `${dirty} uncommitted change${dirty === 1 ? "" : "s"} will be lost.`,

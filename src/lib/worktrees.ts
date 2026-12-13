@@ -48,11 +48,12 @@ export function focusFirstProjectCreate(): void {
 }
 
 /** Opens the remove-worktree confirm for `wt` — including while its agent is
- * still running. The confirm is all the consent the removal needs: the backend
+ * still running. A live agent is no reason to block the dialog: the backend
  * kills the session before it touches the directory (`remove_worktree` →
- * `kill_session_best_effort`), so a live agent is no reason to make the user
- * stop it by hand first. Refusing here made the X feel broken on exactly the
- * row they wanted gone.
+ * `kill_session_best_effort`), and the dialog says so in its warnings
+ * (`DeleteDialog`), so the user confirms with that fact in front of them
+ * instead of being sent to stop the agent by hand first. Refusing here made
+ * the X feel broken on exactly the row they wanted gone.
  *
  * Open from the row's own status — no `loadAll()` first. That re-read was a
  * full `git status` scan of every worktree on every X click, just to catch "an
