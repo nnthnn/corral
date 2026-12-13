@@ -148,6 +148,9 @@ export type HorizontalScroll = {
    * transformed view); the caller then replaces the content wholesale via
    * `rebuild` instead of writing deltas. */
   passthrough: () => boolean;
+  /** Whether the log is currently widened (Shift+click). Drives the hint's
+   * label; the class itself lives on the container. */
+  widened: () => boolean;
   /** Re-render from `snapshot()`'s bytes, applying the current view. */
   rebuild: () => void;
   /** Clear the terminal and every view for a fresh run. The caller's snapshot
@@ -160,6 +163,8 @@ export function attachHorizontalScroll(
   term: Terminal,
   container: HTMLElement,
   snapshot: () => string,
+  vouch: () => void,
+  onLayout: () => void,
 ): HorizontalScroll {
   let offset = 0;
   // `log-wide` widens the element; without auto-wrap off, the extra width
@@ -186,15 +191,30 @@ export function attachHorizontalScroll(
     render();
   }
 
-  function setWide(next: boolean) {
+  /** Switch between the fitted and the widened layout.
+   *
+   * The caller owns the DOM class: `log-wide` changes the container's box, so
+   * the panel's ResizeObserver sees a size change it didn't ask for. `vouch`
+   * is what tells that observer "this one is expected": the panel must not
+   * treat leaving the widened layout as a resize of the *pane*, or a
+   * Shift+click would be undone by the very reflow it caused. `onLayout`
+   * runs once the class is applied and the terminal re-rendered, so the panel
+   * can refit the widened terminal to its new box. */
+  function setWide(next: boolean, vouch: () => void, onLayout: () => void) {
     if (next === wide) return;
     wide = next;
+    // The terminal's columns depend on the box, which is about to change:
+    // answer the reflow ourselves rather than leaving a half-fitted frame.
+    vouch();
     container.classList.toggle("log-wide", wide);
     offset = 0;
     render();
-    // A shifted view would re-wrap at the new width and lose the line it was
-    // scrolling through; the fitted view is the honest starting point.
-    container.scrollLeft = 0;
+    if (wide) {
+      // A shifted view would re-wrap at the new width and lose the line it
+      // was scrolling through; the fitted view is the honest starting point.
+      container.scrollLeft = 0;
+    }
+    onLayout();
   }
 
   function wheel(e: WheelEvent) {
@@ -212,13 +232,15 @@ export function attachHorizontalScroll(
   function click(e: MouseEvent) {
     if (!e.shiftKey) return;
     e.preventDefault();
-    setWide(!wide);
+    setWide(!wide, vouch, onLayout);
   }
 
   // Clicking anywhere else in the log returns to the fitted layout, the way
   // a transient wide view should behave.
   function outside(e: MouseEvent) {
-    if (wide && !container.contains(e.target as Node | null)) setWide(false);
+    if (wide && !container.contains(e.target as Node | null)) {
+      setWide(false, vouch, onLayout);
+    }
   }
 
   container.addEventListener("wheel", wheel, { passive: false });
@@ -227,6 +249,7 @@ export function attachHorizontalScroll(
 
   return {
     passthrough: () => offset === 0,
+    widened: () => wide,
     rebuild() {
       render();
     },

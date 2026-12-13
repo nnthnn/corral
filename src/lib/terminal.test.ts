@@ -35,12 +35,16 @@ describe("attachHorizontalScroll", () => {
     container.className = "log-scroll";
     document.body.append(container);
     const term = fakeTerm();
+    const vouch = vi.fn();
+    const onLayout = vi.fn();
     hscroll = attachHorizontalScroll(
       term as unknown as Terminal,
       container,
       source,
+      vouch,
+      onLayout,
     );
-    return { container, term };
+    return { container, term, vouch, onLayout };
   }
 
   function shiftClick(el: HTMLElement) {
@@ -91,8 +95,32 @@ describe("attachHorizontalScroll", () => {
     const { container } = setup(() => "a long line\n");
     shiftClick(container);
     expect(container.classList.contains("log-wide")).toBe(true);
+    expect(hscroll?.widened()).toBe(true);
     shiftClick(container);
     expect(container.classList.contains("log-wide")).toBe(false);
+    expect(hscroll?.widened()).toBe(false);
+  });
+
+  it("tells the panel its own reflow is expected, and refits after it", () => {
+    // The widened layout changes the container's box, so the panel's
+    // ResizeObserver would otherwise see a resize it didn't ask for and undo
+    // the toggle (the bug this pair of callbacks exists for).
+    const { container, vouch, onLayout } = setup(() => "a long line\n");
+    shiftClick(container);
+    expect(vouch).toHaveBeenCalledTimes(1);
+    expect(onLayout).toHaveBeenCalledTimes(1);
+    // …and on the way back too: leaving `max-content` reflows just the same.
+    shiftClick(container);
+    expect(vouch).toHaveBeenCalledTimes(2);
+    expect(onLayout).toHaveBeenCalledTimes(2);
+  });
+
+  it("vouches again when a click outside closes the wide view", () => {
+    const { container, vouch } = setup(() => "x\n");
+    shiftClick(container);
+    document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(container.classList.contains("log-wide")).toBe(false);
+    expect(vouch).toHaveBeenCalledTimes(2);
   });
 
   it("leaves the wide view when the user clicks elsewhere", () => {

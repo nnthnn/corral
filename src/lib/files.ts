@@ -109,6 +109,16 @@ export function forgetFileLoads(): void {
   loadSeq.clear();
 }
 
+/** Which load is current for one file — the same sequence `loadFileView`
+ * checks, so callers can tell "my answer landed" from "a newer load owns the
+ * tab". `0` means nothing has been loaded for it yet. */
+export function currentFileLoad(
+  wt: { project: string; feature: string },
+  path: string,
+): number {
+  return loadSeq.get(loadKey(wt, path)) ?? 0;
+}
+
 function loadKey(
   wt: { project: string; feature: string },
   path: string,
@@ -195,17 +205,37 @@ export async function loadFileView(
  * scroll position: this only replaces the text.
  *
  * Dropped unless `path` is still the open file: the watcher is per worktree,
- * so the event can arrive long after the user moved on. */
+ * so the event can arrive long after the user moved on.
+ *
+ * Returns `false` when this reload lost its generation to a newer load of the
+ * *same* path — e.g. an open that landed while this one was fetching. Nothing
+ * is painted then (the newer load owns the tab). Whether that leaves the tab
+ * stale depends on which load started first, so the caller gets the sequence
+ * this reload began at (`before`, as `currentFileLoad` reports it) and can
+ * compare it with `currentFileLoad` afterwards:
+ *
+ * - newer load started *after* `before` → it fetched at least as recent, so
+ *   the tab is current;
+ * - newer load started *before* → it was already in flight when the watcher
+ *   fired, so it predates the change, and a watcher caller should queue
+ *   another reload (the next filesystem event may never come for a file the
+ *   agent has stopped writing).
+ *
+ * A `null` return means nothing was attempted (the file isn't the open one,
+ * or another worktree is selected). */
 export async function reloadFileView(
   wt: Worktree,
   path: string,
-): Promise<void> {
+): Promise<{ before: number; applied: boolean } | null> {
   const s = useStore.getState();
-  if (s.selectedId !== wtId(wt)) return;
-  if (s.fileTab?.path !== path) return;
+  if (s.selectedId !== wtId(wt)) return null;
+  if (s.fileTab?.path !== path) return null;
   // Until the first load resolves, `body` is still `auto`: reloading with
   // that re-derives it, which is right.
+  const key = loadKey(wt, path);
+  const before = loadSeq.get(key) ?? 0;
   await loadFileView(wt, path, s.fileTab.body ?? "auto");
+  return { before, applied: (loadSeq.get(key) ?? 0) === before + 1 };
 }
 
 /** Opens `path` in the File tab with an explicit body. */

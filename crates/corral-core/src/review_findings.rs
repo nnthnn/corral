@@ -177,16 +177,21 @@ pub fn validate(dir: &Path, findings: Vec<Finding>) -> Result<Validated> {
             finding: finding.clone(),
             reason,
         };
-        if finding.line == 0 {
-            // The documented file-level form.
-            accepted.push(finding);
-            continue;
-        }
+        // The path check comes first, for file-level findings too: `line: 0`
+        // says "about the whole file", not "about the whole file, wherever
+        // that is" — a typo'd path would otherwise land as a comment on a
+        // file the diff never mentions, with nothing to show for it.
         if !known.contains(&finding.path) {
             rejected.push(reject(format!(
                 "`{}` is not a changed file on this branch (paths are repo-relative, exactly as `git diff --name-only` shows them)",
                 finding.path
             )));
+            continue;
+        }
+        // The documented file-level form: about the whole file, so there is
+        // no line to check. The path above is still checked.
+        if finding.line == 0 {
+            accepted.push(finding);
             continue;
         }
         let diff = match lines_by_file.entry(finding.path.clone()) {
@@ -457,6 +462,20 @@ mod tests {
         let result = validate(repo.path(), vec![finding("nope.txt", 1)]).unwrap();
         assert!(result.accepted.is_empty());
         assert!(result.rejected[0].reason.contains("not a changed file"));
+    }
+
+    #[test]
+    fn a_file_level_finding_still_needs_a_changed_path() {
+        // `line: 0` means "about the whole file" — the file still has to be
+        // one this branch changed, or the comment would be anchored to
+        // nothing the reviewer can look at.
+        let repo = repo();
+        let result = validate(repo.path(), vec![finding("nope.txt", 0)]).unwrap();
+        assert!(result.accepted.is_empty());
+        assert!(result.rejected[0].reason.contains("not a changed file"));
+        // A changed path at line 0 is still accepted.
+        let ok = validate(repo.path(), vec![finding("added.txt", 0)]).unwrap();
+        assert_eq!(ok.accepted.len(), 1);
     }
 
     #[test]

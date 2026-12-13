@@ -270,6 +270,25 @@ describe("RunPanel", () => {
     );
   });
 
+  it("moves focus to the log on Escape instead of blurring to body", async () => {
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "resolve_run_command"
+        ? Promise.resolve("pnpm dev")
+        : Promise.resolve(null),
+    );
+    render(<RunPanel wt={wt} />);
+    const box = screen.getByPlaceholderText("e.g. pnpm dev");
+    await waitFor(() => expect(box).toHaveValue("pnpm dev"));
+    await userEvent.click(box);
+    expect(box).toHaveFocus();
+
+    await userEvent.keyboard("{Escape}");
+    // The log, not `<body>`: a bare blur loses the caret and leaves keyboard
+    // navigation starting from nothing.
+    expect(screen.getByLabelText("Run log")).toHaveFocus();
+    expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
+  });
+
   it("writes retained output into the terminal", async () => {
     useStore.setState({
       run: new Map([

@@ -326,12 +326,27 @@ mod tests {
     #[test]
     fn cargo_run_is_withheld_for_several_binaries_without_a_default_run() {
         let dir = two_binaries("");
+        // Assert the *metadata* answer, not just `cargo_run_command`'s: the
+        // latter falls back to the manifest when metadata says nothing, and
+        // that fallback happily accepts `src/main.rs`. If `cargo metadata`
+        // had failed here, this second assertion would catch it instead of
+        // the test passing for the wrong reason.
+        assert_eq!(
+            cargo_metadata_run_command(dir.path()),
+            Some(String::new()),
+            "cargo metadata should report two binaries and no default"
+        );
         assert_eq!(cargo_run_command(dir.path()), None);
     }
 
     #[test]
     fn cargo_run_is_offered_for_several_binaries_when_default_run_names_one() {
         let dir = two_binaries("default-run = \"other\"\n");
+        assert_eq!(
+            cargo_metadata_run_command(dir.path()),
+            Some("cargo run".to_string()),
+            "cargo metadata should accept the declared default-run"
+        );
         assert_eq!(cargo_run_command(dir.path()), Some("cargo run".into()));
     }
 

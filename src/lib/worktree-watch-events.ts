@@ -3,7 +3,7 @@ import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { wtId } from "../utils";
 import { loadChanges } from "./changes";
-import { reloadFileView } from "./files";
+import { currentFileLoad, reloadFileView } from "./files";
 import { invoke } from "./tauri";
 
 interface WorktreeChangedPayload {
@@ -111,9 +111,27 @@ export async function reloadOpenFile(
   wt: Worktree,
   path: string,
 ): Promise<void> {
-  const body = document.querySelector<HTMLElement>(".diff-body");
-  const before = body?.scrollTop ?? 0;
-  await reloadFileView(wt, path);
-  const after = document.querySelector<HTMLElement>(".diff-body");
-  if (after) after.scrollTop = before;
+  // The diff body and a preview's source `<pre>` both carry `diff-body`
+  // (see `FilePreview`), so one selector covers both; rendered markdown and
+  // images have no such scroller and nothing to restore.
+  const scrollers = [".diff-body"];
+  const before = scrollers.map(
+    (sel) => document.querySelector<HTMLElement>(sel)?.scrollTop ?? 0,
+  );
+  const result = await reloadFileView(wt, path);
+  scrollers.forEach((sel, i) => {
+    const el = document.querySelector<HTMLElement>(sel);
+    if (el) el.scrollTop = before[i];
+  });
+  // Our answer was superseded by a newer load of the same file. If that newer
+  // load started *after* ours it fetched at least as recent a state and is on
+  // screen — nothing to do. If it started before, it was already in flight
+  // when the watcher fired, so it predates the change this reload was for;
+  // nothing else would correct that until the next filesystem event, which may
+  // never come for a file the agent has stopped writing.
+  if (result && !result.applied) {
+    if (currentFileLoad(wt, path) <= result.before) {
+      queueOpenFileReload(wt, path);
+    }
+  }
 }
