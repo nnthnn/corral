@@ -128,31 +128,32 @@ pub fn send_notification(
 /// this app doesn't implement. Doing nothing is correct there, so the frontend
 /// can call this unconditionally without branching per platform.
 ///
-/// Must stay an ordinary command body: unlike the `getter!`-based browser
-/// calls, `dockTile`/`setBadgeLabel` are plain setters, so they don't park
-/// waiting on the main loop.
+/// `NSDockTile` is main-thread-only, and "non-`async`" does not mean "on the
+/// main thread": Tauri's `respond_async_serialized` runs *every* command on
+/// Tokio, so a plain body would mutate AppKit from a worker thread (an
+/// `NSMainThreadAssertion` in a debug build, a silently dropped call in
+/// release). The Cocoa call is therefore queued with `run_on_main_thread`,
+/// the same pattern as `kill_session_best_effort`'s browser teardown.
 #[tauri::command]
-pub fn set_dock_badge(label: Option<String>) {
+pub async fn set_dock_badge(app: tauri::AppHandle, label: Option<String>) {
     #[cfg(target_os = "macos")]
-    set_macos_dock_badge(label);
+    if let Err(e) = app.run_on_main_thread(move || set_macos_dock_badge(label)) {
+        tracing::warn!("set_dock_badge: failed to queue the dock tile update: {e}");
+    }
     #[cfg(not(target_os = "macos"))]
-    let _ = label;
+    let _ = (app, label);
 }
 
+/// Runs on the main thread — only ever call it through `run_on_main_thread`.
 #[cfg(target_os = "macos")]
 fn set_macos_dock_badge(label: Option<String>) {
     use objc2_app_kit::NSApplication;
     use objc2_foundation::{MainThreadMarker, NSString};
 
-    // `sharedApplication` requires the main thread, and a plain (non-`async`)
-    // command body runs on it. A `main-thread-only` marker is the compile-time
-    // way to say so — no runtime guard that can never fire.
-    #[expect(
-        clippy::expect_used,
-        reason = "non-async Tauri commands run on the main thread by construction"
-    )]
-    let mtm = MainThreadMarker::new()
-        .expect("set_dock_badge is a non-async Tauri command, so it runs on the main thread");
+    let Some(mtm) = MainThreadMarker::new() else {
+        tracing::warn!("set_dock_badge: not on the main thread");
+        return;
+    };
     let app = NSApplication::sharedApplication(mtm);
     let label = label.filter(|l| !l.is_empty());
     let ns_label = label.as_deref().map(NSString::from_str);

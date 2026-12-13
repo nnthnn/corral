@@ -60,7 +60,14 @@ function setBadge(label: string | null): void {
  * one — the dot only ever reflects "you haven't come back since".
  */
 function markNotified(): void {
-  if (!useStore.getState().settings.dock_badge_enabled) return;
+  if (!useStore.getState().settings.dock_badge_enabled) {
+    // Turning the setting off is itself a request for no dot — and the clear
+    // is only otherwise driven by a focus event, which may never come for a
+    // dot lit while the app was in the foreground. Idempotent, so this can't
+    // undo anything that isn't showing.
+    clearNotificationBadge();
+    return;
+  }
   if (document.hasFocus()) {
     clearNotificationBadge();
     return;
@@ -284,7 +291,9 @@ export function maybeNotifyWaiting(id: string): void {
   if (!sess?.running) return;
   // Only nudge if you're not already looking at it.
   if (document.hasFocus() && id === s.selectedId) return;
-  // Collapse the trailing-render burst into a single ping per turn.
+  // Collapse the trailing-render burst into a single ping per turn. The latch
+  // matters for the badge too: `notify` would otherwise re-badge (and so
+  // reset the dot's lifecycle) on every render of the same waiting turn.
   if (s.notifiedWaiting.has(id)) return;
   const notifiedWaiting = new Set(s.notifiedWaiting);
   notifiedWaiting.add(id);

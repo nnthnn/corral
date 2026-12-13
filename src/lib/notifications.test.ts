@@ -50,6 +50,10 @@ const worktree = (overrides: Partial<Worktree> = {}): Worktree => ({
 
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
+  // Both module-level state and the mock: the badge flag survives between
+  // files' tests otherwise, and an assertion here would be riding on the
+  // previous test's sends.
+  resetDockBadgeForTests();
   vi.mocked(invoke).mockReset();
   vi.mocked(isPermissionGranted).mockReset();
   vi.mocked(requestPermission).mockReset();
@@ -229,9 +233,9 @@ describe("playSound", () => {
 
 describe("the app-icon badge", () => {
   // The badge is only set from the notification path, which is what makes it
-  // reliable: no visibility rule involved.
+  // reliable: no visibility rule involved. `badged` is reset by the file-level
+  // hook; this one only pins the focus state.
   beforeEach(() => {
-    resetDockBadgeForTests();
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
   });
   afterEach(() => vi.restoreAllMocks());
@@ -254,9 +258,10 @@ describe("the app-icon badge", () => {
     expect(lastBadge()).toBe("1");
   });
 
-  it("clears on the app being focused again", () => {
-    // The focus transition itself, not a direct clear call: this is the path
-    // the window event drives (see `App`'s useClearBadgeOnFocus).
+  it("sends exactly one clear for the pending dot", () => {
+    // The focus *edge* is covered in `App.test.tsx`, where the window event
+    // exists; this only pins the clear's own contract, so don't read it as
+    // focus coverage.
     notify("title", "body");
     clearNotificationBadge();
     expect(lastBadge()).toBeNull();
@@ -320,5 +325,17 @@ describe("the app-icon badge", () => {
     }));
     notify("title", "body");
     expect(badges()).toEqual([]);
+  });
+
+  it("retires a lit dot once the badge setting is turned off", () => {
+    // Unchecking the box is a request for no dot. Waiting for a focus event
+    // would leave it lit for the rest of the session, because the only clear
+    // path is focus.
+    notify("title", "body");
+    useStore.setState((s) => ({
+      settings: { ...s.settings, dock_badge_enabled: false },
+    }));
+    notify("title 2", "body 2");
+    expect(badges()).toEqual(["1", null]);
   });
 });

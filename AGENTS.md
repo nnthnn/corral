@@ -599,10 +599,17 @@ see: matching was a plain substring, so killing session `abc` also killed
   - The backend call is a plain Cocoa `NSApp.dockTile.setBadgeLabel`
     (`commands/system.rs`); it logs a warning if macOS refuses the label (which
     happens only for an accessory-policy process, i.e. no Dock tile at all).
-- **`hook_listener`'s stale-socket cleanup was a no-op until it was fixed** —
-  it removed the socket path *before* computing it, so a leftover file from a
-  crashed process failed `bind` and silently disabled every status hook. If
-  hooks ever stop arriving while Claude runs, check that log line first.
+    The call is queued with `app.run_on_main_thread`, because **"non-`async`"
+    does not mean "on the main thread"** here: `respond_async_serialized` runs
+    every command on Tokio, and `NSDockTile` asserts on the main thread in debug
+    and can drop the call in release. (The main-thread claim in the "non-`async`
+    body" notes under "Gotchas" describes the GTK/Linux IPC path, not Cocoa.)
+- **`hook_listener` removes a stale socket only after creating its directory.**
+  The removal used to run before `create_dir_all` with its error discarded, so
+  on the path where the directory didn't exist yet nothing was cleaned up; a
+  leftover socket (a reused pid) then made `bind` fail and silently disabled
+  every status hook for that run. If hooks ever stop arriving while Claude
+  runs, check that log line first.
 - **macOS app icons have to be opaque full-bleed art.** macOS 26 Tahoe
   composites any icon with transparency onto its own light glass tile — that's
   why Buck showed up inside a white-ish cube in the Dock, Launchpad, and the

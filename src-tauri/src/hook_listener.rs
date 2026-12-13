@@ -46,8 +46,10 @@ pub fn spawn(app: AppHandle) {
     }
     // Clean up a stale socket file from a prior crash before binding: `bind`
     // fails on an existing path whether or not anyone is listening on it.
-    // (This used to run before `path` was computed, so it removed nothing and
-    // a leftover file from a reused pid silently disabled all status hooks.)
+    // This has to come *after* `create_dir_all`, not before it: the old order
+    // removed the file inside a directory that need not have existed yet, and
+    // its failure was discarded, so a leftover socket (a reused pid) made the
+    // `bind` below fail and silently disabled every status hook for the run.
     let _ = std::fs::remove_file(&path);
     let listener = match UnixListener::bind(&path) {
         Ok(l) => l,
