@@ -86,9 +86,8 @@ describe("ProvisionPanel", () => {
       screen.getByText(/No setup command configured for corral/),
     ).toBeInTheDocument();
     // Nothing to run: the one action is to add a command.
-    expect(
-      screen.queryByRole("button", { name: /^Run (setup|again)$/ }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Run setup" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Run again" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Add setup command" }));
     expect(useStore.getState().projectSettingsTarget).toBe("corral");
   });
@@ -97,9 +96,9 @@ describe("ProvisionPanel", () => {
     render(<ProvisionPanel wt={wt} />);
     expect(screen.getByText("Setup hasn't run")).toBeInTheDocument();
     expect(screen.getByText(/No setup output yet/)).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: /^Run (setup|again)$/ }),
-    ).toBeEnabled();
+    // Never run: "Run setup", and nothing called "again" yet.
+    expect(screen.getByRole("button", { name: "Run setup" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Run again" })).toBeNull();
   });
 
   it("reattaches retained backend output on mount", async () => {
@@ -241,9 +240,7 @@ describe("ProvisionPanel", () => {
     );
     render(<ProvisionPanel wt={wt} />);
 
-    fireEvent.click(
-      screen.getByRole("button", { name: /^Run (setup|again)$/ }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Run again" }));
 
     expect(invoke).toHaveBeenCalledWith("rerun_provision", {
       project: "corral",
@@ -268,9 +265,7 @@ describe("ProvisionPanel", () => {
     );
     render(<ProvisionPanel wt={wt} />);
 
-    fireEvent.click(
-      screen.getByRole("button", { name: /^Run (setup|again)$/ }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Run again" }));
 
     await waitFor(() =>
       expect(useStore.getState().toasts).toEqual([

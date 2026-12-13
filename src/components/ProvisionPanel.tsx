@@ -28,7 +28,12 @@ import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { wtId } from "../utils";
 import { Button } from "./Button";
-import { PaneState, type PaneTone, PaneToolbar } from "./PaneToolbar";
+import {
+  PANE_BUTTON,
+  PaneState,
+  type PaneTone,
+  PaneToolbar,
+} from "./PaneToolbar";
 
 /** The Setup tab's content for the currently selected worktree — a read-only
  * xterm.js terminal streaming the worktree's post-create setup command (e.g.
@@ -75,7 +80,7 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     // directly. An entry that still looks running — or has finished without
     // an exit code — is refetched too: the backend owns liveness, and a
     // missed `provision-exit` would otherwise leave it stuck, or leave
-    // `setupTitle` guessing (see `RunPanel`'s identical guard, and
+    // `setupState` guessing (see `RunPanel`'s identical guard, and
     // `reconcileReattach` for what the answer does to each case).
     //
     // `before` is the entry as it was when the fetch was issued, so a Re-run
@@ -254,8 +259,6 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     }).catch(() => {});
   }, [id, fontFamily, fontSize]);
 
-  const title = setupTitle(hasCommand, state);
-
   /** Clear the log before a fresh run. Resetting the cursor here (rather than
    * only reacting to the empty state) means the replay effect writes the new
    * run's first output from the beginning even if bytes arrive before React
@@ -324,7 +327,7 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     };
   }, [hasCommand, wt.project, settingsOpenFor]);
 
-  const tone = setupTone(hasCommand, state);
+  const { tone, text: title } = setupState(hasCommand, state);
   // Never run, or it failed: running it is the thing to do, so it's the
   // pane's primary action. After a clean run it steps back to an outline.
   const runIsPrimary = !state || tone === "failed";
@@ -332,38 +335,33 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
   return (
     <div className="flex flex-col h-full">
       <PaneToolbar
-        className="setup-toolbar"
         state={
           <PaneState
             tone={tone}
             text={title}
-            detail={hasCommand ? setupCommand : null}
+            command={hasCommand ? setupCommand : null}
           />
         }
       >
         {!hasCommand ? (
           <Button
             variant="primary"
-            className="gap-1.5 px-2.5 py-1 text-sub"
+            className={PANE_BUTTON}
             onClick={() => openProjectSettingsDialog(wt.project)}
           >
             <SlidersHorizontal size={14} />
             Add setup command
           </Button>
         ) : state?.running ? (
-          <Button
-            className="gap-1.5 px-2.5 py-1 text-sub"
-            aria-label="Stop setup"
-            onClick={handleStop}
-          >
+          <Button className={PANE_BUTTON} onClick={handleStop}>
             <Square size={14} />
-            Stop
+            Stop setup
           </Button>
         ) : (
           <>
             <Button
               variant="ghost"
-              className="gap-1.5 px-2.5 py-1 text-sub"
+              className={PANE_BUTTON}
               onClick={() => openProjectSettingsDialog(wt.project)}
             >
               <SlidersHorizontal size={14} />
@@ -371,7 +369,7 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
             </Button>
             <Button
               variant={runIsPrimary ? "primary" : undefined}
-              className="gap-1.5 px-2.5 py-1 text-sub"
+              className={PANE_BUTTON}
               onClick={handleRerun}
             >
               <RotateCw size={14} />
@@ -403,31 +401,17 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
   );
 }
 
-/** How the toolbar marks the setup state — the same reading `setupTitle`
- * words. */
-function setupTone(
+/** How setup stands, as the toolbar shows it: one reading, so the mark and
+ * the words can't disagree (about an unknown outcome, say). */
+function setupState(
   hasCommand: boolean,
   state: { running: boolean; exit_code: number | null } | undefined,
-): PaneTone {
-  if (!hasCommand || !state) return "idle";
-  if (state.running) return "running";
-  if (state.exit_code === 0) return "ok";
-  if (outcomeUnknown(state)) return "idle";
-  return "failed";
-}
-
-function setupTitle(
-  hasCommand: boolean,
-  state: { running: boolean; exit_code: number | null } | undefined,
-): string {
-  if (!hasCommand) return "No setup command configured";
-  if (!state) return "Setup hasn't run";
-  if (state.running) return "Running setup…";
-  if (state.exit_code === 0) return "Setup finished";
-  // `running: false` with no code is settled by `reconcileReattach` as "the
-  // backend holds no run for this key" — the outcome is genuinely unknown
-  // (it may have failed, or finished cleanly and lost its `-exit`), so don't
-  // claim it "went down".
-  if (outcomeUnknown(state)) return "Setup ended, outcome unknown";
-  return `Setup failed (exit ${state.exit_code})`;
+): { tone: PaneTone; text: string } {
+  if (!hasCommand) return { tone: "idle", text: "No setup command configured" };
+  if (!state) return { tone: "idle", text: "Setup hasn't run" };
+  if (state.running) return { tone: "running", text: "Running setup…" };
+  if (state.exit_code === 0) return { tone: "ok", text: "Setup finished" };
+  if (outcomeUnknown(state))
+    return { tone: "idle", text: "Setup ended, outcome unknown" };
+  return { tone: "failed", text: `Setup failed (exit ${state.exit_code})` };
 }

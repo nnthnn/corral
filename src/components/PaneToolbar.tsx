@@ -11,7 +11,8 @@ export function PaneToolbar({
   state,
   children,
 }: {
-  /** Extra class for the row (tests and pane-specific hooks). */
+  /** Extra class for the row, for tests to find it by. Don't style a pane's
+   * row through it: the point of this component is one shape for all. */
   className?: string;
   /** Left side: usually a `PaneState`. */
   state?: ReactNode;
@@ -35,18 +36,22 @@ export function PaneToolbar({
   );
 }
 
+/** The size every toolbar button takes, so the three panes' buttons can't
+ * drift apart one level below the row itself. */
+export const PANE_BUTTON = "gap-1.5 px-2.5 py-1 text-sub";
+
 export type PaneTone = "running" | "ok" | "failed" | "idle";
 
 /** A pane toolbar's left side: a mark for how things stand, a short state,
- * and an optional muted detail ("pnpm install", "exit 1"). */
+ * and the command it's about, in mono ("pnpm install"). */
 export function PaneState({
   tone,
   text,
-  detail,
+  command,
 }: {
   tone: PaneTone;
   text: string;
-  detail?: string | null;
+  command?: string | null;
 }) {
   return (
     <span
@@ -72,7 +77,7 @@ export function PaneState({
         <span className={tone === "idle" ? "text-muted" : "text-text"}>
           {text}
         </span>
-        {detail && <span className="font-mono text-muted"> · {detail}</span>}
+        {command && <span className="font-mono text-muted"> · {command}</span>}
       </span>
     </span>
   );

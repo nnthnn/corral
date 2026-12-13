@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
@@ -215,6 +215,36 @@ describe("CommandPalette", () => {
       expect(invoke).toHaveBeenCalledWith("stop_run", { key: "corral/a" });
     });
 
+    it("says Resume for a worktree with a saved session", () => {
+      useStore.setState({
+        paletteOpen: true,
+        projects: ["corral"],
+        worktrees: [{ ...wt("a", "Alpha"), has_resumable_session: true }],
+        selectedId: "corral/a",
+      });
+      render(<CommandPalette />);
+      expect(screen.getByText("Resume agent")).toBeInTheDocument();
+      expect(screen.queryByText("Start agent")).toBeNull();
+    });
+
+    it("moves its offer when the agent starts while it's open", () => {
+      useStore.setState({
+        paletteOpen: true,
+        projects: ["corral"],
+        worktrees: [wt("a", "Alpha")],
+        selectedId: "corral/a",
+      });
+      render(<CommandPalette />);
+      expect(screen.getByText("Start agent")).toBeInTheDocument();
+      act(() => {
+        useStore.setState({
+          sessions: new Map([["corral/a", session(true)]]),
+        });
+      });
+      expect(screen.getByText("Stop agent")).toBeInTheDocument();
+      expect(screen.queryByText("Start agent")).toBeNull();
+    });
+
     it("offers nothing to run with no worktree selected", () => {
       useStore.setState({
         paletteOpen: true,
@@ -222,7 +252,8 @@ describe("CommandPalette", () => {
         worktrees: [wt("a", "Alpha")],
       });
       render(<CommandPalette />);
-      expect(screen.queryByText(/agent|Stop run/)).toBeNull();
+      expect(screen.queryByText("Stop run")).toBeNull();
+      expect(screen.queryByText(/^(Start|Resume|Stop) agent$/)).toBeNull();
     });
   });
 });

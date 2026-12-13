@@ -23,7 +23,7 @@ import { addProject, openNewProjectDialog } from "../lib/projects";
 import { invoke } from "../lib/tauri";
 import { useTicketSource } from "../lib/tickets";
 import { showError } from "../lib/toasts";
-import { currentWt, useStore } from "../store";
+import { type AppState, currentWt, useStore } from "../store";
 import type { Worktree } from "../types";
 import { isUnregistered, orderProjects, worktreeTitle, wtId } from "../utils";
 import { Highlight } from "./Highlight";
@@ -80,10 +80,17 @@ function actionsFor(ticketLabel: string): Action[] {
 /** Actions on the selected worktree's processes, so the agent can be started
  * or stopped (and a Run stopped) from any tab, not only from the pane that
  * shows it. Offered only when they'd do something: Stop while running, Start
- * while not, nothing for a folder with no git worktree to run in. */
-function worktreeActions(wt: Worktree | null | undefined): Action[] {
+ * while not, nothing for a folder with no git worktree to run in.
+ *
+ * Pure: the store slices come in as arguments the palette subscribes to, so
+ * the offer moves while the palette is open (an agent that starts or exits
+ * under it) instead of being a snapshot from when it opened. */
+function worktreeActions(
+  wt: Worktree | null | undefined,
+  procs: Pick<AppState, "sessions" | "startingIds" | "run">,
+): Action[] {
   if (!wt || isUnregistered(wt)) return [];
-  const s = useStore.getState();
+  const s = procs;
   const id = wtId(wt);
   const out: Action[] = [];
   if (s.sessions.get(id)?.running) {
@@ -155,9 +162,13 @@ export function CommandPalette() {
   const worktrees = useStore((s) => s.worktrees);
   const projects = useStore((s) => s.projects);
   const projectOrder = useStore((s) => s.settings.project_order);
-  // The selected worktree; its actions are recomputed each time the palette
-  // opens (`open` below), since sessions change while it's closed.
+  // The selected worktree and the process state its actions read. Each slice
+  // is a stable reference between writes, so the list rebuilds only when one
+  // of them actually changes.
   const selected = useStore((s) => (s.paletteOpen ? currentWt(s) : null));
+  const sessions = useStore((s) => s.sessions);
+  const startingIds = useStore((s) => s.startingIds);
+  const run = useStore((s) => s.run);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -193,11 +204,21 @@ export function CommandPalette() {
     // The selected worktree's own actions lead the global ones: they're the
     // reason to reach for the palette from a tab that doesn't show them.
     const matchedActions = [
-      ...worktreeActions(selected),
+      ...worktreeActions(selected, { sessions, startingIds, run }),
       ...actionsFor(ticketLabel),
     ].filter((action) => action.label.toLowerCase().includes(q));
     return [...matchedWorktrees, ...matchedActions];
-  }, [worktrees, projects, projectOrder, q, ticketLabel, selected]);
+  }, [
+    worktrees,
+    projects,
+    projectOrder,
+    q,
+    ticketLabel,
+    selected,
+    sessions,
+    startingIds,
+    run,
+  ]);
 
   // Reset the query/highlight and focus the input each time the palette opens.
   useEffect(() => {

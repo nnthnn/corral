@@ -33,7 +33,7 @@ import { useStore } from "../store";
 import type { RunTarget, RunTargets, Worktree } from "../types";
 import { wtId } from "../utils";
 import { Button } from "./Button";
-import { PaneState, PaneToolbar } from "./PaneToolbar";
+import { PANE_BUTTON, PaneState, PaneToolbar } from "./PaneToolbar";
 import styles from "./RunPanel.module.css";
 import { Tooltip } from "./Tooltip";
 
@@ -524,16 +524,20 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   // the box's, which is what a run started from here ran.
   const shownCommand = command.trim() || null;
   const runState = running ? (
-    <PaneState tone="running" text="Running" detail={shownCommand} />
+    <PaneState tone="running" text="Running" command={shownCommand} />
   ) : outcomeUnknown(state) ? (
-    <PaneState tone="idle" text="Exited, outcome unknown" />
+    <PaneState
+      tone="idle"
+      text="Exited, outcome unknown"
+      command={shownCommand}
+    />
   ) : state?.exit_code === 0 ? (
-    <PaneState tone="ok" text="Finished" detail={shownCommand} />
+    <PaneState tone="ok" text="Finished" command={shownCommand} />
   ) : state?.exit_code != null ? (
     <PaneState
       tone="failed"
       text={`Exited (code ${state.exit_code})`}
-      detail={shownCommand}
+      command={shownCommand}
     />
   ) : (
     <PaneState tone="idle" text="Nothing running" />
@@ -545,21 +549,16 @@ export function RunPanel({ wt }: { wt: Worktree }) {
 
   return (
     <div className="flex flex-col h-full">
-      <PaneToolbar className="run-toolbar" state={runState}>
+      <PaneToolbar state={runState}>
         {running ? (
-          <Button
-            className="gap-1.5 px-2.5 py-1 text-sub"
-            aria-label="Stop run"
-            onClick={handleStop}
-          >
+          <Button className={PANE_BUTTON} onClick={handleStop}>
             <Square size={14} />
-            Stop
+            Stop run
           </Button>
         ) : (
           <Button
             variant="primary"
-            className="gap-1.5 px-2.5 py-1 text-sub"
-            aria-label="Run"
+            className={PANE_BUTTON}
             disabled={!command.trim()}
             onClick={() => void handleRun()}
           >
