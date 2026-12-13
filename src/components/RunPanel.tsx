@@ -567,13 +567,14 @@ export function RunPanel({ wt }: { wt: Worktree }) {
           </Button>
         )}
       </PaneToolbar>
-      {/* A `<form>` rather than a keydown handler: Enter in the command box
-          submits here, so the browser does the key handling (see
-          `handleCommandKey` for how a `<textarea>` still submits on Enter).
-          `items-start`: the command box grows with its content. The Run
-          button lives in the toolbar above; `handleRun` re-checks a blank
-          command and `running`, and routes through `startRun` so the
-          stale-run reconcile still runs. */}
+      {/* Enter in the command box runs it and Shift+Enter adds a line:
+          a `<textarea>` never submits its form on Enter, so
+          `handleCommandKey` does it. The `<form>` stays for its `onSubmit`
+          path. `items-start`: the command box grows with its content, and
+          the icon sits on its first line. The Run button lives in the
+          toolbar above; `handleRun` re-checks a blank command and
+          `running`, and routes through `startRun` so the stale-run
+          reconcile still runs. */}
       <form
         className="flex items-start gap-2 px-3 py-1.5 border-b border-border"
         onSubmit={(e) => {
@@ -581,7 +582,11 @@ export function RunPanel({ wt }: { wt: Worktree }) {
           void handleRun();
         }}
       >
-        <SquareTerminal size={14} aria-hidden className="shrink-0 text-muted" />
+        <SquareTerminal
+          size={14}
+          aria-hidden
+          className="mt-1.5 shrink-0 text-muted"
+        />
         <textarea
           ref={inputRef}
           rows={1}
