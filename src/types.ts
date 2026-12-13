@@ -75,7 +75,8 @@ export interface ChangedFile {
   /** True if the file has uncommitted working-tree changes (staged,
    * unstaged, or untracked). Orthogonal to `sync_state`: a file that's
    * already committed/pushed but edited again keeps its `sync_state` and
-   * reports `dirty`, shown as an extra dot next to the sync icon. */
+   * reports `dirty`, so the Changes pane can list it under Uncommitted while
+   * still saying its committed part is committed/pushed. */
   dirty: boolean;
   added: number;
   removed: number;

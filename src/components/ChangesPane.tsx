@@ -123,7 +123,10 @@ export function changeGroup(f: ChangedFile): ChangeGroup {
 }
 
 /** A group's heading. With no remote, "committed" is as far as a file can
- * go, so calling it "not pushed" would name a step that doesn't exist. */
+ * go, so naming a push would claim a step that doesn't exist — and that
+ * applies to *both* committed groups: `branch_changes` marks a file `pushed`
+ * whenever its committed copy is already on `origin/<base>`, which with no
+ * upstream means "it came from main", not "it was pushed from here". */
 export function groupLabel(group: ChangeGroup, hasRemote: boolean): string {
   switch (group) {
     case "conflict":
@@ -133,7 +136,7 @@ export function groupLabel(group: ChangeGroup, hasRemote: boolean): string {
     case "unpushed":
       return hasRemote ? "Not pushed" : "Committed";
     case "pushed":
-      return "Pushed";
+      return hasRemote ? "Pushed" : "In base";
   }
 }
 
@@ -504,12 +507,14 @@ export function ChangesPane() {
                           once, under the more urgent group (Uncommitted), and
                           carries the other state here, so listing it in both
                           groups doesn't make the counts add up to more files
-                          than there are. Without a remote, "committed" is as
-                          far as it goes, so there's nothing extra to say. */}
-                        {hasRemote &&
-                          group === "uncommitted" &&
+                          than there are. `sync_state` is the committed copy's
+                          state whatever the remote, and it's what decides the
+                          *label* too: with no remote both groups are named
+                          after commits (Committed / In base), and a file can
+                          still be "committed, and edited since" there. */}
+                        {group === "uncommitted" &&
                           f.status !== "conflict" &&
-                          f.sync_state === "committed" && (
+                          f.sync_state !== "uncommitted" && (
                             <span
                               className="change-also-unpushed flex-none text-text/80"
                               title="Also has commits that aren't pushed yet"
@@ -553,8 +558,8 @@ export function ChangesPane() {
                               {/* Stat layer. `invisible` (not a fading opacity) so it
                                 is fully gone — layout, paint and hit-testing —
                                 the moment the actions show; two stacked layers
-                                that both still paint is what made the sync icon
-                                and the discard icon collide.
+                                that both still paint is what made the old sync
+                                icon and the discard icon collide.
                                 `group-focus-within` keeps a keyboard user's tab
                                 into this row from showing no actions at all. */}
                               <span className="change-stat-layer col-start-1 row-start-1 flex items-center gap-1 whitespace-nowrap group-hover:invisible group-focus-within:invisible">
@@ -562,9 +567,10 @@ export function ChangesPane() {
                                   <ChangeStat file={f} />
                                 </span>
                                 {/* The group says where the file stands, so
-                                    the row no longer needs the sync icon; a
-                                    conflict keeps its marker, as the most
-                                    urgent state. */}
+                                    the row no longer needs a per-file sync
+                                    icon; the conflict keeps its marker, since
+                                    that one is a *row* state (resolve this
+                                    file), not just a group. */}
                                 {f.status === "conflict" && (
                                   <span
                                     role="img"

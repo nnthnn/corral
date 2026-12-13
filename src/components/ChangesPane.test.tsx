@@ -1265,20 +1265,57 @@ describe("ChangesPane PR button", () => {
     expect(screen.queryByRole("region", { name: "Not pushed" })).toBeNull();
   });
 
-  it("calls committed files Committed when there is no remote to push to", () => {
+  it("marks a pushed file that was edited again, without claiming a remote", () => {
+    // The mirror of the case above, one rung later: the committed copy is
+    // already on origin/<base>, so the edits are the only part left to
+    // commit. The marker used to be gated on `sync_state === "committed"`
+    // *and* on having a remote, so this file landed in Uncommitted with no
+    // sign of its older half at all — the information the retired sync-icon
+    // dot carried.
+    useStore.setState({
+      worktrees: [wt], // no remote
+      selectedId: "corral/hulling",
+      changes: {
+        base: "main",
+        files: [
+          file("a/edited.rs", "pushed", true),
+          file("a/fresh.rs", "uncommitted", true),
+        ],
+      },
+    });
+    render(<ChangesPane />);
+    const uncommitted = screen.getByRole("region", { name: "Uncommitted" });
+    const marker = within(uncommitted).getAllByLabelText(
+      "Also has commits that aren't pushed yet",
+    );
+    expect(marker).toHaveLength(1);
+    // ...on the edited row, not the never-committed one.
+    expect(marker[0].closest(".change")?.textContent).toContain("edited.rs");
+    // Both files carry working-tree edits, so both are Uncommitted; nothing
+    // is left over in a second group, so no "In base" heading is rendered.
+    expect(screen.queryByRole("region", { name: "In base" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Pushed" })).toBeNull();
+  });
+
+  it("calls committed files Committed and base files In base when there is no remote", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
       changes: {
         base: "main",
-        files: [file("a/local.rs", "committed", false)],
+        files: [
+          file("a/local.rs", "committed", false),
+          file("a/shipped.rs", "pushed", false),
+        ],
       },
     });
     render(<ChangesPane />);
     expect(
       screen.getByRole("region", { name: "Committed" }),
     ).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "In base" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Not pushed" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Pushed" })).toBeNull();
   });
 
   it("shows the file name before its folder", () => {
@@ -1295,7 +1332,7 @@ describe("ChangesPane PR button", () => {
     expect(row.textContent).toBe("Detail.tsxsrc/components");
   });
 
-  it("never truncates the folder a same-named file lives in", () => {
+  it("puts the file's own parent in a span of its own, after the part that gives way", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
@@ -1308,16 +1345,45 @@ describe("ChangesPane PR button", () => {
       },
     });
     render(<ChangesPane />);
-    // The parent folder is its own span, and the part before it
-    // ("something/else/route/") gives way first: it shrinks twenty times
-    // faster, so the parent only truncates once the head is gone.
+    // The DOM half of the truncation promise: the folder is split so the
+    // file's own parent ("a" / "b") is the *last* thing that can be clipped,
+    // with the part before it ("something/else/route/") in a separate span
+    // that shrinks first. This can only assert the structure -- jsdom does no
+    // layout, and a class name isn't proof the rule applies (Tailwind could
+    // drop it) -- so it's deliberately scoped to "the parent is its own,
+    // later span", not "the browser truncates it last".
     for (const parent of ["a", "b"]) {
       const row = screen.getByTitle(`something/else/route/${parent}/get.py`);
-      const parentSpan = within(row).getByText(parent);
-      const headSpan = within(row).getByText("something/else/route/");
-      expect(headSpan.className).toContain("shrink-[20]");
-      expect(parentSpan.className).not.toContain("shrink-[20]");
+      const span = row.querySelector(".change-path > span");
+      const spans = Array.from(span?.children ?? []);
+      // name, then folder (head + parent): the parent is last.
+      expect(spans).toHaveLength(2);
+      const folder = spans[1];
+      const [head, ownParent] = Array.from(folder.children);
+      expect(head.textContent).toBe("something/else/route/");
+      expect(ownParent.textContent).toBe(parent);
+      expect(folder.lastElementChild).toBe(ownParent);
     }
+  });
+
+  it("caps the file name so it can't push the row's stats out of the pane", () => {
+    // The other half of the row's width contract: the name takes at most
+    // three quarters, leaving room for the folder. Once the name has its own
+    // span, `max-w-[75%]` is what bounds it.
+    useStore.setState({
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      changes: {
+        base: "main",
+        files: [file("a/Short.tsx", "uncommitted", true)],
+      },
+    });
+    render(<ChangesPane />);
+    const row = screen.getByTitle("a/Short.tsx");
+    const name = row.querySelector(".change-path > span > span");
+    expect(name?.textContent).toBe("Short.tsx");
+    expect(name?.className).toContain("max-w-[75%]");
+    expect(name?.className).toContain("text-ellipsis");
   });
 
   it("puts the summary on its own row, never in the tab row", () => {
@@ -1372,10 +1438,13 @@ describe("changeGroup", () => {
     expect(changeGroup(f(status, sync, dirty))).toBe(group);
   });
 
-  it("names the unpushed group by whether there is a remote, not by moving files", () => {
-    // Classification never looks at the remote; only the label does.
+  it("names both committed groups by whether there is a remote to push to", () => {
+    // Classification never looks at the remote; only the labels do.
     expect(groupLabel("unpushed", true)).toBe("Not pushed");
     expect(groupLabel("unpushed", false)).toBe("Committed");
-    expect(groupLabel("pushed", false)).toBe("Pushed");
+    // `pushed` means "already on origin/<base>", which with no upstream is a
+    // fact about the base, not about this branch — so it can't claim a push.
+    expect(groupLabel("pushed", true)).toBe("Pushed");
+    expect(groupLabel("pushed", false)).toBe("In base");
   });
 });
