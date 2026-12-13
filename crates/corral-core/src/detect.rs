@@ -32,6 +32,154 @@ pub fn is_virtual_cargo_workspace(cwd: &Path) -> bool {
     manifest.get("workspace").is_some() && manifest.get("package").is_none()
 }
 
+/// The `cargo run` prefill for `cwd`, or `None` when nothing here can be run:
+/// a virtual workspace root (see [`is_virtual_cargo_workspace`]), a lib-only
+/// crate, a multi-binary package with no `default-run`, or no `Cargo.toml` at
+/// all. The old answer was "any non-virtual `Cargo.toml`", which offered
+/// `cargo run` where it can only fail.
+///
+/// **`cargo metadata --no-deps` decides whenever it can** — it is the only
+/// thing that knows a package's actual targets, and the cases the old check
+/// got wrong are exactly the ones a directory listing can't see: custom
+/// `[[bin]] path`s, auto-discovered binaries under `src/bin/`, a
+/// `default-run`, and whether several binaries would make `cargo run` refuse.
+/// `--locked` keeps it from rewriting the project's `Cargo.lock`; targets
+/// come from the manifest, so no dependency resolution is involved.
+///
+/// It answers three ways: the command, "there is nothing to run" (an empty
+/// answer, which is final — the layout must not override a crate that really
+/// has two binaries and no default), or "couldn't say".
+///
+/// The **manifest** answers only the last of those — no `cargo` on `PATH` (a
+/// GUI launch on a fresh machine), a lockfile `--locked` won't touch, a
+/// manifest that doesn't parse. It refuses a lib-only package by layout
+/// (`src/lib.rs` and nothing else) and accepts `src/main.rs`, `src/bin/`, a
+/// `[[bin]]` or a `default-run` on the manifest's word: the same evidence the
+/// user would look at, with the mistake one edit away in the field they're
+/// about to use.
+///
+/// The verdict is always the bare `cargo run`: the prefill's job is to point
+/// at the command, and spelling a `--bin` from the manifest would be a guess
+/// when the name is auto-derived.
+pub fn cargo_run_command(cwd: &Path) -> Option<String> {
+    if !cwd.join("Cargo.toml").is_file() {
+        return None;
+    }
+    if let Some(answer) = cargo_metadata_run_command(cwd) {
+        return (!answer.is_empty()).then_some(answer);
+    }
+    if manifest_is_lib_only(cwd) {
+        return None;
+    }
+    manifest_can_run(cwd).then(|| "cargo run".to_string())
+}
+
+/// Whether the manifest at `cwd` shows a binary on its own: an explicit
+/// `[[bin]]` target, a `default-run` naming one, or the conventional
+/// `src/main.rs` / `src/bin/` layout.
+fn manifest_can_run(cwd: &Path) -> bool {
+    let Some(manifest) = read_toml(&cwd.join("Cargo.toml")) else {
+        return false;
+    };
+    if manifest.get("package").is_none() {
+        // A virtual workspace root (`[workspace]` with no `[package]`) — or a
+        // manifest that doesn't parse. Neither is something to run.
+        return false;
+    }
+    if manifest.get("default-run").is_some() {
+        return true;
+    }
+    let bins = manifest.get("bin").and_then(|b| b.as_array());
+    if bins.is_some_and(|b| !b.is_empty()) {
+        return true;
+    }
+    cwd.join("src/main.rs").is_file() || cwd.join("src/bin").is_dir()
+}
+
+/// Whether the manifest says this is a library *and only* a library: a
+/// `[package]` with no binary target of any kind. Custom `[[bin]]` paths and
+/// `src/bin/` are already handled by [`manifest_can_run`]; this is the
+/// "`src/lib.rs` alone, no overrides" case where nothing cargo could say would
+/// change the answer.
+fn manifest_is_lib_only(cwd: &Path) -> bool {
+    let Some(manifest) = read_toml(&cwd.join("Cargo.toml")) else {
+        return false;
+    };
+    if manifest.get("package").is_none() || manifest.get("default-run").is_some() {
+        return false;
+    }
+    if manifest
+        .get("bin")
+        .and_then(|b| b.as_array())
+        .is_some_and(|bins| !bins.is_empty())
+    {
+        return false;
+    }
+    if !cwd.join("src/lib.rs").is_file() {
+        return false;
+    }
+    !(cwd.join("src/main.rs").is_file() || cwd.join("src/bin").is_dir())
+}
+
+/// `cargo metadata --no-deps`'s answer, if a `cargo run` there would do
+/// something. Parsed only for the fields it needs: the package whose
+/// `manifest_path` is this directory's `Cargo.toml` (i.e. this directory is
+/// the package, not just inside a workspace), and whether it has a binary
+/// target.
+fn cargo_metadata_run_command(cwd: &Path) -> Option<String> {
+    let output = std::process::Command::new("cargo")
+        .args(["metadata", "--no-deps", "--locked", "--format-version", "1"])
+        .current_dir(cwd)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    // The manifest this answer is about. Compared against the package's own
+    // `manifest_path` so a worktree *inside* a workspace (a parent `Cargo.toml`
+    // and unrelated members) still only answers for itself.
+    let manifest = std::fs::canonicalize(cwd.join("Cargo.toml")).ok()?;
+    let package = metadata.get("packages")?.as_array()?.iter().find(|p| {
+        p.get("manifest_path")
+            .and_then(|m| m.as_str())
+            .and_then(|m| std::fs::canonicalize(m).ok())
+            .is_some_and(|path| path == manifest)
+    })?;
+    let bins: Vec<&str> = package
+        .get("targets")?
+        .as_array()?
+        .iter()
+        .filter(|t| {
+            t.get("kind")
+                .and_then(|k| k.as_array())
+                .is_some_and(|kinds| kinds.iter().any(|k| k.as_str() == Some("bin")))
+        })
+        .filter_map(|t| t.get("name").and_then(|n| n.as_str()))
+        .collect();
+    // Several binaries with no `default-run` makes bare `cargo run` refuse
+    // ("could not determine which binary to run"), so that gets no prefill
+    // rather than a guess; one binary, or a decided default, runs as-is.
+    //
+    // This answer is *final* even when it is "no": the question here is which
+    // binary cargo would pick, and only metadata knows. The caller must not
+    // fall back to the manifest layout after a `Some(package)` was found —
+    // a second `src/bin/` binary is exactly the case the layout can't see.
+    if bins.len() > 1 {
+        let default = package.get("default_run").and_then(|d| d.as_str());
+        if !default.is_some_and(|name| bins.contains(&name)) {
+            // A decided "nothing to run": an empty answer, distinct from
+            // `None` ("cargo couldn't answer").
+            return Some(String::new());
+        }
+    }
+    Some(if bins.is_empty() {
+        String::new()
+    } else {
+        "cargo run".to_string()
+    })
+}
+
 /// The `dev`/`start` console script a Python project defines in
 /// `pyproject.toml`, preferring `dev`. Only the script's *name* is returned:
 /// it's assumed to already be installed on `PATH` (e.g. via `pip install -e .`
@@ -119,6 +267,137 @@ mod tests {
         assert!(!is_virtual_cargo_workspace(Path::new("/nonexistent")));
         let dir = dir_with("Cargo.toml", "[workspace\n");
         assert!(!is_virtual_cargo_workspace(dir.path()));
+    }
+
+    /// A real package with `src/main.rs`, so `cargo metadata` has something
+    /// true to say. `#[test]`s run with the repo's Cargo on `PATH`.
+    fn cargo_package(name: &str, extra: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{extra}"
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(
+            dir.path().join("src/main.rs"),
+            "fn main() { println!(\"hi\"); }\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn cargo_run_is_offered_for_a_crate_with_a_binary() {
+        let dir = cargo_package("bin-crate", "");
+        assert_eq!(cargo_run_command(dir.path()), Some("cargo run".into()));
+    }
+
+    #[test]
+    fn cargo_run_is_not_offered_for_a_lib_only_crate() {
+        // The DEV-100 case `is_virtual_cargo_workspace` couldn't see: a real
+        // `[package]`, so it used to prefill a `cargo run` that can only fail.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"lib-only\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/lib.rs"), "pub fn x() {}\n").unwrap();
+        assert_eq!(cargo_run_command(dir.path()), None);
+    }
+
+    /// `src/main.rs` plus `src/bin/other.rs`: two binaries, so `cargo run`
+    /// needs a default to pick one.
+    fn two_binaries(extra: &str) -> tempfile::TempDir {
+        let dir = cargo_package("two-bins", extra);
+        std::fs::create_dir_all(dir.path().join("src/bin")).unwrap();
+        std::fs::write(
+            dir.path().join("src/bin/other.rs"),
+            "fn main() { println!(\"other\"); }\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn cargo_run_is_withheld_for_several_binaries_without_a_default_run() {
+        let dir = two_binaries("");
+        assert_eq!(cargo_run_command(dir.path()), None);
+    }
+
+    #[test]
+    fn cargo_run_is_offered_for_several_binaries_when_default_run_names_one() {
+        let dir = two_binaries("default-run = \"other\"\n");
+        assert_eq!(cargo_run_command(dir.path()), Some("cargo run".into()));
+    }
+
+    #[test]
+    fn cargo_run_is_never_offered_for_a_virtual_workspace_root() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"a\"]\n",
+        )
+        .unwrap();
+        assert_eq!(cargo_run_command(dir.path()), None);
+    }
+
+    #[test]
+    fn a_directory_without_a_cargo_manifest_gets_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(cargo_run_command(dir.path()), None);
+    }
+
+    #[test]
+    fn the_manifest_pass_answers_from_the_conventional_layout() {
+        // No `cargo metadata` involved: `src/main.rs` is enough on its own.
+        let dir = tempfile::tempdir().unwrap();
+        dir_with_package(dir.path());
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/main.rs"), "fn main() {}").unwrap();
+        assert!(manifest_can_run(dir.path()));
+        assert!(!manifest_is_lib_only(dir.path()));
+    }
+
+    #[test]
+    fn a_lib_only_package_is_decided_from_the_manifest_alone() {
+        // `src/lib.rs` and nothing else: nothing cargo could say changes the
+        // answer, so `cargo_run_command` doesn't need to shell out at all.
+        let dir = tempfile::tempdir().unwrap();
+        dir_with_package(dir.path());
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/lib.rs"), "pub fn x() {}").unwrap();
+        assert!(!manifest_can_run(dir.path()));
+        assert!(manifest_is_lib_only(dir.path()));
+        assert_eq!(cargo_run_command(dir.path()), None);
+    }
+
+    #[test]
+    fn an_explicit_bin_target_in_the_manifest_is_a_binary() {
+        let dir = dir_with(
+            "Cargo.toml",
+            "[package]\nname = \"x\"\n\n[[bin]]\nname = \"x\"\npath = \"tools/x.rs\"\n",
+        );
+        assert!(manifest_can_run(dir.path()));
+    }
+
+    #[test]
+    fn a_virtual_workspace_root_is_never_runnable() {
+        let dir = dir_with("Cargo.toml", "[workspace]\nmembers = [\"a\"]\n");
+        assert!(!manifest_can_run(dir.path()));
+        assert_eq!(cargo_run_command(dir.path()), None);
+    }
+
+    fn dir_with_package(dir: &Path) {
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
     }
 
     #[test]

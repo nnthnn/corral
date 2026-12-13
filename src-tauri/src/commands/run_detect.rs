@@ -73,14 +73,12 @@ fn detect_from_package_json(cwd: &Path) -> Option<String> {
     Some(PackageManager::detect(cwd).run_command(script))
 }
 
-/// A virtual workspace root has nothing to run (see
-/// [`detect::is_virtual_cargo_workspace`]), so it's skipped rather than
-/// offering a `cargo run` that can only fail.
+/// Only when `cargo run` would actually start something: a virtual workspace
+/// root has nothing to run, and a lib-only crate (or a multi-binary package
+/// with no `default-run`) makes `cargo run` fail. `detect::cargo_run_command`
+/// asks `cargo metadata` first and falls back to the manifest.
 fn detect_from_cargo_toml(cwd: &Path) -> Option<String> {
-    if detect::is_virtual_cargo_workspace(cwd) || !cwd.join("Cargo.toml").is_file() {
-        return None;
-    }
-    Some("cargo run".to_string())
+    detect::cargo_run_command(cwd)
 }
 
 #[cfg(test)]
@@ -144,14 +142,40 @@ mod tests {
         assert_eq!(detect_run_command(dir.path()), Some("yarn dev".to_string()));
     }
 
+    /// A runnable crate: a `[package]` plus `src/main.rs`, which is what
+    /// `detect::cargo_run_command` now looks for (a bare `[package]` with no
+    /// binary source is a lib-only crate, and gets no prefill — DEV-100).
+    fn cargo_crate(dir: &std::path::Path) {
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
+    }
+
     #[test]
     fn falls_back_to_cargo_run_when_no_package_json() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"x\"").unwrap();
+        cargo_crate(dir.path());
         assert_eq!(
             detect_run_command(dir.path()),
             Some("cargo run".to_string())
         );
+    }
+
+    #[test]
+    fn a_lib_only_crate_gets_no_prefill() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src/lib.rs"), "pub fn x() {}").unwrap();
+        assert_eq!(detect_run_command(dir.path()), None);
     }
 
     #[test]
@@ -184,7 +208,7 @@ mod tests {
             r#"{"scripts": {"build": "tsc"}}"#,
         )
         .unwrap();
-        fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"x\"").unwrap();
+        cargo_crate(dir.path());
         assert_eq!(
             detect_run_command(dir.path()),
             Some("cargo run".to_string())
@@ -197,7 +221,7 @@ mod tests {
         // returns `None`: no `scripts` object at all.
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("package.json"), r#"{"name": "x"}"#).unwrap();
-        fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"x\"").unwrap();
+        cargo_crate(dir.path());
         assert_eq!(
             detect_run_command(dir.path()),
             Some("cargo run".to_string())
