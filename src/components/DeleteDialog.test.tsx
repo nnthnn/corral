@@ -60,6 +60,26 @@ describe("DeleteDialog", () => {
     ).toBeInTheDocument();
   });
 
+  it("says a leftover directory is not a worktree, with no branch to delete", () => {
+    const leftover: Worktree = {
+      ...wt,
+      status: null,
+      status_error: "git failed: fatal: not a git repository",
+    };
+    useStore.setState({ deleteTarget: leftover });
+    render(<DeleteDialog />);
+    expect(
+      screen.getByText(
+        /Not a git worktree — its folder has no git registration/,
+      ),
+    ).toBeInTheDocument();
+    // Nothing to show: there is no branch for this folder, and no AHEAD /
+    // uncommitted warnings to give.
+    expect(screen.queryByText("Also delete branch")).not.toBeInTheDocument();
+    expect(screen.queryByText("feat/hulling")).not.toBeInTheDocument();
+    expect(screen.queryByText(/not merged upstream/)).not.toBeInTheDocument();
+  });
+
   it("closes immediately on submit, while the backend is still deleting", () => {
     useStore.setState({ deleteTarget: wt, worktrees: [wt] });
     // Never resolves: the backend is still working in the background.

@@ -705,6 +705,42 @@ describe("Detail briefing", () => {
     expect(screen.getByText("#64")).toBeInTheDocument();
   });
 
+  it("explains a leftover directory instead of offering to start an agent in it", async () => {
+    // A row whose `status` is null is `deriveLifecycleState`'s "broken": the
+    // directory is on disk but isn't a git worktree (its registration is
+    // gone, e.g. a removal whose directory delete failed and put the row
+    // back). The briefing's "No agent in this pen." + Start agent is advice
+    // that can't work here — there's no repo to start in — so the pane says
+    // what the row is, quotes git, and offers the removal that clears it.
+    const leftover: Worktree = {
+      ...wt,
+      path: "/Users/me/corral/corral/grading",
+      status: null,
+      status_error:
+        "git failed: `git status --porcelain=v2 --branch --untracked-files=all`: " +
+        "fatal: not a git repository (or any of the parent directories): .git",
+      pr_state: {
+        number: 41,
+        url: "https://example.com/pr/41",
+        state: "merged",
+        is_draft: false,
+        version: null,
+        review_decision: "",
+      },
+    };
+    render(<Detail wt={leftover} />);
+    expect(screen.getByText("Not a git worktree anymore.")).toBeInTheDocument();
+    expect(screen.getByText(/#41/)).toBeInTheDocument();
+    expect(screen.getByText(/not a git repository/)).toBeInTheDocument();
+    // None of the briefing's affordances belong here.
+    expect(screen.queryByText("No agent in this pen.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Start agent")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Remove folder"));
+    await waitFor(() =>
+      expect(useStore.getState().deleteTarget).toBe(leftover),
+    );
+  });
+
   it("briefs a merged worktree and offers only Remove", async () => {
     const mergedPr = { ...openPr, state: "merged" as const };
     useStore.setState({

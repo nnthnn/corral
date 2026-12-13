@@ -10,6 +10,7 @@ import {
   insertWorktree,
   isFullyMerged,
   isMergeComplete,
+  isUnregistered,
   matchesWorktreeFilter,
   moveProject,
   orderedWorktreeIds,
@@ -184,6 +185,32 @@ function pr(overrides: Partial<PrInfo> = {}): PrInfo {
     ...overrides,
   };
 }
+
+describe("isUnregistered", () => {
+  it("is the leftover directory: no status *and* git's reason for it", () => {
+    // What `worktree::list()` sends for a directory git can't read.
+    expect(
+      isUnregistered({
+        status: null,
+        status_error: "git failed: fatal: not a git repository",
+      }),
+    ).toBe(true);
+  });
+
+  it("does not treat a status-less fixture as a leftover", () => {
+    // Deliberately *not* `status === null`: callers that never asked for a
+    // status (create/rename, and every test fixture) must keep rendering as
+    // ordinary worktrees. `deriveLifecycleState` stays "broken" for both, so
+    // this pins the one intended divergence between the two predicates.
+    const fixture = { status: null };
+    expect(isUnregistered(fixture)).toBe(false);
+    expect(deriveLifecycleState(null, null, false)).toBe("broken");
+  });
+
+  it("is false for a worktree with a readable status", () => {
+    expect(isUnregistered({ status: status() })).toBe(false);
+  });
+});
 
 describe("deriveLifecycleState", () => {
   it("returns 'broken' when there's no git status (unreadable worktree directory)", () => {

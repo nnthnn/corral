@@ -51,6 +51,23 @@ describe("AgentControls", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it("offers no Start for a leftover directory with no repo", () => {
+    // A leftover directory has no repo to start an agent in — the middle pane
+    // offers Remove instead, and a Start button here would just fail.
+    const leftover: Worktree = {
+      ...wt,
+      status_error: "git failed: fatal: not a git repository",
+    };
+    useStore.setState({ worktrees: [leftover], selectedId: "corral/hulling" });
+    render(<AgentControls wt={leftover} />);
+    expect(
+      screen.queryByRole("button", { name: "Start agent" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "New session" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("shows Start and New session for an idle worktree", () => {
     render(<AgentControls wt={wt} />);
     expect(

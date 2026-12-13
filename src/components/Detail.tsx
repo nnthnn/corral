@@ -5,8 +5,9 @@ import { addProject, openNewProjectDialog } from "../lib/projects";
 import { focusFirstProjectCreate } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
-import { isMergeComplete, wtId } from "../utils";
+import { isMergeComplete, isUnregistered, wtId } from "../utils";
 import { AgentBriefing } from "./AgentBriefing";
+import { UnregisteredWorktree } from "./UnregisteredWorktree";
 
 const WRAPPER_CLASS =
   "detail absolute inset-0 flex items-center justify-center bg-bg";
@@ -105,6 +106,12 @@ export function Detail({
       </div>
     );
   }
+
+  // A worktree whose directory isn't a git worktree at all (its `status` is
+  // the `null` that `deriveLifecycleState` calls "broken") gets neither
+  // briefing: there's nothing to merge, resume, or start. Its own state says
+  // why, and offers the removal that clears the row.
+  if (isUnregistered(wt)) return <UnregisteredWorktree wt={wt} />;
 
   // A merged worktree gets the same briefing (`AgentBriefing`'s `merged`
   // prop): what the work was and where it landed is the same question either
