@@ -247,6 +247,29 @@ describe("RunPanel", () => {
     expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
   });
 
+  it("runs a multi-line command, keeping its line breaks (DEV-74)", async () => {
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "resolve_run_command"
+        ? Promise.resolve("")
+        : Promise.resolve(undefined),
+    );
+    render(<RunPanel wt={wt} />);
+    const box = screen.getByPlaceholderText("e.g. pnpm dev");
+    // Shift+Enter is the newline; a bare Enter still submits.
+    await userEvent.click(box);
+    await userEvent.keyboard("just install &&{Shift>}{Enter}{/Shift}just dev");
+    expect(box).toHaveValue("just install &&\njust dev");
+
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("start_run", {
+        project: "corral",
+        feature: "weeding",
+        command: "just install &&\njust dev",
+      }),
+    );
+  });
+
   it("writes retained output into the terminal", async () => {
     useStore.setState({
       run: new Map([

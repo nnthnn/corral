@@ -3,7 +3,12 @@ import type { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { clsx } from "clsx";
 import { Play, Square } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   decodeSnapshot,
   drainOutput,
@@ -42,6 +47,14 @@ const EMPTY_TARGETS: RunTargets = { source: null, targets: [] };
  * the same one-shot-PTY core `provision.rs`'s Setup panel uses
  * (`pty_process.rs`). Unlike Setup, there's no collapse/expand here — this
  * is a dedicated tab, not a strip docked under the agent terminal. */
+/** Size the command box to its content, up to the `max-height` the stylesheet
+ * (`.command-box`) allows, after which it scrolls. `height: auto` first, or a
+ * shrinking command keeps the taller box's min-height. */
+function autoGrowCommand(el: HTMLTextAreaElement) {
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight}px`;
+}
+
 export function RunPanel({ wt }: { wt: Worktree }) {
   const id = wtId(wt);
   const state = useStore((s) => s.run.get(id));
@@ -75,7 +88,7 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     () => new Map<string, string>(),
   );
   const lastTarget = lastTargetByWtId.get(id) ?? null;
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<{
     term: Terminal;
@@ -392,6 +405,28 @@ export function RunPanel({ wt }: { wt: Worktree }) {
 
   /** Same entry point for the ▶ button and Enter in the command box, so
    * both go through `startRun`'s stale-run reconcile. */
+  // Grow the command box to its content whenever the value changes from
+  // anywhere but typing (the auto-detected prefill, a target chip).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only the box's own text sizes it
+  useEffect(() => {
+    if (inputRef.current) autoGrowCommand(inputRef.current);
+  }, [command]);
+
+  /** Enter submits (the form/▶ path, including the stale-run reconcile),
+   * Shift+Enter is a newline, and Escape hands focus back to the log so a
+   * stray Enter after reading a build error can't re-run the command. */
+  function handleCommandKey(e: ReactKeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void handleRun();
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.currentTarget.blur();
+    }
+  }
+
   async function handleRun() {
     // A blank command (or a live run) is a no-op rather than an error,
     // matching the button's `disabled={!command.trim()}` and the input's
@@ -441,22 +476,35 @@ export function RunPanel({ wt }: { wt: Worktree }) {
           form's only button is `disabled`, which is the same
           `disabled={!command.trim()}` the ▶ button carries. `handleRun`
           re-checks both that and `running` anyway, and routes through
-          `startRun` so the stale-run reconcile still runs. */}
+          `startRun` so the stale-run reconcile still runs.
+          `items-start`: the command box grows with its content (a `<textarea>`
+          — see `handleKey` for why Enter still submits). */}
       <form
-        className="flex items-center gap-2 px-4 py-2 border-b border-border"
+        className="flex items-start gap-2 px-4 py-2 border-b border-border"
         onSubmit={(e) => {
           e.preventDefault();
           void handleRun();
         }}
       >
-        <input
+        <textarea
           ref={inputRef}
-          type="text"
-          className="flex-1 bg-surface-2 border border-border rounded-md px-2 py-1 text-body"
+          rows={1}
+          className={clsx(
+            "flex-1 resize-y bg-surface-2 border border-border rounded-md px-2 py-1 text-body font-mono",
+            styles.commandBox,
+          )}
           placeholder="e.g. pnpm dev"
+          aria-label="Run command"
+          // A blank line at the end is deliberate while typing; Enter is
+          // what submits, so only the button should see it trimmed.
           value={command}
           disabled={running}
+          // Height from the content, up to `max-h` in the stylesheet: a
+          // one-liner looks like the old input, a multi-line command doesn't
+          // hide its own tail.
+          onInput={(e) => autoGrowCommand(e.currentTarget)}
           onChange={(e) => setCommand(e.target.value)}
+          onKeyDown={(e) => handleCommandKey(e)}
         />
         {running ? (
           <Tooltip label="Stop run">

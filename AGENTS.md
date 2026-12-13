@@ -1290,6 +1290,9 @@ not in a repo file. As of the latest work, implemented:
   command (`corral-core::detect`) and one-click target chips: the justfile's
   public recipes when the worktree has one, else the `package.json` scripts
   (lifecycle hooks filtered), run through the detected package manager.
+  The command box is a `<textarea>`, so a run command can span several lines
+  (`sh -c` gets them as written): Enter submits (the form path, stale-run
+  reconcile included), Shift+Enter is a newline, Escape blurs.
 - **Files**: a File tab with gitignore-aware tree browsing and image / SVG /
   Markdown previews.
 - **Git/PR integration**: fast-forward merge of a worktree's branch into its
