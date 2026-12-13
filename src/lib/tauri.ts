@@ -206,8 +206,15 @@ interface CommandMap {
   close_session: { args: { id: string }; result: undefined };
   notify_icon: { args: undefined; result: string | null };
   send_notification: {
-    args: { title: string; body: string; icon: string | null };
-    result: undefined;
+    args: {
+      title: string;
+      body: string;
+      icon: string | null;
+      /** An id from an earlier `send_notification`, to rewrite that banner. */
+      replaceKey: string | null;
+    };
+    /** The banner's id where the platform can replace it, else `null`. */
+    result: string | null;
   };
   /** The macOS Dock tile's red badge label (`null` clears it); other platforms
    * ignore it. Set by `lib/notifications.ts` when a notification goes out,

@@ -8,15 +8,25 @@ import type { SessionInfo } from "../session";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import {
+  armAlertRearm,
   clearNotificationBadge,
   initNotifications,
   maybeNotifyWaiting,
   notify,
   notifyExit,
   playSound,
+  resetAlertLatch,
+  resetAllAlertLatches,
   resetAudioContextForTests,
   resetDockBadgeForTests,
 } from "./notifications";
+
+/** Every `send_notification` payload the code under test posted, in order. */
+const mockedSends = () =>
+  vi
+    .mocked(invoke)
+    .mock.calls.filter(([cmd]) => cmd === "send_notification")
+    .map(([, args]) => args);
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-notification", () => ({
@@ -54,6 +64,10 @@ beforeEach(() => {
   // files' tests otherwise, and an assertion here would be riding on the
   // previous test's sends.
   resetDockBadgeForTests();
+  // Latches and banner ids outlive the store, so every test must start from
+  // "nothing has been said yet" — including any id a later test adds.
+  resetAllAlertLatches();
+  vi.restoreAllMocks();
   vi.mocked(invoke).mockReset();
   vi.mocked(isPermissionGranted).mockReset();
   vi.mocked(requestPermission).mockReset();
@@ -78,6 +92,7 @@ describe("initNotifications", () => {
 
 describe("notify", () => {
   it("sends when notifications are enabled", () => {
+    vi.mocked(invoke).mockResolvedValue(null);
     useStore.setState((s) => ({
       settings: { ...s.settings, notifications_enabled: true },
     }));
@@ -86,6 +101,7 @@ describe("notify", () => {
       title: "title",
       body: "body",
       icon: null,
+      replaceKey: null,
     });
   });
 
@@ -103,8 +119,118 @@ describe("notify", () => {
   });
 });
 
+describe("alert collapse", () => {
+  it("updates the same banner instead of posting another when the platform can replace", async () => {
+    vi.mocked(invoke).mockImplementation(((cmd: string) =>
+      cmd === "send_notification"
+        ? Promise.resolve("corral-alert-1")
+        : Promise.resolve(null)) as never);
+    useStore.setState((s) => ({
+      sessions: new Map([["corral/hulling", session()]]),
+      settings: { ...s.settings, notifications_enabled: true },
+      selectedId: null,
+    }));
+    // The Stop-then-idle pair: both land while you're looking elsewhere.
+    maybeNotifyWaiting("corral/hulling");
+    // The first banner's id comes back over IPC, so the second alert can
+    // only replace it once that round trip has landed.
+    await vi.waitFor(() =>
+      expect(useStore.getState().alertedWorktrees.size).toBe(1),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    notifyExit("corral/hulling", "corral", "hulling", 0, false);
+    await vi.waitFor(() => expect(mockedSends()).toHaveLength(2));
+    const sends = mockedSends();
+    expect(sends[sends.length - 1]).toEqual(
+      expect.objectContaining({ replaceKey: "corral-alert-1" }),
+    );
+  });
+
+  it("stays quiet instead of stacking a second banner where replace isn't supported", async () => {
+    // macOS returns no id; Linux/DBus would return one here. The second alert
+    // must land *after* the first resolved to null — posted synchronously, it
+    // would be swallowed by the latch before any promise ran, and this would
+    // pass even if the null key fell through to posting again.
+    vi.mocked(invoke).mockResolvedValue(null);
+    useStore.setState((s) => ({
+      sessions: new Map([["corral/hulling", session()]]),
+      settings: { ...s.settings, notifications_enabled: true },
+      selectedId: null,
+    }));
+    maybeNotifyWaiting("corral/hulling");
+    await vi.waitFor(() =>
+      expect(useStore.getState().alertedWorktrees.size).toBe(1),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    notifyExit("corral/hulling", "corral", "hulling", 0, false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // One banner only. Counted on the notification itself: collapsing an
+    // alert still badges the icon, so `invoke` also sees a `set_dock_badge`.
+    expect(mockedSends()).toHaveLength(1);
+  });
+
+  it("keeps the headline and the worktree name when it rewrites the banner", async () => {
+    vi.mocked(invoke).mockImplementation(((cmd: string) =>
+      cmd === "send_notification"
+        ? Promise.resolve("corral-alert-1")
+        : Promise.resolve(null)) as never);
+    useStore.setState((s) => ({
+      sessions: new Map([["corral/hulling", session()]]),
+      worktrees: [worktree({ title: "Fix Login Timeout" })],
+      settings: { ...s.settings, notifications_enabled: true },
+      selectedId: null,
+    }));
+    maybeNotifyWaiting("corral/hulling");
+    await vi.waitFor(() => expect(mockedSends()).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    notifyExit("corral/hulling", "corral", "hulling", 0, false);
+    await vi.waitFor(() => expect(mockedSends()).toHaveLength(2));
+    const [first, second] = mockedSends();
+    expect(second).toEqual({
+      ...first,
+      body: expect.stringContaining("Fix Login Timeout"),
+      replaceKey: "corral-alert-1",
+    });
+  });
+
+  it("alerts again after the window is refocused", () => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    useStore.setState((s) => ({
+      sessions: new Map([["corral/hulling", session()]]),
+      settings: { ...s.settings, notifications_enabled: true },
+      selectedId: null,
+    }));
+    maybeNotifyWaiting("corral/hulling");
+    window.dispatchEvent(new Event("focus"));
+    notifyExit("corral/hulling", "corral", "hulling", 0, false);
+    expect(mockedSends()).toHaveLength(2);
+  });
+
+  it("stays silent for the worktree being watched, but not for another", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    useStore.setState((s) => ({
+      sessions: new Map([
+        ["corral/hulling", session()],
+        [
+          "corral/weeding",
+          session({ id: "corral/weeding", feature: "weeding" }),
+        ],
+      ]),
+      settings: { ...s.settings, notifications_enabled: true },
+      selectedId: "corral/weeding",
+    }));
+    maybeNotifyWaiting("corral/weeding");
+    maybeNotifyWaiting("corral/hulling");
+    expect(mockedSends()).toHaveLength(1);
+    expect(mockedSends()[0]).toEqual(
+      expect.objectContaining({ body: "hulling" }),
+    );
+  });
+});
+
 describe("maybeNotifyWaiting", () => {
   it("notifies once per turn for a backgrounded session", () => {
+    vi.mocked(invoke).mockResolvedValue(null);
     useStore.setState((s) => ({
       sessions: new Map([["corral/hulling", session()]]),
       settings: { ...s.settings, notifications_enabled: true },
@@ -119,6 +245,79 @@ describe("maybeNotifyWaiting", () => {
     expect(notifications).toHaveLength(1);
   });
 
+  it("alerts again for a new turn after the old one was seen", () => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    useStore.setState((s) => ({
+      sessions: new Map([["corral/hulling", session()]]),
+      settings: { ...s.settings, notifications_enabled: true },
+      selectedId: null,
+    }));
+    maybeNotifyWaiting("corral/hulling");
+    resetAlertLatch(["corral/hulling"]);
+    maybeNotifyWaiting("corral/hulling");
+    expect(mockedSends()).toHaveLength(2);
+  });
+});
+
+describe("armAlertRearm", () => {
+  // Its own `beforeEach` for fake timers, so it can't sit inside the
+  // `maybeNotifyWaiting` block above — the cases after it belong there.
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const startWaiting = (waiting: boolean) => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    useStore.setState((s) => ({
+      sessions: new Map([["corral/hulling", session({ waiting })]]),
+      settings: { ...s.settings, notifications_enabled: true },
+      selectedId: null,
+    }));
+    maybeNotifyWaiting("corral/hulling");
+  };
+
+  it("re-arms after a working period that lasts", async () => {
+    startWaiting(true);
+    armAlertRearm("corral/hulling", 5000);
+    useStore.setState((s) => {
+      const sessions = new Map(s.sessions);
+      sessions.set("corral/hulling", { ...session(), waiting: false });
+      return { sessions };
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+    maybeNotifyWaiting("corral/hulling");
+    expect(mockedSends()).toHaveLength(2);
+  });
+
+  it("doesn't re-arm from a Stop that reports working while background work runs", async () => {
+    // Claude Code's `Stop` alone reports working, and the idle hook for the
+    // same pause lands right after it.
+    startWaiting(true);
+    armAlertRearm("corral/hulling", 5000);
+    await vi.advanceTimersByTimeAsync(5000);
+    useStore.setState((s) => {
+      const sessions = new Map(s.sessions);
+      sessions.set("corral/hulling", { ...session(), waiting: true });
+      return { sessions };
+    });
+    maybeNotifyWaiting("corral/hulling");
+    expect(mockedSends()).toHaveLength(1);
+  });
+
+  it("cancels the pending re-arm when the session settles back to waiting", async () => {
+    startWaiting(true);
+    armAlertRearm("corral/hulling", 5000);
+    armAlertRearm("corral/hulling", 5000);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(useStore.getState().alertedWorktrees.size).toBe(1);
+  });
+});
+
+// Back in `maybeNotifyWaiting`'s group: fake timers are off again here.
+describe("maybeNotifyWaiting (cont.)", () => {
   it("doesn't notify for the worktree currently selected and focused", () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     useStore.setState((s) => ({

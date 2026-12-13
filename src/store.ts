@@ -85,6 +85,13 @@ export interface AppState {
   /** Sessions already pinged for the current waiting period; cleared when
    * you type into them (a new turn) so we notify at most once per turn. */
   notifiedWaiting: Set<string>;
+  /** Worktrees you've already been alerted about since you last looked at the
+   * app and then looked away. While an id is in here, further alerts for it
+   * update the existing banner instead of posting another — see
+   * `notifications.ts::alertWorktree`. Cleared wholesale by
+   * `resetAllAlertLatches` on refocus (after a blur), and per-worktree when a
+   * session starts working again or goes away. */
+  alertedWorktrees: Set<string>;
   selectedId: string | null;
   notifyIcon: string | undefined;
   /** Fetched once at startup; used to shorten displayed paths to `~/...`. */
@@ -323,6 +330,7 @@ export const useStore = create<AppState>(() => ({
   projects: [],
   sessions: new Map(),
   notifiedWaiting: new Set(),
+  alertedWorktrees: new Set(),
   selectedId: null,
   notifyIcon: undefined,
   homeDir: undefined,

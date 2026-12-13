@@ -1,7 +1,12 @@
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { loadChanges, scheduleChangesRefresh } from "./changes";
-import { maybeNotifyWaiting, notifyExit } from "./notifications";
+import {
+  ALERT_REARM_DELAY_MS,
+  armAlertRearm,
+  maybeNotifyWaiting,
+  notifyExit,
+} from "./notifications";
 import { refreshReviewFindings } from "./review";
 import { invoke } from "./tauri";
 import { fetchPrStatus } from "./worktrees";
@@ -141,6 +146,11 @@ export function onSessionStatus(
     const acknowledgedWaiting = new Set(s.acknowledgedWaiting);
     acknowledgedWaiting.delete(id);
     useStore.setState({ notifiedWaiting, acknowledgedWaiting });
+    // A new turn is a new thing to say — but not this instant: `Stop` alone
+    // reports working while background work runs, and an idle hook for the
+    // same pause can follow it. Only a working period that lasts counts as a
+    // new turn (`armAlertRearm`).
+    armAlertRearm(id, ALERT_REARM_DELAY_MS);
   }
 }
 
