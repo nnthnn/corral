@@ -66,8 +66,7 @@ export type FeatureStatus =
 
 /** Derives an at-a-glance lifecycle status for a worktree from local git
  * state plus (if known) its GitHub PR state — the single source of truth
- * behind the sidebar dot (`FeatureStatusIcon`), `isFullyMerged`, and
- * `MergeButton`'s no-remote merge path. Replaces the old `featureStatus`,
+ * behind `isFullyMerged` and `MergeButton`'s no-remote merge path. Replaces the old `featureStatus`,
  * which only ever looked at local git state. Order matters and is
  * deliberate:
  *
@@ -121,8 +120,9 @@ export function deriveLifecycleState(
  * `list()` failed — marks the leftover. So the two predicates deliberately
  * differ, and every surface that *acts* on the distinction (the middle pane's
  * briefing vs. the removal state, the agent toolbar) uses this one, while the
- * sidebar's icon keeps `deriveLifecycleState` — an under-specified row should
- * still read as "broken" there.
+ * sidebar row's warning keeps treating any `null` status as broken, like
+ * `deriveLifecycleState` — an under-specified row should still read as
+ * "broken" there.
  *
  * Reactively safe: `status_error` is a plain field on the worktree — callers
  * pass the new value into the store via `loadAll`, so no subscription bug. */
@@ -429,70 +429,40 @@ export function relativeTime(unixSeconds: number, nowMs = Date.now()): string {
   return RELATIVE_TIME_FORMAT.format(Math.round(deltaSeconds / 60), "minute");
 }
 
-export type RightSlotIndicator =
-  | { kind: "running" }
-  | { kind: "attention" }
-  | { kind: "checks-failed" }
-  | { kind: "checks-running" }
-  | { kind: "conflict" }
-  | { kind: "diff"; added: number; removed: number }
-  | { kind: "sync"; ahead: number; behind: number }
-  | { kind: "none" };
+/** What a sidebar row's agent is doing: the left-hand mark, and the thing
+ * most worth a glance. `waiting` is the agent asking for you; `stopped` is a
+ * session that ended (killed, done or exited), so it can be resumed; `none`
+ * is no session at all. */
+export type AgentMark = "working" | "waiting" | "stopped" | "none";
 
-/** Picks the single highest-priority signal for a row's right slot — a
- * running Run command beats attention, which beats failed CI, which beats a
- * rebase conflict, which beats running CI, which beats diff stats, which
- * beats ahead/behind, which beats nothing. Running wins over attention
- * because it's actively in-progress feedback (the Run command is doing
- * something right now), whereas attention is a passive "come look at this
- * when you get a chance" cue. Failed CI sits just below attention: both are
- * "something needs you", but attention means an agent is blocked on input
- * right now. Running CI outranks diff stats because a diff is static
- * bookkeeping, while CI in flight is a live change worth watching for.
- * Diff stats prefer the dirty worktree's own uncommitted added/removed line
- * counts when there's anything uncommitted, falling back to the branch's
- * total lines changed vs its base otherwise — so the row always shows the
- * numbers most relevant to what's actually changed. The full breakdown
- * (conflicts, individual staged/modified/untracked counts, etc.) still
- * lives in the hover card — this only decides what's worth surfacing at a
- * glance. */
-export function rightSlotIndicator(
-  status: GitStatus | null,
-  attention: boolean,
-  running = false,
-  checks?: ChecksSummary | null,
-  /** `isMergeComplete(...)` — the same predicate the merge/rebase buttons and
-   * the Changes pane use. */
-  mergeComplete = false,
-): RightSlotIndicator {
-  if (running) return { kind: "running" };
-  if (attention) return { kind: "attention" };
-  // Once a branch is merged the worktree is just waiting to be removed, so its
-  // CI results and base-divergence advice are both stale — a squash merge
-  // leaves the branch "conflicting" with the base it already landed in. Keep
-  // the session signals above (an agent can still be running) but don't light
-  // the row up with either.
-  if (!mergeComplete && checks && checks.failed > 0) {
-    return { kind: "checks-failed" };
-  }
-  if (!status) return { kind: "none" };
-  if (!mergeComplete) {
-    if (status.conflicts_with_base) return { kind: "conflict" };
-    if (checks && checks.pending > 0) return { kind: "checks-running" };
-  }
-  const dirty = status.staged + status.modified + status.untracked;
-  if (dirty > 0 && (status.added > 0 || status.removed > 0)) {
-    return { kind: "diff", added: status.added, removed: status.removed };
-  }
-  if (dirty === 0 && (status.base_added > 0 || status.base_removed > 0)) {
-    return {
-      kind: "diff",
-      added: status.base_added,
-      removed: status.base_removed,
-    };
-  }
-  if (status.ahead > 0 || status.behind > 0) {
-    return { kind: "sync", ahead: status.ahead, behind: status.behind };
-  }
-  return { kind: "none" };
+export function agentMark(statusClass: string | undefined): AgentMark {
+  if (statusClass === "working") return "working";
+  if (statusClass === "waiting") return "waiting";
+  return statusClass ? "stopped" : "none";
+}
+
+/** The PR mark on a sidebar row's right: its number, coloured by what needs
+ * doing. Merged and closed are history, so they win over any check runs a
+ * stale poll still reports; a failure beats running checks, which beat a
+ * draft or a quiet open PR. `null` without a PR — the row's diff and sync
+ * counts live in the hover card, not here. */
+export type RowPrMark = {
+  number: number;
+  tone: "merged" | "closed" | "failed" | "running" | "draft" | "open";
+};
+
+export function rowPrMark(
+  prInfo: PrInfo | null,
+  checks: ChecksSummary | null,
+  mergeComplete: boolean,
+): RowPrMark | null {
+  if (!prInfo) return null;
+  const { number } = prInfo;
+  if (mergeComplete || prInfo.state === "merged")
+    return { number, tone: "merged" };
+  if (prInfo.state === "closed") return { number, tone: "closed" };
+  if (checks && checks.failed > 0) return { number, tone: "failed" };
+  if (checks && checks.pending > 0) return { number, tone: "running" };
+  if (prInfo.is_draft) return { number, tone: "draft" };
+  return { number, tone: "open" };
 }

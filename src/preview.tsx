@@ -22,13 +22,11 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BullSpinner } from "./components/BullSpinner";
 import { Button, type ButtonVariant } from "./components/Button";
-import { FeatureStatusIcon } from "./components/FeatureStatusIcon";
 import { Highlight } from "./components/Highlight";
 import { LassoSpinner } from "./components/LassoSpinner";
 import { PathLabel } from "./components/PathLabel";
 import { ProjectIcon } from "./components/ProjectIcon";
 import { PrPane } from "./components/PrPane";
-import { RightSlotIndicator } from "./components/RightSlotIndicator";
 import {
   BellSpinner,
   GearSpinner,
@@ -41,10 +39,7 @@ import {
 } from "./components/spinners";
 import { useStore } from "./store";
 import type { CheckRun, PrDetails, PrInfo, Worktree } from "./types";
-import type {
-  FeatureStatus,
-  RightSlotIndicator as RightSlotIndicatorValue,
-} from "./utils";
+import type {} from "./utils";
 import { wtId } from "./utils";
 
 /** Standalone gallery of corral's pure presentational components — mounted
@@ -62,33 +57,6 @@ const BUTTON_VARIANTS: ButtonVariant[] = [
   "danger",
   "ghost",
   "ghost-danger",
-];
-
-const FEATURE_STATUSES: FeatureStatus[] = [
-  "new",
-  "in-progress",
-  "committed",
-  "pr_draft",
-  "pr_open",
-  "pr_closed",
-  "merged",
-  "broken",
-];
-
-/** One example indicator per `RightSlotIndicator.kind` — see
- * `rightSlotIndicator()` in utils.ts for how a real worktree picks one. */
-const RIGHT_SLOT_INDICATORS: {
-  label: string;
-  indicator: RightSlotIndicatorValue;
-}[] = [
-  { label: "running", indicator: { kind: "running" } },
-  { label: "attention", indicator: { kind: "attention" } },
-  { label: "checks-failed", indicator: { kind: "checks-failed" } },
-  { label: "checks-running", indicator: { kind: "checks-running" } },
-  { label: "conflict", indicator: { kind: "conflict" } },
-  { label: "diff", indicator: { kind: "diff", added: 42, removed: 7 } },
-  { label: "sync", indicator: { kind: "sync", ahead: 3, behind: 1 } },
-  { label: "none", indicator: { kind: "none" } },
 ];
 
 function Section({
@@ -127,26 +95,6 @@ function CardSection({
         {children}
       </div>
     </section>
-  );
-}
-
-/** One entry in a `CardSection` — an icon plus its name, the underlying
- * icon/token, and the condition that triggers it. */
-function IconCard({
-  icon,
-  label,
-  detail,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  detail: string;
-}) {
-  return (
-    <div className="flex flex-col items-center gap-2 text-center rounded-lg border border-border bg-surface px-3.5 py-3.5">
-      <span className="flex items-center justify-center size-7">{icon}</span>
-      <span className="text-sub font-semibold">{label}</span>
-      <span className="text-caption text-muted leading-snug">{detail}</span>
-    </div>
   );
 }
 
@@ -323,17 +271,6 @@ const ANIMATED_ICONS: { label: string; icon: React.ReactNode }[] = [
   { label: "BullSpinner · existing", icon: <BullSpinner /> },
 ];
 
-const FEATURE_STATUS_DETAIL: Record<FeatureStatus, string> = {
-  new: "GitBranch · text-muted — fresh worktree, no commits yet",
-  "in-progress": "GitBranchPlus · text-muted — dirty working tree",
-  committed: "GitPullRequest · text-muted — clean tree, no PR yet",
-  pr_draft: "GitPullRequestDraft · text-muted — draft PR open on GitHub",
-  pr_open: "GitPullRequest · text-success — ready-for-review PR open",
-  pr_closed: "GitPullRequestClosed · text-danger — PR closed without merging",
-  merged: "GitMerge · text-decorative — PR merged / branch merged into base",
-  broken: "AlertTriangle · text-danger — not a git repository, safe to remove",
-};
-
 /** One example per `PathLabel` rename case — see `splitRenamedPath()`
  * (utils.ts) for how old/new are compared. */
 const PATH_LABEL_EXAMPLES: { label: string; path: string; oldPath?: string }[] =
@@ -350,22 +287,6 @@ const PATH_LABEL_EXAMPLES: { label: string; path: string; oldPath?: string }[] =
     },
     { label: "not a rename", path: "src/components/Foo.tsx" },
   ];
-
-const RIGHT_SLOT_DETAIL: Record<RightSlotIndicatorValue["kind"], string> = {
-  running:
-    "WagonWheelSpinner (turning) — a Run-tab command is active. Highest priority.",
-  attention:
-    "BellSpinner (swinging) — session waiting for input, not selected, not yet acknowledged.",
-  "checks-failed":
-    "CircleX · text-danger — open PR has failed/cancelled check runs.",
-  "checks-running":
-    "LassoSpinner (rotating) — open PR has checks still queued/running.",
-  conflict:
-    "AlertTriangle · .conflict — would conflict when rebased onto base.",
-  diff: ".stat-add / .stat-del — uncommitted diff, or base-diff if the tree is clean.",
-  sync: ".ahead / .behind — commits ahead/behind base. Lowest priority.",
-  none: "Nothing applies — no indicator shown.",
-};
 
 /** Mock worktree + PR data for the PR-page preview below. `PrPane` renders
  * from the zustand caches (and skips its fetch when `active={false}`), so
@@ -531,28 +452,6 @@ function Preview() {
           active
         </Button>
       </Section>
-
-      <CardSection title="FeatureStatusIcon">
-        {FEATURE_STATUSES.map((status) => (
-          <IconCard
-            key={status}
-            icon={<FeatureStatusIcon status={status} />}
-            label={status}
-            detail={FEATURE_STATUS_DETAIL[status]}
-          />
-        ))}
-      </CardSection>
-
-      <CardSection title="RightSlotIndicator (priority order, top wins)">
-        {RIGHT_SLOT_INDICATORS.map(({ label, indicator }) => (
-          <IconCard
-            key={label}
-            icon={<RightSlotIndicator indicator={indicator} />}
-            label={label}
-            detail={RIGHT_SLOT_DETAIL[indicator.kind]}
-          />
-        ))}
-      </CardSection>
 
       <CardSection title="Icon candidates — 'committed' (pick one)">
         <CandidateRow items={COMMITTED_CANDIDATES} />

@@ -140,35 +140,18 @@
   .wt-item.unread .wt-name {
     @apply text-text font-bold;
   }
+  /* An agent waiting on you reads a step louder than the rows around it,
+   * wherever the selection is (its amber mark says why). */
+  .wt-item.waiting .wt-name {
+    @apply text-text font-semibold;
+  }
+  /* Merged work is history: it stays listed, quieter. */
+  .wt-item.done:not(.active) .wt-name {
+    @apply text-muted;
+  }
 
   mark.match {
     @apply bg-transparent text-primary font-bold;
-  }
-
-  .mini {
-    @apply font-mono text-muted text-label;
-  }
-  .mini.ahead {
-    @apply text-primary;
-  }
-  .mini.behind {
-    @apply text-warning;
-  }
-  .mini.dirty {
-    @apply text-warning;
-  }
-  .mini.conflict {
-    @apply text-danger;
-  }
-  /* Reserve color for the row you're actually looking at — everywhere else,
-   * git-stat badges fade to the same muted gray as the rest of the row. */
-  .wt-item:not(.active) .mini.ahead,
-  .wt-item:not(.active) .mini.behind,
-  .wt-item:not(.active) .mini.dirty,
-  .wt-item:not(.active) .mini.conflict,
-  .wt-item:not(.active) .mini.stat-add,
-  .wt-item:not(.active) .mini.stat-del {
-    @apply text-muted;
   }
 
   /* Rounded-corner "border" is an inset box-shadow, not a real border. A real
