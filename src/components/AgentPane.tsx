@@ -5,13 +5,14 @@ import type { Worktree } from "../types";
 import { wtId } from "../utils";
 import { AgentControls } from "./AgentControls";
 import { Detail } from "./Detail";
+import { PaneToolbar } from "./PaneToolbar";
 import { TerminalHost } from "./TerminalHost";
 
 /** The Agent pane's own toolbar, over its terminal: what the agent is doing,
- * and the controls that act on it. Run and Setup keep theirs in their panes
- * the same way. Drawn over a terminal or a running session; a stopped
- * worktree with no terminal gets `Detail`'s briefing alone, which carries its
- * own Start/Resume. */
+ * and the controls that act on it, in the `PaneToolbar` Run and Setup use.
+ * Drawn over a terminal or a running session; a stopped worktree with no
+ * terminal gets `Detail`'s briefing alone, which carries its own
+ * Start/Resume. */
 function AgentToolbar({
   wt,
   status,
@@ -20,23 +21,25 @@ function AgentToolbar({
   status: { cls: string; label: string } | null;
 }) {
   return (
-    <div className="agent-toolbar flex h-10 shrink-0 items-center gap-2.5 border-b border-border px-3">
-      {status && (
-        <span
-          className={clsx(
-            "agent-toolbar-status min-w-0 truncate text-sub first-letter:uppercase",
-            status.cls === "working" || status.cls === "waiting"
-              ? "text-text"
-              : "text-muted",
-          )}
-        >
-          {status.label}
-        </span>
-      )}
-      <div className="ml-auto">
-        <AgentControls wt={wt} />
-      </div>
-    </div>
+    <PaneToolbar
+      className="agent-toolbar"
+      state={
+        status && (
+          <span
+            className={clsx(
+              "agent-toolbar-status min-w-0 truncate first-letter:uppercase",
+              status.cls === "working" || status.cls === "waiting"
+                ? "text-text"
+                : "text-muted",
+            )}
+          >
+            {status.label}
+          </span>
+        )
+      }
+    >
+      <AgentControls wt={wt} />
+    </PaneToolbar>
   );
 }
 

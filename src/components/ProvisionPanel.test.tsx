@@ -85,14 +85,21 @@ describe("ProvisionPanel", () => {
     expect(
       screen.getByText(/No setup command configured for corral/),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Re-run setup" })).toBeDisabled();
+    // Nothing to run: the one action is to add a command.
+    expect(
+      screen.queryByRole("button", { name: /^Run (setup|again)$/ }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add setup command" }));
+    expect(useStore.getState().projectSettingsTarget).toBe("corral");
   });
 
   it("shows a 'hasn't run' empty state with a usable Re-run before any output", () => {
     render(<ProvisionPanel wt={wt} />);
     expect(screen.getByText("Setup hasn't run")).toBeInTheDocument();
     expect(screen.getByText(/No setup output yet/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Re-run setup" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: /^Run (setup|again)$/ }),
+    ).toBeEnabled();
   });
 
   it("reattaches retained backend output on mount", async () => {
@@ -145,6 +152,20 @@ describe("ProvisionPanel", () => {
     expect(screen.queryByText(/No setup output yet/)).not.toBeInTheDocument();
   });
 
+  it("names the setup command in its toolbar", async () => {
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "get_project_settings"
+        ? Promise.resolve({ setup_command: "pnpm install", copy_globs: [] })
+        : Promise.resolve(undefined),
+    );
+    const { container } = render(<ProvisionPanel wt={wt} />);
+    await waitFor(() =>
+      expect(container.querySelector(".pane-state")).toHaveTextContent(
+        "Setup hasn't run · pnpm install",
+      ),
+    );
+  });
+
   it("labels a failed setup with its exit code", () => {
     useStore.setState({
       provisioning: new Map([
@@ -155,7 +176,7 @@ describe("ProvisionPanel", () => {
       ]),
     });
     render(<ProvisionPanel wt={wt} />);
-    expect(screen.getByText("Setup went down (exit 1)")).toBeInTheDocument();
+    expect(screen.getByText("Setup failed (exit 1)")).toBeInTheDocument();
     expect(screen.getByTestId("provision-terminal")).toBeInTheDocument();
   });
 
@@ -163,7 +184,7 @@ describe("ProvisionPanel", () => {
     // A spawn that failed is replaced by a synthetic failed run, and its
     // message is lost with it if the exit event never lands (a reload after
     // it fired). The empty entry that's left must settle as "outcome
-    // unknown" — never as "went down (exit ?)", a failure that may not have
+    // unknown" — never as "failed (exit ?)", a failure that may not have
     // happened.
     useStore.setState({
       provisioning: new Map([
@@ -182,7 +203,7 @@ describe("ProvisionPanel", () => {
 
     await waitFor(() =>
       expect(
-        screen.getByText("Setup finished — outcome unknown"),
+        screen.getByText("Setup ended, outcome unknown"),
       ).toBeInTheDocument(),
     );
     expect(screen.queryByText(/went down/)).not.toBeInTheDocument();
@@ -220,7 +241,9 @@ describe("ProvisionPanel", () => {
     );
     render(<ProvisionPanel wt={wt} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Re-run setup" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^Run (setup|again)$/ }),
+    );
 
     expect(invoke).toHaveBeenCalledWith("rerun_provision", {
       project: "corral",
@@ -245,7 +268,9 @@ describe("ProvisionPanel", () => {
     );
     render(<ProvisionPanel wt={wt} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Re-run setup" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^Run (setup|again)$/ }),
+    );
 
     await waitFor(() =>
       expect(useStore.getState().toasts).toEqual([
