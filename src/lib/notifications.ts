@@ -95,7 +95,12 @@ export function resetDockBadgeForTests(): void {
  * the badge is exactly "a notification went out and you haven't been back to
  * the app since". The popup can be switched off (`notifications_enabled`)
  * while the badge stays on (its own `dock_badge_enabled`), which is why the
- * badge is recorded even when the popup isn't sent. */
+ * badge is recorded even when the popup isn't sent.
+ *
+ * This is the raw single-post path — **everything about an agent goes through
+ * `alertWorktree` instead**, which collapses a burst onto one banner. Calling
+ * this directly for an agent would stack a second banner beside the one the
+ * latch is managing, so it stays exported only for one-off callers and tests. */
 export function notify(title: string, body: string): void {
   markNotified();
   if (!useStore.getState().settings.notifications_enabled) return;
@@ -426,9 +431,11 @@ export function armAlertRearm(id: string, delayMs: number): void {
  * One worktree can produce several alerts in a row — most often the
  * `Stop`-then-idle pair, sometimes an exit arriving right after a waiting
  * transition. Each is a separate, legitimate event, but hearing about all of
- * them is noise. So the first one sounds and posts; every further one for
- * that worktree rewrites the same banner in place, silently, keeping both the
- * original headline and the worktree name so it still says what it's about.
+ * them is noise. So the first one for a worktree you aren't looking at sounds
+ * and posts; every further one rewrites the same banner in place, silently,
+ * keeping both the original headline and the worktree name so it still says
+ * what it's about. (A worktree you *are* watching — focused, and the one
+ * selected — gets neither, since its sidebar row is already the alert.)
  * Everything opens up again once you've focused the app and then looked away
  * (`resetAllAlertLatches`), once a new turn has started
  * (`armAlertRearm`), or for a different worktree.

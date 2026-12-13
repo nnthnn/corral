@@ -100,6 +100,10 @@ pub fn send_notification(
     // banner rather than stack a new one. Only Linux has it: on macOS the
     // plain (non-`preview-macos-un`) notify-rust path has no replaceable
     // notifications at all, which is why `key` comes back `None` there.
+    // Ids are the daemon's `u32`; the frontend only ever hands back a string
+    // this command produced, so an unparseable one can only be a stale/buggy
+    // caller and is deliberately ignored (the alert posts as a new banner)
+    // rather than failing the whole notification.
     #[cfg(target_os = "linux")]
     if let Some(key) = replace_key.as_deref().and_then(|k| k.parse::<u32>().ok()) {
         notification.id(key);
