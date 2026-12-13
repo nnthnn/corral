@@ -110,7 +110,11 @@ export function Tooltip({
             {...getFloatingProps()}
             style={floatingStyles}
             className={clsx(
-              "tooltip z-[100] max-w-64 py-1 px-2 rounded-sm",
+              // `overflow-wrap: anywhere` so an unbreakable label (a long
+              // file path in "Copy path: …") wraps inside the 16rem cap
+              // instead of running out of the tooltip. Labels with spaces
+              // break at spaces as before.
+              "tooltip z-[100] max-w-64 py-1 px-2 rounded-sm [overflow-wrap:anywhere]",
               "bg-surface-2 text-text text-label font-medium leading-snug",
               "shadow-[0_2px_8px_rgba(0,0,0,0.45)] select-none pointer-events-none",
             )}

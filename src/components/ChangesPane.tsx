@@ -2,6 +2,9 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import clsx from "clsx";
 import {
   AlertTriangle,
+  ArrowUpFromLine,
+  Check,
+  CircleDot,
   ExternalLink,
   MessageSquare,
   ScanSearch,
@@ -15,10 +18,10 @@ import { resolvePr } from "../lib/pr";
 import { askAgentToReview, findingCount } from "../lib/review";
 import { showError } from "../lib/toasts";
 import { currentWt, useStore } from "../store";
-import type { ChangedFile, PrInfo, Worktree } from "../types";
+import type { ChangedFile, Worktree } from "../types";
 import { isMergeComplete, wtId } from "../utils";
 import { Button } from "./Button";
-import { ChangeStat, SyncIcon } from "./ChangeStatusBadges";
+import { ChangeStat } from "./ChangeStatusBadges";
 import { CopyPathMenu } from "./CopyPathMenu";
 import { FileTree } from "./FileTree";
 import { useMergeButtonContent } from "./MergeButton";
@@ -44,16 +47,18 @@ function CheckIcon() {
   );
 }
 
-/** Three-part Changes header: PR controls at the left, the merge/status note
- * in the remaining space, and the git actions pinned to the right. */
+/** The Changes header: the git actions on one row (Review and Rebase at the
+ * left, the merge/PR action pinned right), and the merge action's note, when
+ * there is one, on its own line below. The note says why a merge is held
+ * ("Waiting on checks…"), so it gets room to be read rather than a truncated
+ * label squeezed between the buttons. The PR's own links live on the summary
+ * row below the tabs. */
 function ChangesHeaderActions({
   wt,
   base,
-  prInfo,
 }: {
   wt: Worktree;
   base: string | null | undefined;
-  prInfo: PrInfo | null;
 }) {
   const { note, action } = useMergeButtonContent(wt);
   const reviewId = wtId(wt);
@@ -70,42 +75,12 @@ function ChangesHeaderActions({
 
   return (
     <>
-      {prInfo && (
-        <div className="changes-pr-controls flex items-center gap-0.5 shrink-0">
-          <Tooltip label={`Open PR #${prInfo.number} tab`}>
-            <Button
-              variant="ghost"
-              onClick={() => useStore.setState({ activeTab: "pr" })}
-            >
-              PR #{prInfo.number}
-            </Button>
-          </Tooltip>
-          <Tooltip label="Open PR in browser">
-            <Button
-              variant="ghost"
-              icon
-              aria-label="Open PR in browser"
-              onClick={() => openUrl(prInfo.url)}
-            >
-              <ExternalLink size={16} />
-            </Button>
-          </Tooltip>
-        </div>
-      )}
-      <div className="changes-action-note flex-1 min-w-0">
-        {note && (
-          <Tooltip label={note}>
-            <span className="block truncate text-muted text-label">{note}</span>
-          </Tooltip>
-        )}
-      </div>
-      <div className="changes-action-buttons flex items-center gap-1.5 shrink-0">
+      <div className="changes-action-buttons flex min-h-8 items-center gap-1.5">
         {hasWork && (
           <Tooltip
             label={reviewing ? "Sending review request…" : "Code review"}
           >
             <Button
-              variant="ghost"
               disabled={reviewing}
               className="gap-1.5 px-2.5 py-1.5 text-sub"
               onClick={() => askAgentToReview(wt)}
@@ -116,9 +91,107 @@ function ChangesHeaderActions({
           </Tooltip>
         )}
         <RebaseButton wt={wt} mode="chat" base={base} />
-        {action}
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {action}
+        </div>
       </div>
+      {note && (
+        <p className="changes-action-note m-0 text-sub leading-snug text-muted">
+          {note}
+        </p>
+      )}
     </>
+  );
+}
+
+/** How the list groups a changed file: what's left to do with it, most
+ * urgent first. A file with working-tree edits is "uncommitted" whatever its
+ * committed copy's state, since those edits are the part still to commit. */
+type ChangeGroup = "conflict" | "uncommitted" | "unpushed" | "pushed";
+
+const GROUP_ORDER: ChangeGroup[] = [
+  "conflict",
+  "uncommitted",
+  "unpushed",
+  "pushed",
+];
+
+export function changeGroup(f: ChangedFile): ChangeGroup {
+  if (f.status === "conflict") return "conflict";
+  if (f.dirty || f.sync_state === "uncommitted") return "uncommitted";
+  return f.sync_state === "committed" ? "unpushed" : "pushed";
+}
+
+/** A group's heading. With no remote, "committed" is as far as a file can
+ * go, so calling it "not pushed" would name a step that doesn't exist. */
+function groupLabel(group: ChangeGroup, hasRemote: boolean): string {
+  switch (group) {
+    case "conflict":
+      return "Conflicts";
+    case "uncommitted":
+      return "Uncommitted";
+    case "unpushed":
+      return hasRemote ? "Not pushed" : "Committed";
+    case "pushed":
+      return "Pushed";
+  }
+}
+
+/** Each heading leads with an icon in its tone, so a group reads as a
+ * heading at a glance rather than as one more row of text: "Not pushed" in
+ * plain text colour looked just like the file names under it. */
+const GROUP_ICON: Record<ChangeGroup, typeof AlertTriangle> = {
+  conflict: AlertTriangle,
+  uncommitted: CircleDot,
+  unpushed: ArrowUpFromLine,
+  pushed: Check,
+};
+
+const GROUP_TONE: Record<ChangeGroup, string> = {
+  conflict: "text-danger",
+  uncommitted: "text-warning",
+  unpushed: "text-text",
+  pushed: "text-muted",
+};
+
+/** A row's path, file name first, then its folder muted. The folder gives
+ * up space first, and from the *left*: its last segment (the file's own
+ * parent) is the last part of it to truncate, since that's what tells
+ * `route/a/get.py` from `route/b/get.py`, and an end-truncated folder
+ * ("something/el…") would cut exactly that. The row's `title` still has the
+ * whole path. A rename keeps `PathLabel`'s old → new form. */
+function RowPath({ f }: { f: ChangedFile }) {
+  if (f.old_path) return <PathLabel path={f.path} oldPath={f.old_path} />;
+  const slash = f.path.lastIndexOf("/");
+  const name = slash === -1 ? f.path : f.path.slice(slash + 1);
+  const dir = slash === -1 ? "" : f.path.slice(0, slash);
+  const parentAt = dir.lastIndexOf("/");
+  const dirHead = parentAt === -1 ? "" : dir.slice(0, parentAt + 1);
+  const parent = dir.slice(parentAt + 1);
+  return (
+    <span className="flex min-w-0 items-baseline gap-1.5">
+      {/* The name keeps its full width (the folder gives way first), up to
+          three quarters of the row: past that it truncates too, so a name
+          longer than the pane can't push the row's stats and hover actions
+          out of it. */}
+      <span className="max-w-[75%] shrink-0 overflow-hidden text-ellipsis whitespace-nowrap">
+        {name}
+      </span>
+      {dir && (
+        <span className="flex min-w-0 overflow-hidden font-sans text-[11.5px] text-muted">
+          {/* The head gives way twenty times faster than the parent, so the
+              parent only truncates once the head is gone. */}
+          {dirHead && (
+            <span className="min-w-0 shrink-[20] overflow-hidden text-ellipsis whitespace-nowrap">
+              {dirHead}
+            </span>
+          )}
+          <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+            {parent}
+          </span>
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -153,9 +226,15 @@ export function ChangesPane() {
     }),
     { added: 0, removed: 0 },
   );
-  /** Files left unmerged by a merge/rebase — must be resolved before the
-   * branch can move on, so they get a distinct warning above the list. */
-  const conflictCount = files.filter((f) => f.status === "conflict").length;
+  /** The list, grouped by what's left to do with each file (`changeGroup`),
+   * in the order to deal with it; empty groups are left out. Files keep the
+   * backend's path order within a group. Conflicts lead, in their own red
+   * group, in place of the banner that used to sit above the list. */
+  const groups = GROUP_ORDER.map((group) => ({
+    group,
+    files: files.filter((f) => changeGroup(f) === group),
+  })).filter((g) => g.files.length > 0);
+  const hasRemote = wt?.status?.has_remote ?? false;
   /** Path of the file whose discard confirmation is currently open. */
   const [revertPath, setRevertPath] = useState<string | null>(null);
   const [reverting, setReverting] = useState(false);
@@ -236,75 +315,92 @@ export function ChangesPane() {
         />
       )}
       <header
-        className="changes-actions flex items-center gap-2 py-2 px-4 h-12 border-b border-border"
+        className="changes-actions flex min-h-12 flex-col justify-center gap-1.5 py-2 px-4 border-b border-border"
         data-tauri-drag-region
       >
-        {wt && <ChangesHeaderActions wt={wt} base={base} prInfo={prInfo} />}
+        {wt && <ChangesHeaderActions wt={wt} base={base} />}
       </header>
-      <div className="changes-head flex items-center gap-3 py-2 px-4 border-b border-border">
-        <nav
-          className="changes-panel-tabs flex gap-0.5 rounded-lg bg-bg p-0.5"
-          aria-label="Panel"
+      {/* Underlined tabs, the center pane's `.tab` look, so the two tab
+          rows read as one system. */}
+      <nav
+        className="changes-panel-tabs flex items-end gap-1 px-3 pt-2 border-b border-border"
+        aria-label="Panel"
+      >
+        <button
+          type="button"
+          className={clsx(
+            "tab px-4 py-1.5 text-sub",
+            panelTab === "changes" && "active",
+          )}
+          onClick={() => switchPanelTab("changes")}
         >
-          <button
-            type="button"
-            className={clsx(
-              "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-4 py-2 text-sub font-medium transition-colors duration-150",
-              panelTab === "changes"
-                ? "bg-surface-2 text-text shadow-sm"
-                : "text-muted hover:text-text",
-            )}
-            onClick={() => switchPanelTab("changes")}
-          >
-            Changes
-            {wt && files.length > 0 && (
-              <span className="changes-tab-count inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-text/15 px-1.5 font-mono text-[10px] font-semibold leading-none text-text/80">
-                {files.length}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            className={clsx(
-              "inline-flex cursor-pointer items-center justify-center rounded-md px-4 py-2 text-sub font-medium transition-colors duration-150",
-              panelTab === "files"
-                ? "bg-surface-2 text-text shadow-sm"
-                : "text-muted hover:text-text",
-            )}
-            onClick={() => switchPanelTab("files")}
-          >
-            Files
-          </button>
-        </nav>
-        {/* The base + line totals used to be their own band under the tabs;
-         * folding them into this row drops a whole horizontal stripe of chrome
-         * above the file list. Still only on the Changes tab — "vs main" means
-         * nothing over a Files listing. */}
-        {panelTab === "changes" && wt && (
-          <div className="changes-summary ml-auto flex items-center gap-2.5 min-w-0 font-mono text-label">
-            <span className="changes-base whitespace-nowrap normal-case tracking-normal opacity-50 truncate">
-              {base ? `vs ${base}` : "working tree"}
+          Changes
+          {wt && files.length > 0 && (
+            <span className="changes-tab-count font-mono text-label font-normal text-muted">
+              {files.length}
             </span>
-            {files.length > 0 && (
-              <span
-                className="changes-total flex gap-1.5 whitespace-nowrap"
-                title={`Total lines changed across ${files.length} file${
-                  files.length === 1 ? "" : "s"
-                }${base ? ` vs ${base}` : ""} — committed and uncommitted`}
-              >
-                <ChangeStat file={totals} />
-              </span>
-            )}
-          </div>
-        )}
-      </div>
-      {panelTab === "changes" && conflictCount > 0 && (
-        <div className="changes-conflict-note flex items-center gap-1.5 px-4 py-1.5 border-b border-border text-label text-danger bg-danger/10">
-          <AlertTriangle size={12} className="flex-none" />
-          <span>
-            {conflictCount} conflict{conflictCount === 1 ? "" : "s"} — resolve
-            before continuing
+          )}
+        </button>
+        <button
+          type="button"
+          className={clsx(
+            "tab px-4 py-1.5 text-sub",
+            panelTab === "files" && "active",
+          )}
+          onClick={() => switchPanelTab("files")}
+        >
+          Files
+        </button>
+      </nav>
+      {/* The branch summary gets a row of its own (it used to share the tab
+          row and truncated to "vs m…"), with the PR's links at its end.
+          Changes tab only: "vs main" means nothing over a Files listing. */}
+      {panelTab === "changes" && wt && (
+        <div className="changes-summary flex min-h-9 items-center gap-2 px-4 py-1.5 border-b border-border text-sub text-muted">
+          {files.length > 0 && (
+            <span className="min-w-0 truncate">
+              {`${files.length} ${files.length === 1 ? "file" : "files"}`}
+            </span>
+          )}
+          {/* The base keeps its width before the file count does: at the
+              pane's narrowest, "vs main" says more than "4 files". */}
+          <span className="changes-base shrink-0 whitespace-nowrap">
+            {base ? `vs ${base}` : "working tree"}
           </span>
+          {files.length > 0 && (
+            <span
+              className="changes-total flex gap-1 whitespace-nowrap font-mono text-label"
+              title={`Total lines changed across ${files.length} file${
+                files.length === 1 ? "" : "s"
+              }${base ? ` vs ${base}` : ""}, committed and uncommitted`}
+            >
+              <ChangeStat file={totals} />
+            </span>
+          )}
+          {prInfo && (
+            <div className="changes-pr-controls ml-auto flex shrink-0 items-center gap-0.5">
+              <Tooltip label={`Open PR #${prInfo.number} tab`}>
+                <Button
+                  variant="ghost"
+                  className="h-7 px-1.5 font-mono text-label"
+                  onClick={() => useStore.setState({ activeTab: "pr" })}
+                >
+                  PR #{prInfo.number}
+                </Button>
+              </Tooltip>
+              <Tooltip label="Open PR in browser">
+                <Button
+                  variant="ghost"
+                  icon
+                  className="size-7"
+                  aria-label="Open PR in browser"
+                  onClick={() => openUrl(prInfo.url)}
+                >
+                  <ExternalLink size={13} />
+                </Button>
+              </Tooltip>
+            </div>
+          )}
         </div>
       )}
       <div className="changes-list flex-1 overflow-y-auto p-2 min-h-0">
@@ -319,140 +415,198 @@ export function ChangesPane() {
               </div>
             )}
             {wt &&
-              files.map((f) => (
-                // biome-ignore lint/a11y/useSemanticElements: nests the real copy <button> below, invalid inside a <button>
-                <div
-                  key={f.path}
-                  className={clsx(
-                    "change group w-full flex items-center gap-2 py-1 px-1.5 rounded-md hover:bg-surface-2 cursor-pointer",
-                    f.path === openPath &&
-                      "bg-surface-2 ring-1 ring-inset ring-primary/50",
-                  )}
-                  aria-current={f.path === openPath ? "true" : undefined}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => openRowDiff(f)}
-                  onKeyDown={(e) => {
-                    // Ignore keys bubbled from the nested copy/discard
-                    // buttons — otherwise our preventDefault() cancels their
-                    // Enter/Space activation.
-                    if (e.target !== e.currentTarget) return;
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      openRowDiff(f);
-                    }
-                  }}
+              groups.map(({ group, files: groupFiles }) => (
+                <section
+                  key={group}
+                  // A hairline between groups, so where one ends is plain
+                  // even when two headings share a colour.
+                  className="changes-group mb-2 border-border border-t pt-2 first:border-t-0 first:pt-0 last:mb-0"
+                  aria-label={groupLabel(group, hasRemote)}
                 >
-                  <span
+                  <h3
                     className={clsx(
-                      "change-path flex-1 min-w-0 font-mono text-caption",
-                      f.status === "conflict" && "text-danger",
+                      "changes-group-head m-0 flex items-center gap-1.5 px-1.5 py-1 text-label font-semibold uppercase tracking-wide",
+                      GROUP_TONE[group],
                     )}
-                    title={f.old_path ? `${f.old_path} → ${f.path}` : f.path}
                   >
-                    <PathLabel path={f.path} oldPath={f.old_path} />
-                  </span>
-                  {/* Review-comment marker: always visible (not in the
+                    {(() => {
+                      const Icon = GROUP_ICON[group];
+                      return (
+                        <Icon size={12} className="flex-none" aria-hidden />
+                      );
+                    })()}
+                    {groupLabel(group, hasRemote)}
+                    <span className="font-mono font-normal text-muted">
+                      {groupFiles.length}
+                    </span>
+                    {group === "conflict" && (
+                      <span className="font-normal normal-case tracking-normal text-muted">
+                        Resolve before continuing.
+                      </span>
+                    )}
+                  </h3>
+                  {groupFiles.map((f) => (
+                    // biome-ignore lint/a11y/useSemanticElements: nests the real copy <button> below, invalid inside a <button>
+                    <div
+                      key={f.path}
+                      className={clsx(
+                        "change group w-full flex items-center gap-2 py-1 px-1.5 rounded-md hover:bg-surface-2 cursor-pointer",
+                        f.path === openPath &&
+                          "bg-surface-2 ring-1 ring-inset ring-primary/50",
+                      )}
+                      aria-current={f.path === openPath ? "true" : undefined}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openRowDiff(f)}
+                      onKeyDown={(e) => {
+                        // Ignore keys bubbled from the nested copy/discard
+                        // buttons — otherwise our preventDefault() cancels their
+                        // Enter/Space activation.
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          openRowDiff(f);
+                        }
+                      }}
+                    >
+                      <span
+                        className={clsx(
+                          "change-path flex-1 min-w-0 font-mono text-caption",
+                          f.status === "conflict" && "text-danger",
+                        )}
+                        title={
+                          f.old_path ? `${f.old_path} → ${f.path}` : f.path
+                        }
+                      >
+                        <RowPath f={f} />
+                      </span>
+                      {/* Review-comment marker: always visible (not in the
                       hover-revealed slot) so a file with comments is obvious
                       at a glance. */}
-                  {findingsForWt &&
-                    (() => {
-                      const comments = findingCount(
-                        findingsForWt,
-                        f.path,
-                        dismissedForWt,
-                      );
-                      return comments ? (
-                        <span
-                          className="change-comments flex-none text-text/80"
-                          title={`${comments} review comment${comments === 1 ? "" : "s"}`}
-                          aria-label={`${comments} review comment${comments === 1 ? "" : "s"}`}
-                          role="img"
-                        >
-                          <MessageSquare size={12} />
-                        </span>
-                      ) : null;
-                    })()}
-                  <span className="change-slot grid flex-none justify-items-end items-center">
-                    {!merged && revertPath === f.path ? (
-                      <span className="change-revert col-start-1 row-start-1 flex items-center gap-1.5 rounded-md border border-border bg-surface-2 pl-2 pr-1 py-0.5 shadow-sm">
-                        <span className="text-caption text-muted whitespace-nowrap">
-                          Discard changes?
-                        </span>
-                        <Button
-                          variant="ghost"
-                          className="h-6 px-1.5 text-label"
-                          disabled={reverting}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setRevertPath(null);
-                          }}
-                        >
-                          Cancel
-                        </Button>
-                        <Button
-                          variant="danger"
-                          className="h-6 px-2 text-label"
-                          disabled={reverting}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void confirmRevert(f);
-                          }}
-                        >
-                          Discard
-                        </Button>
-                      </span>
-                    ) : (
-                      <>
-                        {/* Stat layer. `invisible` (not a fading opacity) so it
+                      {findingsForWt &&
+                        (() => {
+                          const comments = findingCount(
+                            findingsForWt,
+                            f.path,
+                            dismissedForWt,
+                          );
+                          return comments ? (
+                            <span
+                              className="change-comments flex-none text-text/80"
+                              title={`${comments} review comment${comments === 1 ? "" : "s"}`}
+                              aria-label={`${comments} review comment${comments === 1 ? "" : "s"}`}
+                              role="img"
+                            >
+                              <span className="inline-flex items-center gap-1 font-mono text-label">
+                                <MessageSquare size={12} />
+                                {comments}
+                              </span>
+                            </span>
+                          ) : null;
+                        })()}
+                      {/* A file can be in two states at once: committed but
+                          not pushed, *and* edited again since. It's listed
+                          once, under the more urgent group (Uncommitted), and
+                          carries the other state here, so listing it in both
+                          groups doesn't make the counts add up to more files
+                          than there are. Without a remote, "committed" is as
+                          far as it goes, so there's nothing extra to say. */}
+                      {hasRemote &&
+                        group === "uncommitted" &&
+                        f.status !== "conflict" &&
+                        f.sync_state === "committed" && (
+                          <span
+                            className="change-also-unpushed flex-none text-text/80"
+                            title="Also has commits that aren't pushed yet"
+                            aria-label="Also has commits that aren't pushed yet"
+                            role="img"
+                          >
+                            <ArrowUpFromLine size={12} />
+                          </span>
+                        )}
+                      <span className="change-slot grid flex-none justify-items-end items-center">
+                        {!merged && revertPath === f.path ? (
+                          <span className="change-revert col-start-1 row-start-1 flex items-center gap-1.5 rounded-md border border-border bg-surface-2 pl-2 pr-1 py-0.5 shadow-sm">
+                            <span className="text-caption text-muted whitespace-nowrap">
+                              Discard changes?
+                            </span>
+                            <Button
+                              variant="ghost"
+                              className="h-6 px-1.5 text-label"
+                              disabled={reverting}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRevertPath(null);
+                              }}
+                            >
+                              Cancel
+                            </Button>
+                            <Button
+                              variant="danger"
+                              className="h-6 px-2 text-label"
+                              disabled={reverting}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void confirmRevert(f);
+                              }}
+                            >
+                              Discard
+                            </Button>
+                          </span>
+                        ) : (
+                          <>
+                            {/* Stat layer. `invisible` (not a fading opacity) so it
                             is fully gone — layout, paint and hit-testing — the
                             moment the actions show; two stacked layers that
                             both still paint is what made the sync icon and the
                             discard icon collide. `group-focus-within` keeps a
                             keyboard user's tab into this row from showing no
                             actions at all. */}
-                        <span className="change-stat-layer col-start-1 row-start-1 flex items-center gap-1 whitespace-nowrap group-hover:invisible group-focus-within:invisible">
-                          <span className="change-stat flex flex-none gap-1.5 whitespace-nowrap font-mono text-label">
-                            <ChangeStat file={f} />
-                          </span>
-                          {f.status === "conflict" ? (
-                            <span
-                              role="img"
-                              aria-label="Merge conflict — resolve before continuing"
-                              className="change-conflict flex-none text-danger"
-                            >
-                              <AlertTriangle size={12} />
+                            <span className="change-stat-layer col-start-1 row-start-1 flex items-center gap-1 whitespace-nowrap group-hover:invisible group-focus-within:invisible">
+                              <span className="change-stat flex flex-none gap-1.5 whitespace-nowrap font-mono text-label">
+                                <ChangeStat file={f} />
+                              </span>
+                              {/* The group says where the file stands, so the row
+                              no longer needs the sync icon; a conflict keeps
+                              its marker, as the most urgent state. */}
+                              {f.status === "conflict" && (
+                                <span
+                                  role="img"
+                                  aria-label="Merge conflict: resolve before continuing"
+                                  className="change-conflict flex-none text-danger"
+                                >
+                                  <AlertTriangle size={12} />
+                                </span>
+                              )}
                             </span>
-                          ) : (
-                            <SyncIcon state={f.sync_state} dirty={f.dirty} />
-                          )}
-                        </span>
-                        {/* Action layer, the mirror of the stat layer above:
+                            {/* Action layer, the mirror of the stat layer above:
                             readable space, not a hover overlay. */}
-                        <span className="change-action-layer col-start-1 row-start-1 flex items-center gap-1 invisible group-hover:visible group-focus-within:visible">
-                          <CopyPathMenu wt={wt} path={f.path} />
-                          {!merged && f.dirty && (
-                            <Tooltip label={`Discard changes: ${f.path}`}>
-                              <Button
-                                variant="ghost-danger"
-                                square
-                                className="size-6"
-                                aria-label={`Discard changes: ${f.path}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  e.preventDefault();
-                                  setRevertPath(f.path);
-                                }}
-                              >
-                                <Undo2 size={13} />
-                              </Button>
-                            </Tooltip>
-                          )}
-                        </span>
-                      </>
-                    )}
-                  </span>
-                </div>
+                            <span className="change-action-layer col-start-1 row-start-1 flex items-center gap-1 invisible group-hover:visible group-focus-within:visible">
+                              <CopyPathMenu wt={wt} path={f.path} />
+                              {!merged && f.dirty && (
+                                <Tooltip label={`Discard changes: ${f.path}`}>
+                                  <Button
+                                    variant="ghost-danger"
+                                    square
+                                    className="size-6"
+                                    aria-label={`Discard changes: ${f.path}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      e.preventDefault();
+                                      setRevertPath(f.path);
+                                    }}
+                                  >
+                                    <Undo2 size={13} />
+                                  </Button>
+                                </Tooltip>
+                              )}
+                            </span>
+                          </>
+                        )}
+                      </span>
+                    </div>
+                  ))}
+                </section>
               ))}
           </>
         ) : (

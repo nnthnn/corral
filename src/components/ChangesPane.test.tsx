@@ -138,6 +138,8 @@ describe("ChangesPane", () => {
       // Only src/cli.rs is flagged, not README.md.
       expect(flagged).toHaveLength(1);
       expect(screen.getByLabelText("1 review comment")).toBeInTheDocument();
+      // The count is shown, not just a marker.
+      expect(flagged[0].textContent).toBe("1");
       // The marker must NOT live in the hover-revealed widget slot (which
       // fades out on hover) — it stays visible so a commented file is
       // spotted without hovering each row.
@@ -844,12 +846,12 @@ describe("ChangesPane", () => {
     expect(screen.getAllByText("-1")).toHaveLength(2);
     expect(
       screen.getByTitle(
-        "Total lines changed across 2 files vs main — committed and uncommitted",
+        "Total lines changed across 2 files vs main, committed and uncommitted",
       ),
     ).toBeInTheDocument();
   });
 
-  it("warns about conflicted files at the top and replaces the sync icon", () => {
+  it("leads with a Conflicts group and marks the conflicted row", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
@@ -870,13 +872,14 @@ describe("ChangesPane", () => {
       },
     });
     render(<ChangesPane />);
+    const group = screen.getByRole("region", { name: "Conflicts" });
     expect(
-      screen.getByText("1 conflict — resolve before continuing"),
+      within(group).getByText("Resolve before continuing."),
     ).toBeInTheDocument();
     expect(
-      screen.getByLabelText("Merge conflict — resolve before continuing"),
+      within(group).getByLabelText("Merge conflict: resolve before continuing"),
     ).toBeInTheDocument();
-    // The conflict marker takes the sync icon's place in the row.
+    // The group says where a file stands; rows carry no sync icon.
     expect(document.querySelector(".change-sync")).toBeNull();
   });
 
@@ -1091,7 +1094,7 @@ describe("ChangesPane PR button", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("lays out PR controls, the blocked-checks note, then actions", () => {
+  it("puts the actions first, the blocked-checks note under them, and the PR links on the summary row", () => {
     const remoteWt: Worktree = {
       ...wt,
       status: {
@@ -1138,17 +1141,205 @@ describe("ChangesPane PR button", () => {
     render(<ChangesPane />);
     const header = document.querySelector(".changes-actions");
     expect(header).not.toBeNull();
-    const groups = Array.from(header?.children ?? []);
-    expect(groups).toHaveLength(3);
-    expect(groups[0].className).toContain("changes-pr-controls");
-    expect(groups[1].className).toContain("changes-action-note");
-    expect(groups[2].className).toContain("changes-action-buttons");
+    const rows = Array.from(header?.children ?? []);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].className).toContain("changes-action-buttons");
+    expect(rows[1].className).toContain("changes-action-note");
+    // The note is read in full on its own line, not truncated between buttons.
+    expect(rows[1].textContent).toBe("Waiting on checks…");
+    // The PR's links moved down to the summary row.
+    expect(header?.textContent).not.toContain("PR #7");
+    const summary = document.querySelector(".changes-summary");
+    expect(
+      summary?.querySelector(".changes-pr-controls")?.textContent,
+    ).toContain("PR #7");
+  });
 
-    const text = header?.textContent ?? "";
-    const prAt = text.indexOf("PR #7");
-    const noteAt = text.indexOf("Waiting on checks…");
-    expect(prAt).toBeGreaterThanOrEqual(0);
-    expect(noteAt).toBeGreaterThanOrEqual(0);
-    expect(prAt).toBeLessThan(noteAt);
+  const file = (
+    path: string,
+    sync_state: "uncommitted" | "committed" | "pushed",
+    dirty: boolean,
+  ) => ({
+    path,
+    status: "modified" as const,
+    old_path: null,
+    staged: false,
+    sync_state,
+    dirty,
+    added: 1,
+    removed: 0,
+  });
+
+  it("groups files by what is left to do with them, in that order", () => {
+    const remoteWt: Worktree = {
+      ...wt,
+      status: {
+        branch: "feat/hulling",
+        ahead: 0,
+        behind: 0,
+        staged: 0,
+        modified: 1,
+        untracked: 0,
+        added: 0,
+        removed: 0,
+        conflicts: 0,
+        commits_ahead_of_base: 2,
+        merged_into_base: false,
+        conflicts_with_base: false,
+        has_remote: true,
+        last_commit_message: "",
+        last_commit_time: 0,
+        base_added: 0,
+        base_removed: 0,
+      },
+    };
+    useStore.setState({
+      worktrees: [remoteWt],
+      selectedId: "corral/hulling",
+      changes: {
+        base: "main",
+        files: [
+          file("a/pushed.rs", "pushed", false),
+          file("a/local.rs", "committed", false),
+          file("a/new.rs", "uncommitted", true),
+          // Pushed, then edited again: the edits are what's left to commit.
+          file("a/edited.rs", "pushed", true),
+        ],
+      },
+    });
+    render(<ChangesPane />);
+    const groups = screen
+      .getAllByRole("region")
+      .map((g) => g.getAttribute("aria-label"));
+    expect(groups).toEqual(["Uncommitted", "Not pushed", "Pushed"]);
+    const uncommitted = screen.getByRole("region", { name: "Uncommitted" });
+    expect(within(uncommitted).getByText("new.rs")).toBeInTheDocument();
+    expect(within(uncommitted).getByText("edited.rs")).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("region", { name: "Not pushed" })).getByText(
+        "local.rs",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("marks an uncommitted file that also has unpushed commits, listing it once", () => {
+    const remoteWt: Worktree = {
+      ...wt,
+      status: {
+        branch: "feat/hulling",
+        ahead: 1,
+        behind: 0,
+        staged: 0,
+        modified: 1,
+        untracked: 0,
+        added: 0,
+        removed: 0,
+        conflicts: 0,
+        commits_ahead_of_base: 1,
+        merged_into_base: false,
+        conflicts_with_base: false,
+        has_remote: true,
+        last_commit_message: "",
+        last_commit_time: 0,
+        base_added: 0,
+        base_removed: 0,
+      },
+    };
+    useStore.setState({
+      worktrees: [remoteWt],
+      selectedId: "corral/hulling",
+      changes: {
+        base: "main",
+        files: [
+          file("a/both.rs", "committed", true),
+          file("a/fresh.rs", "uncommitted", true),
+        ],
+      },
+    });
+    render(<ChangesPane />);
+    expect(screen.getAllByText("both.rs")).toHaveLength(1);
+    const uncommitted = screen.getByRole("region", { name: "Uncommitted" });
+    expect(
+      within(uncommitted).getAllByLabelText(
+        "Also has commits that aren't pushed yet",
+      ),
+    ).toHaveLength(1);
+    expect(screen.queryByRole("region", { name: "Not pushed" })).toBeNull();
+  });
+
+  it("calls committed files Committed when there is no remote to push to", () => {
+    useStore.setState({
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      changes: {
+        base: "main",
+        files: [file("a/local.rs", "committed", false)],
+      },
+    });
+    render(<ChangesPane />);
+    expect(
+      screen.getByRole("region", { name: "Committed" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Not pushed" })).toBeNull();
+  });
+
+  it("shows the file name before its folder", () => {
+    useStore.setState({
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      changes: {
+        base: "main",
+        files: [file("src/components/Detail.tsx", "uncommitted", true)],
+      },
+    });
+    render(<ChangesPane />);
+    const row = screen.getByTitle("src/components/Detail.tsx");
+    expect(row.textContent).toBe("Detail.tsxsrc/components");
+  });
+
+  it("never truncates the folder a same-named file lives in", () => {
+    useStore.setState({
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      changes: {
+        base: "main",
+        files: [
+          file("something/else/route/a/get.py", "uncommitted", true),
+          file("something/else/route/b/get.py", "uncommitted", true),
+        ],
+      },
+    });
+    render(<ChangesPane />);
+    // The parent folder is its own span, and the part before it
+    // ("something/else/route/") gives way first: it shrinks twenty times
+    // faster, so the parent only truncates once the head is gone.
+    for (const parent of ["a", "b"]) {
+      const row = screen.getByTitle(`something/else/route/${parent}/get.py`);
+      const parentSpan = within(row).getByText(parent);
+      const headSpan = within(row).getByText("something/else/route/");
+      expect(headSpan.className).toContain("shrink-[20]");
+      expect(parentSpan.className).not.toContain("shrink-[20]");
+    }
+  });
+
+  it("puts the summary on its own row, never in the tab row", () => {
+    useStore.setState({
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      changes: {
+        base: "main",
+        files: [
+          file("a.rs", "uncommitted", true),
+          file("b.rs", "pushed", false),
+        ],
+      },
+    });
+    render(<ChangesPane />);
+    const summary = document.querySelector(".changes-summary");
+    expect(summary?.textContent).toContain("2 files");
+    expect(summary?.textContent).toContain("vs main");
+    expect(
+      document.querySelector(".changes-panel-tabs")?.textContent,
+    ).not.toContain("vs main");
   });
 });
