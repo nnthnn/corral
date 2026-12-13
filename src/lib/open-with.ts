@@ -1,7 +1,7 @@
 import type { OpenChoice, OpenChoiceGroup } from "../components/OpenWithMenu";
 import type { Worktree } from "../types";
 import { openEditor, openTerminal } from "./agent-actions";
-import { toggleSetting } from "./settings";
+import { setSettings } from "./settings";
 
 /** The apps the header's "Open with" menu offers.
  *
@@ -61,7 +61,8 @@ export function resolveOpenChoice(
 }
 
 /** The editor/terminal pair the "Open with" control launches, from `settings`.
- * Extracted so the header renders the same answer the menu highlights. */
+ * Extracted so the header renders the same answer the menu highlights. The
+ * main half opens whichever `open_with_kind` names (`openWithCurrent`). */
 export function openWithTargets(settings: {
   editor_command: string;
   terminal_command: string;
@@ -82,7 +83,11 @@ export function openWithTargets(settings: {
   };
 }
 
-/** Launch `choice` into `wt` and remember it as that half's default. The
+/** Launch `choice` into `wt` and remember it as that group's default *and*
+ * as the group the button's main half follows — a terminal picked from the
+ * menu makes the button "Open in iTerm2", not leave it on the editor. It
+ * remembers the *group*, not the app: each group keeps its own pick, so the
+ * button shows whichever group was picked last (`openWithCurrent`). The
  * remembered pick is the menu's own memory — `editor_command` /
  * `terminal_command` in Settings are left alone, so picking a one-off app
  * doesn't quietly rewrite the configured default. */
@@ -91,13 +96,29 @@ export function openIn(
   choice: OpenChoice,
   kind: "editor" | "terminal",
 ): void {
-  toggleSetting(
-    kind === "editor" ? "open_with_editor" : "open_with_terminal",
-    choice.key,
-  );
+  setSettings({
+    [kind === "editor" ? "open_with_editor" : "open_with_terminal"]: choice.key,
+    open_with_kind: kind,
+  });
   if (kind === "editor") {
     void openEditor(wt, choice.command, choice.label);
   } else {
     void openTerminal(wt, choice.command, choice.label);
   }
+}
+
+/** What the button's main half opens: the choice from the group picked last
+ * (`open_with_kind`), the editor when nothing has been picked yet, and the
+ * other group if that one resolves to nothing. */
+export function openWithCurrent(
+  targets: { editor: OpenChoice | null; terminal: OpenChoice | null },
+  kind: string,
+): { choice: OpenChoice; kind: "editor" | "terminal" } | null {
+  const order: ("editor" | "terminal")[] =
+    kind === "terminal" ? ["terminal", "editor"] : ["editor", "terminal"];
+  for (const k of order) {
+    const choice = targets[k];
+    if (choice) return { choice, kind: k };
+  }
+  return null;
 }

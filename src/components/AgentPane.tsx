@@ -1,9 +1,44 @@
 import clsx from "clsx";
 import { useShallow } from "zustand/react/shallow";
 import { currentWt, sessionStatus, useStore } from "../store";
+import type { Worktree } from "../types";
 import { wtId } from "../utils";
+import { AgentControls } from "./AgentControls";
 import { Detail } from "./Detail";
 import { TerminalHost } from "./TerminalHost";
+
+/** The Agent pane's own toolbar, over its terminal: what the agent is doing,
+ * and the controls that act on it. Run and Setup keep theirs in their panes
+ * the same way. Drawn over a terminal or a running session; a stopped
+ * worktree with no terminal gets `Detail`'s briefing alone, which carries its
+ * own Start/Resume. */
+function AgentToolbar({
+  wt,
+  status,
+}: {
+  wt: Worktree;
+  status: { cls: string; label: string } | null;
+}) {
+  return (
+    <div className="agent-toolbar flex h-10 shrink-0 items-center gap-2.5 border-b border-border px-3">
+      {status && (
+        <span
+          className={clsx(
+            "agent-toolbar-status min-w-0 truncate text-sub first-letter:uppercase",
+            status.cls === "working" || status.cls === "waiting"
+              ? "text-text"
+              : "text-muted",
+          )}
+        >
+          {status.label}
+        </span>
+      )}
+      <div className="ml-auto">
+        <AgentControls wt={wt} />
+      </div>
+    </div>
+  );
+}
 
 export function AgentPane({ hidden }: { hidden: boolean }) {
   const wt = useStore(currentWt);
@@ -41,13 +76,22 @@ export function AgentPane({ hidden }: { hidden: boolean }) {
 
   return (
     <div id="agent-pane" className="tab-pane absolute inset-0" hidden={hidden}>
+      {/* Over a terminal, and over the briefing's "Starting…" too: a
+          session is `running` a moment before its terminal attaches, so the
+          state and Stop are already in the toolbar there rather than waiting
+          for the xterm. (The briefing keeps its own Start through that gap —
+          see `TerminalHost`'s `loadingTerminal` — so this isn't the only way
+          to act on a session whose terminal never attaches.) */}
+      {wt && (hasTerminal || running) && (
+        <AgentToolbar wt={wt} status={status} />
+      )}
       <div className="relative flex-1 min-h-0">
         <TerminalHost />
-        {/* Only while stopped/done/exited — a running session's working/waiting
-         * state already shows via the Agent tab's lasso spinner and the
-         * sidebar's status dot + attention cue, so this floating chip would
-         * be redundant on top of the terminal. */}
-        {status && !running && (
+        {/* Over the briefing only (a terminal's toolbar says it), and only
+         * while stopped/done/exited — a running session's working/waiting
+         * state already shows via the Agent tab's spinner and the sidebar's
+         * status dot + attention cue. */}
+        {status && !running && !hasTerminal && (
           <span
             className={clsx("status-chip status-chip-floating", status.cls)}
           >

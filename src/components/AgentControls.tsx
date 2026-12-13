@@ -17,13 +17,16 @@ import { Tooltip } from "./Tooltip";
 
 /** Start/Resume, New session, Stop, and Repaint for the selected worktree.
  *
- * These sit pinned to the tab bar's right edge rather than in the main
- * column's header: they act on the *terminal* the active tab shows (start and
- * stop its agent, or redraw it), so keeping them in that row puts them next
- * to the tab they act on (and leaves the header for worktree-level actions).
+ * These live in the Agent pane's own toolbar (`AgentPane`), the way Run and
+ * Setup keep their controls in their panes: they act on the agent's terminal,
+ * so they show only where that terminal does. They used to sit at the tab
+ * bar's right edge, where they showed on every tab — Start beside the PR, a
+ * terminal repaint over the Run log.
  *
- * `wt` is the current selection; `null` renders an empty row of the same
- * height so the bar doesn't resize when nothing is selected. */
+ * Labelled rather than icon-only: Start/Resume is the pane's main action, and
+ * a red play glyph alone didn't say which of the two it would do.
+ *
+ * `wt` is the current selection; `null` renders nothing. */
 export function AgentControls({ wt }: { wt: Worktree | null }) {
   const id = wt ? wtId(wt) : null;
   const running = useStore(
@@ -70,72 +73,69 @@ export function AgentControls({ wt }: { wt: Worktree | null }) {
 
   // A leftover directory has no repo to start an agent in — `start_session`
   // would just fail, and the pane's own state already offers the one action
-  // that helps (Remove). Render the empty row so the toolbar doesn't resize.
+  // that helps (Remove).
   if (isUnregistered(wt)) {
-    return <div className="agent-controls ml-auto shrink-0" />;
+    return null;
   }
 
   return (
-    <div className="agent-controls ml-auto flex shrink-0 items-center gap-1.5 pl-3">
+    <div className="agent-controls flex shrink-0 items-center gap-1.5">
       {running ? (
-        <Tooltip label="Stop agent">
-          <Button
-            variant="ghost"
-            icon
-            aria-label="Stop agent"
-            onClick={() => stopAgent(id)}
-          >
-            <Square size={16} />
-          </Button>
-        </Tooltip>
+        <Button
+          variant="ghost"
+          className="gap-1.5 px-2.5 py-1 text-sub"
+          onClick={() => stopAgent(id)}
+        >
+          <Square size={14} />
+          Stop agent
+        </Button>
       ) : suppressStart ? (
+        // Holds Start's place, invisible, for a beat after Stop (see
+        // `suppressStart`), so a double click can't restart the agent.
         <Button
           disabled
-          icon
-          className="opacity-0"
+          aria-hidden
+          tabIndex={-1}
+          className="gap-1.5 px-2.5 py-1 text-sub opacity-0"
           onMouseLeave={() => setSuppressStart(false)}
         >
           {wt.has_resumable_session ? (
-            <StepForward size={16} />
+            <StepForward size={14} />
           ) : (
-            <Play size={16} />
+            <Play size={14} />
           )}
+          {agentButtonLabel(wt)}
         </Button>
       ) : starting ? (
-        <Tooltip label="Starting…">
-          <Button disabled icon aria-label="Starting">
-            <Loader2 size={16} className="animate-spin" />
-          </Button>
-        </Tooltip>
+        <Button disabled className="gap-1.5 px-2.5 py-1 text-sub">
+          <Loader2 size={14} className="animate-spin" />
+          Starting…
+        </Button>
       ) : (
         <>
-          <Tooltip label={agentButtonLabel(wt)}>
-            {/* Red (primary) by default — it's the CTA that gets an agent
-             * moving. A merged worktree has nothing left to do, so there it
-             * drops to a plain ghost (see `merged` above). */}
-            <Button
-              variant={merged ? "ghost" : "primary"}
-              icon
-              aria-label={agentButtonLabel(wt)}
-              onClick={() => startAgent(wt)}
-            >
-              {wt.has_resumable_session ? (
-                <StepForward size={16} />
-              ) : (
-                <Play size={16} />
-              )}
-            </Button>
-          </Tooltip>
-          <Tooltip label="New session">
-            <Button
-              variant="ghost"
-              icon
-              aria-label="New session"
-              onClick={() => startAgent(wt, true)}
-            >
-              <Plus size={16} />
-            </Button>
-          </Tooltip>
+          {/* Red (primary) by default — it's the CTA that gets an agent
+           * moving. A merged worktree has nothing left to do, so there it
+           * drops to a plain ghost (see `merged` above). */}
+          <Button
+            variant={merged ? "ghost" : "primary"}
+            className="gap-1.5 px-2.5 py-1 text-sub"
+            onClick={() => startAgent(wt)}
+          >
+            {wt.has_resumable_session ? (
+              <StepForward size={14} />
+            ) : (
+              <Play size={14} />
+            )}
+            {agentButtonLabel(wt)}
+          </Button>
+          <Button
+            variant="ghost"
+            className="gap-1.5 px-2.5 py-1 text-sub"
+            onClick={() => startAgent(wt, true)}
+          >
+            <Plus size={14} />
+            New session
+          </Button>
         </>
       )}
       <Tooltip label="Repaint terminal (Ctrl/Cmd+Shift+R)">

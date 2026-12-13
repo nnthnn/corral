@@ -1,11 +1,9 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
 import clsx from "clsx";
 import {
   AlertTriangle,
   ArrowUpFromLine,
   Check,
   CircleDot,
-  ExternalLink,
   MessageSquare,
   ScanSearch,
   Undo2,
@@ -366,7 +364,8 @@ export function ChangesPane() {
         </button>
       </nav>
       {/* The branch summary gets a row of its own (it used to share the tab
-          row and truncated to "vs m…"), with the PR's links at its end. No
+          row and truncated to "vs m…"). The PR isn't linked here: the main
+          header's PR badge opens its tab, and the PR pane links GitHub. No
           file count here: the tab already shows it, and at the pane's
           narrowest a second copy only squeezed "vs main".
           Changes tab only: "vs main" means nothing over a Files listing. */}
@@ -384,30 +383,6 @@ export function ChangesPane() {
             >
               <ChangeStat file={totals} />
             </span>
-          )}
-          {prInfo && (
-            <div className="changes-pr-controls ml-auto flex shrink-0 items-center gap-0.5">
-              <Tooltip label={`Open PR #${prInfo.number} tab`}>
-                <Button
-                  variant="ghost"
-                  className="h-7 px-1.5 font-mono text-label"
-                  onClick={() => useStore.setState({ activeTab: "pr" })}
-                >
-                  PR #{prInfo.number}
-                </Button>
-              </Tooltip>
-              <Tooltip label="Open PR in browser">
-                <Button
-                  variant="ghost"
-                  icon
-                  className="size-7"
-                  aria-label="Open PR in browser"
-                  onClick={() => openUrl(prInfo.url)}
-                >
-                  <ExternalLink size={13} />
-                </Button>
-              </Tooltip>
-            </div>
           )}
         </div>
       )}

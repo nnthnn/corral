@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
@@ -107,12 +107,16 @@ describe("AgentPane", () => {
         ],
       ]),
     });
-    render(<AgentPane hidden={false} />);
-    expect(screen.queryByText("waiting at the gate")).not.toBeInTheDocument();
-    expect(screen.queryByText("working")).not.toBeInTheDocument();
+    const { container } = render(<AgentPane hidden={false} />);
+    // No floating chip; the toolbar (up while the terminal attaches) is
+    // where the state shows.
+    expect(container.querySelector(".status-chip-floating")).toBeNull();
+    expect(container.querySelector(".agent-toolbar")).toHaveTextContent(
+      "waiting at the gate",
+    );
   });
 
-  it("shows a floating status chip once a session has stopped", () => {
+  it("shows a floating status chip over the briefing once a session has stopped", () => {
     useStore.setState({
       worktrees: [wt],
       selectedId: "corral/hulling",
@@ -164,7 +168,64 @@ describe("AgentPane", () => {
         ],
       ]),
     });
-    render(<AgentPane hidden={false} />);
+    const { container } = render(<AgentPane hidden={false} />);
     expect(screen.getByText("Starting…")).toBeInTheDocument();
+    // The toolbar is up already, so a session whose terminal never attaches
+    // can still be stopped from here. It must be the *toolbar's* Stop: the
+    // briefing has none of its own, but asserting the button alone couldn't
+    // tell the two apart if it ever grew one (or if the toolbar gate dropped
+    // back to `hasTerminal`).
+    const toolbar = container.querySelector(".agent-toolbar");
+    expect(toolbar).not.toBeNull();
+    expect(
+      within(toolbar as HTMLElement).getByRole("button", {
+        name: "Stop agent",
+      }),
+    ).toBeInTheDocument();
+    expect(container.querySelector(".status-chip-floating")).toBeNull();
+  });
+
+  it("gives a terminal its own toolbar: the agent's state and its controls", () => {
+    has.mockReturnValue(true);
+    useStore.setState({
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      sessions: new Map([
+        [
+          "corral/hulling",
+          {
+            id: "corral/hulling",
+            project: "corral",
+            feature: "hulling",
+            running: false,
+            exit_code: 0,
+            killed: false,
+            waiting: false,
+            last_summary: null,
+          },
+        ],
+      ]),
+    });
+    const { container } = render(<AgentPane hidden={false} />);
+    const toolbar = container.querySelector(".agent-toolbar");
+    expect(toolbar).not.toBeNull();
+    expect(toolbar).toHaveTextContent("done");
+    expect(
+      screen.getByRole("button", { name: "Start agent" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Repaint terminal" }),
+    ).toBeInTheDocument();
+    // The toolbar says it, so the floating chip doesn't repeat it.
+    expect(container.querySelector(".status-chip-floating")).toBeNull();
+  });
+
+  it("draws no toolbar over the briefing, which has its own Start", () => {
+    useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
+    const { container } = render(<AgentPane hidden={false} />);
+    expect(container.querySelector(".agent-toolbar")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Repaint terminal" }),
+    ).not.toBeInTheDocument();
   });
 });

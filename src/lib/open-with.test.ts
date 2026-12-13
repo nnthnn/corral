@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   EDITOR_CHOICES,
+  openWithCurrent,
   openWithTargets,
   resolveOpenChoice,
   TERMINAL_CHOICES,
@@ -62,5 +63,30 @@ describe("openWithTargets", () => {
       editor: EDITOR_CHOICES[3],
       terminal: TERMINAL_CHOICES[4],
     });
+  });
+});
+
+describe("openWithCurrent", () => {
+  const targets = { editor: EDITOR_CHOICES[0], terminal: TERMINAL_CHOICES[0] };
+
+  it("opens the editor until something is picked", () => {
+    expect(openWithCurrent(targets, "")).toEqual({
+      choice: EDITOR_CHOICES[0],
+      kind: "editor",
+    });
+  });
+
+  it("opens the terminal once a terminal was picked last", () => {
+    expect(openWithCurrent(targets, "terminal")).toEqual({
+      choice: TERMINAL_CHOICES[0],
+      kind: "terminal",
+    });
+  });
+
+  it("falls back to the other group when the picked one has nothing", () => {
+    expect(openWithCurrent({ ...targets, terminal: null }, "terminal")).toEqual(
+      { choice: EDITOR_CHOICES[0], kind: "editor" },
+    );
+    expect(openWithCurrent({ editor: null, terminal: null }, "")).toBeNull();
   });
 });

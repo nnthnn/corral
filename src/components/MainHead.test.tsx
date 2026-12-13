@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GithubSlot } from "../store";
-import { useStore } from "../store";
+import { useStore, worktreeTabIds } from "../store";
 import type { Worktree } from "../types";
 import { MainHead } from "./MainHead";
 import styles from "./MainHead.module.css";
@@ -88,9 +88,9 @@ describe("MainHead", () => {
     expect(screen.queryByText("feat/hulling")).not.toBeInTheDocument();
   });
 
-  it("leaves the agent controls to the tab bar", () => {
-    // Start/Resume, New session, Stop and Repaint are pinned to the tab bar's
-    // right edge (AgentControls), next to the tab they act on.
+  it("leaves the agent controls to the Agent pane", () => {
+    // Start/Resume, New session, Stop and Repaint live in the Agent pane's
+    // toolbar (AgentControls), over the terminal they act on.
     useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
     render(<MainHead />);
     expect(
@@ -115,6 +115,30 @@ describe("MainHead", () => {
     expect(screen.getByText("Fix Login Timeout")).toBeInTheDocument();
   });
 
+  it("makes the main half open whatever was picked from the menu last", () => {
+    useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
+    render(<MainHead />);
+    // Nothing picked yet: the editor.
+    expect(
+      screen.getByRole("button", { name: "Open in Zed" }),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose app to open in" }),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: /iTerm2/ }));
+    // A terminal picked from the menu takes the button over…
+    expect(useStore.getState().settings.open_with_kind).toBe("terminal");
+    vi.mocked(invoke).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Open in iTerm2" }));
+    // …and the main half launches it as a terminal, not through the editor
+    // launcher.
+    expect(invoke).toHaveBeenCalledWith(
+      "open_terminal",
+      expect.objectContaining({ terminalCommand: "iTerm2" }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith("open_in_zed", expect.anything());
+  });
+
   it("records an editor picked from the Open with menu as an editor", async () => {
     // Regression: the group was inferred from the choice's key, so picking
     // from the caret recorded whatever `EDITOR_CHOICES` happened to say about
@@ -128,6 +152,7 @@ describe("MainHead", () => {
         ...useStore.getState().settings,
         // A remembered terminal, so the main half starts on the terminal group.
         open_with_terminal: "iterm2",
+        open_with_kind: "terminal",
       },
     });
     render(<MainHead />);
@@ -147,8 +172,8 @@ describe("MainHead", () => {
   });
 
   it("no longer offers Start on the selected worktree", () => {
-    // Agent lifecycle moved to AgentControls in the tab bar; see its own
-    // suite for starting/stopping.
+    // Agent lifecycle lives in the Agent pane's toolbar (AgentControls); see
+    // its own suite for starting/stopping.
     useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
     render(<MainHead />);
     expect(
@@ -156,12 +181,13 @@ describe("MainHead", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("renders Rename and a single Open-with split button", () => {
+  it("renames from the title, and renders a single Open-with split button", () => {
     useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
     render(<MainHead />);
+    // The title itself is the rename button, named by what it shows.
     expect(
-      screen.getByRole("button", { name: "Rename worktree" }),
-    ).toBeInTheDocument();
+      screen.getByRole("button", { name: "Rename hulling" }),
+    ).toHaveTextContent("hulling");
     // One control for every editor/terminal, not a fixed "Open in Zed" plus
     // a separate "Open terminal".
     expect(
@@ -176,16 +202,11 @@ describe("MainHead", () => {
     expect(screen.queryByText("Rename")).not.toBeInTheDocument();
   });
 
-  it("wraps the worktree actions in the faint-at-rest group", () => {
+  it("opens the rename dialog from the title", () => {
     useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
     render(<MainHead />);
-    const group = screen
-      .getByRole("button", { name: "Rename worktree" })
-      .closest(`.${styles.quartet}`);
-    expect(group).not.toBeNull();
-    expect(group).toContainElement(
-      screen.getByRole("button", { name: "Choose app to open in" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Rename hulling" }));
+    expect(useStore.getState().renameTarget).toEqual(wt);
   });
 
   it("has no trash button — removing lives with the sidebar row, away from Stop", () => {
@@ -331,6 +352,23 @@ describe("MainHead PR state badge (DEV-29)", () => {
     const badge = container.querySelector(".pr-status-badge.draft");
     expect(badge).not.toBeNull();
     expect(badge).toHaveTextContent("draft");
+  });
+
+  it("opens the PR tab from the badge", () => {
+    selectWith(pr("open"));
+    useStore.setState({ activeTab: "agent" });
+    fireEvent.click(screen.getByRole("button", { name: /#56\s*open/ }));
+    expect(useStore.getState().activeTab).toBe("pr");
+  });
+
+  it("opens the PR tab from a merged PR's badge too, a tab that exists", () => {
+    // The badge and the PR tab are both keyed on `resolvePr(...).info`, so a
+    // merged or closed PR still has a tab to open.
+    selectWith(pr("merged"));
+    useStore.setState({ activeTab: "agent" });
+    fireEvent.click(screen.getByRole("button", { name: /#56\s*merged/ }));
+    expect(useStore.getState().activeTab).toBe("pr");
+    expect(worktreeTabIds(useStore.getState())).toContain("pr");
   });
 
   it("renders no badge for a worktree without a PR", () => {

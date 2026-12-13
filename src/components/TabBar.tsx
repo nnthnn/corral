@@ -14,7 +14,6 @@ import {
 } from "../store";
 import type { GithubCapability } from "../types";
 import { wtId } from "../utils";
-import { AgentControls } from "./AgentControls";
 import { BullSpinner } from "./BullSpinner";
 import { LassoSpinner } from "./LassoSpinner";
 import { WagonWheelSpinner } from "./spinners";
@@ -67,10 +66,12 @@ export function TabBar() {
   // The PR tab is offered only for a known PR (`worktreeTabIds`); the notice
   // is the one thing to add even when nothing else is showing.
   //
-  // With a worktree selected, the bar always renders — even when the only tab
-  // is Agent — because it also pins the agent controls (`AgentControls`) to
-  // its right edge. With none selected there's nothing to show: the notice
-  // below needs a worktree to describe, so it can't stand in for the tabs.
+  // With a worktree selected, the bar always renders, even when the only tab
+  // is Agent: a bar that came and went with the PR tab would shift every
+  // pane below it. It holds tabs only; each pane keeps its own controls (the
+  // agent's are in `AgentPane`'s toolbar). With none selected there's nothing
+  // to show: the notice below needs a worktree to describe, so it can't stand
+  // in for the tabs.
   if (!wt) return null;
 
   return (
@@ -135,7 +136,6 @@ export function TabBar() {
           </div>
         );
       })}
-      <AgentControls wt={wt} />
       {githubWhy && !prInfo && <GithubNotice why={githubWhy} />}
     </nav>
   );

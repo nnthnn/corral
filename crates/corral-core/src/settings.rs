@@ -119,6 +119,10 @@ pub struct Settings {
     /// same shape as `open_with_editor` (falls back to `terminal_command`
     /// when empty).
     pub open_with_terminal: String,
+    /// Which of the two the "Open with" button's main half opens: the group
+    /// (`"editor"` or `"terminal"`) of the last menu pick. Empty means none
+    /// yet, which opens the editor.
+    pub open_with_kind: String,
     /// Auto-stop a session once it's been continuously "waiting" for
     /// `idle_timeout_minutes` — a cost/resource guard for unattended
     /// parallel agents. Off by default: this ends a real process, so it
@@ -214,6 +218,7 @@ impl Default for Settings {
             terminal_command: DEFAULT_TERMINAL_COMMAND.into(),
             open_with_editor: String::new(),
             open_with_terminal: String::new(),
+            open_with_kind: String::new(),
             idle_timeout_enabled: false,
             idle_timeout_minutes: 30,
             claude_executable_path: String::new(),
@@ -616,6 +621,7 @@ mod tests {
             terminal_command: "alacritty".into(),
             open_with_editor: "cursor".into(),
             open_with_terminal: "kitty".into(),
+            open_with_kind: "terminal".into(),
             idle_timeout_enabled: true,
             idle_timeout_minutes: 45,
             claude_executable_path: "/opt/claude-nightly/bin/claude".into(),
@@ -653,6 +659,9 @@ mod tests {
         assert_eq!(loaded.caffeinate_enabled, s.caffeinate_enabled);
         assert_eq!(loaded.worktrees_root, s.worktrees_root);
         assert_eq!(loaded.terminal_command, s.terminal_command);
+        assert_eq!(loaded.open_with_editor, s.open_with_editor);
+        assert_eq!(loaded.open_with_terminal, s.open_with_terminal);
+        assert_eq!(loaded.open_with_kind, s.open_with_kind);
         assert_eq!(loaded.idle_timeout_enabled, s.idle_timeout_enabled);
         assert_eq!(loaded.idle_timeout_minutes, s.idle_timeout_minutes);
         assert_eq!(loaded.claude_executable_path, s.claude_executable_path);

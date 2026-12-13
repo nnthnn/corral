@@ -62,15 +62,20 @@ export function cancelScheduledSettingsSave(): void {
   }
 }
 
-/** Patch a single settings field and debounce-persist it — the shared
- * implementation behind every quick UI toggle (sidebar/changes-pane
- * collapse, group collapse, etc.), so they share one persistence
- * strategy instead of each hand-rolling its own. */
+/** Patch settings fields and debounce-persist them — the shared
+ * implementation behind every quick UI write (sidebar/changes-pane collapse,
+ * group collapse, the Open with menu's memory, …), so they share one
+ * persistence strategy instead of each hand-rolling its own. Several fields
+ * go in one store write, so a save can't capture half of them. */
+export function setSettings(patch: Partial<Settings>): void {
+  useStore.setState((s) => ({ settings: { ...s.settings, ...patch } }));
+  scheduleSettingsSave();
+}
+
+/** Patch a single settings field and debounce-persist it (`setSettings`). */
 export function toggleSetting<K extends keyof Settings>(
   key: K,
   value: Settings[K],
 ): void {
-  const s = useStore.getState();
-  useStore.setState({ settings: { ...s.settings, [key]: value } });
-  scheduleSettingsSave();
+  setSettings({ [key]: value } as Partial<Settings>);
 }
