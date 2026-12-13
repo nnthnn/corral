@@ -8,12 +8,14 @@ import type { SessionInfo } from "../session";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import {
+  clearNotificationBadge,
   initNotifications,
   maybeNotifyWaiting,
   notify,
   notifyExit,
   playSound,
   resetAudioContextForTests,
+  resetDockBadgeForTests,
 } from "./notifications";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -48,6 +50,10 @@ const worktree = (overrides: Partial<Worktree> = {}): Worktree => ({
 
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
+  // Both module-level state and the mock: the badge flag survives between
+  // files' tests otherwise, and an assertion here would be riding on the
+  // previous test's sends.
+  resetDockBadgeForTests();
   vi.mocked(invoke).mockReset();
   vi.mocked(isPermissionGranted).mockReset();
   vi.mocked(requestPermission).mockReset();
@@ -83,12 +89,17 @@ describe("notify", () => {
     });
   });
 
-  it("does nothing when notifications are disabled", () => {
+  it("skips the popup, but still badges, when notifications are disabled", () => {
     useStore.setState((s) => ({
       settings: { ...s.settings, notifications_enabled: false },
     }));
     notify("title", "body");
-    expect(invoke).not.toHaveBeenCalled();
+    // The two have separate switches: only the popup is suppressed here.
+    expect(invoke).not.toHaveBeenCalledWith(
+      "send_notification",
+      expect.anything(),
+    );
+    expect(invoke).toHaveBeenCalledWith("set_dock_badge", { label: "1" });
   });
 });
 
@@ -101,7 +112,11 @@ describe("maybeNotifyWaiting", () => {
     }));
     maybeNotifyWaiting("corral/hulling");
     maybeNotifyWaiting("corral/hulling");
-    expect(invoke).toHaveBeenCalledTimes(1);
+    // Counted on the notification itself: the same turn also badges the icon.
+    const notifications = vi
+      .mocked(invoke)
+      .mock.calls.filter(([cmd]) => cmd === "send_notification");
+    expect(notifications).toHaveLength(1);
   });
 
   it("doesn't notify for the worktree currently selected and focused", () => {
@@ -213,5 +228,114 @@ describe("playSound", () => {
       settings: { ...s.settings, sound_enabled: true },
     }));
     expect(() => playSound()).not.toThrow();
+  });
+});
+
+describe("the app-icon badge", () => {
+  // The badge is only set from the notification path, which is what makes it
+  // reliable: no visibility rule involved. `badged` is reset by the file-level
+  // hook; this one only pins the focus state.
+  beforeEach(() => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  /** Every label sent to `set_dock_badge`, in order. */
+  const badges = (): (string | null)[] =>
+    vi
+      .mocked(invoke)
+      .mock.calls.filter(([cmd]) => cmd === "set_dock_badge")
+      .map(([, args]) => (args as { label: string | null }).label);
+  const lastBadge = () => badges()[badges().length - 1];
+
+  it("badges when a notification goes out", () => {
+    notify("title", "body");
+    expect(badges()).toEqual(["1"]);
+  });
+
+  it("badges on a session-exit notification too", () => {
+    notifyExit("corral/a", "corral", "a", 0, false);
+    expect(lastBadge()).toBe("1");
+  });
+
+  it("sends exactly one clear for the pending dot", () => {
+    // The focus *edge* is covered in `App.test.tsx`, where the window event
+    // exists; this only pins the clear's own contract, so don't read it as
+    // focus coverage.
+    notify("title", "body");
+    clearNotificationBadge();
+    expect(lastBadge()).toBeNull();
+  });
+
+  it("does not depend on a focus or notification id", () => {
+    // The regression that made the badge never appear: it must not be
+    // suppressed by any visibility rule. Selection is irrelevant too — the
+    // clear path no longer takes an id, so selecting anything cannot resolve
+    // it on its own.
+    useStore.setState({ selectedId: "corral/a" });
+    notify("title", "body");
+    expect(lastBadge()).toBe("1");
+  });
+
+  it("is idempotent: clearing twice sends one clear", () => {
+    notify("title", "body");
+    clearNotificationBadge();
+    clearNotificationBadge();
+    expect(badges()).toEqual(["1", null]);
+  });
+
+  it("sets the dot again for a later notification", () => {
+    notify("title", "body");
+    clearNotificationBadge();
+    notify("title 2", "body 2");
+    expect(badges()).toEqual(["1", null, "1"]);
+  });
+
+  it("doesn't badge at all when the app is already focused", () => {
+    // You're looking at it; a dot would be a flicker. No set, no clear.
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    notify("title", "body");
+    expect(badges()).toEqual([]);
+  });
+
+  it("clears an earlier notification when a new one arrives while focused", () => {
+    notify("title", "body");
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    notify("title 2", "body 2");
+    // The dot from the first notification must not outlive the second.
+    expect(badges()).toEqual(["1", null]);
+  });
+
+  it("badges even when the popup is switched off (they're separate settings)", () => {
+    useStore.setState((s) => ({
+      settings: { ...s.settings, notifications_enabled: false },
+    }));
+    notify("title", "body");
+    expect(lastBadge()).toBe("1");
+    // ...but the popup itself is suppressed.
+    expect(invoke).not.toHaveBeenCalledWith(
+      "send_notification",
+      expect.anything(),
+    );
+  });
+
+  it("does nothing when the badge setting is off", () => {
+    useStore.setState((s) => ({
+      settings: { ...s.settings, dock_badge_enabled: false },
+    }));
+    notify("title", "body");
+    expect(badges()).toEqual([]);
+  });
+
+  it("retires a lit dot once the badge setting is turned off", () => {
+    // Unchecking the box is a request for no dot. Waiting for a focus event
+    // would leave it lit for the rest of the session, because the only clear
+    // path is focus.
+    notify("title", "body");
+    useStore.setState((s) => ({
+      settings: { ...s.settings, dock_badge_enabled: false },
+    }));
+    notify("title 2", "body 2");
+    expect(badges()).toEqual(["1", null]);
   });
 });

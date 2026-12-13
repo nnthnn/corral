@@ -1018,6 +1018,46 @@ describe("SettingsPanel", () => {
     expect(
       screen.getByRole("checkbox", { name: "Desktop notification" }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole("checkbox", { name: "Dock badge" }),
+    ).toBeInTheDocument();
+  });
+
+  it("finds the Dock badge setting by a keyword that isn't in its label", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    act(() => {
+      fireEvent.change(screen.getByLabelText("Search settings"), {
+        target: { value: "macos" },
+      });
+    });
+
+    expect(screen.getByLabelText("Dock badge")).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "Notifications" }),
+    ).toBeVisible();
+  });
+
+  it("saves the Dock badge toggle, saves and round-trips", async () => {
+    useStore.setState({ settingsOpen: true });
+    mockInvoke({ save_settings: async () => undefined });
+    render(<SettingsPanel />);
+
+    const badge = screen.getByRole("checkbox", { name: "Dock badge" });
+    expect(badge).toBeChecked();
+    fireEvent.click(badge);
+    fireEvent.click(screen.getByText("Save"));
+    await vi.waitFor(() => {
+      const call = vi
+        .mocked(invoke)
+        .mock.calls.find(([cmd]) => cmd === "save_settings");
+      if (!call) throw new Error("save_settings was never called");
+      const { settings } = call[1] as {
+        settings: { dock_badge_enabled: boolean };
+      };
+      expect(settings.dock_badge_enabled).toBe(false);
+    });
   });
 
   it("points each section link at its own section", () => {

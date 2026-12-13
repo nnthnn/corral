@@ -157,6 +157,14 @@ pub struct Settings {
     /// leaves the tools unavailable — useful for users who never want them, or
     /// as a switch if a future opencode release changes the protocol.
     pub browser_enabled: bool,
+    /// Show a red badge on the macOS Dock icon when a notification is sent
+    /// (an agent starts waiting, or exits). On by default: it's the one
+    /// attention cue that works when corral is entirely behind other windows.
+    /// It tracks notifications, not session state, and clears when the window
+    /// comes back to the foreground — see `lib/notifications.ts`. The backend
+    /// only stores the preference; it's told the label to show
+    /// (`commands::system::set_dock_badge`).
+    pub dock_badge_enabled: bool,
     /// Personal Linear API key, used by the Linear ticket commands to read
     /// issue titles/bodies. Empty means "Linear integration not set up".
     ///
@@ -214,6 +222,7 @@ impl Default for Settings {
             opencode2_executable_path: String::new(),
             pi_executable_path: String::new(),
             browser_enabled: true,
+            dock_badge_enabled: true,
             linear_api_key: String::new(),
             linear_api_key_set: false,
         }
@@ -492,6 +501,9 @@ mod tests {
         assert_eq!(s.changes_width, 384);
         assert!(s.caffeinate_enabled);
         assert!(s.project_order.is_empty());
+        // On by default: a settings.json written before this field existed
+        // gets the badge, so the only way someone loses it is by opting out.
+        assert!(s.dock_badge_enabled);
     }
 
     #[test]
@@ -613,6 +625,7 @@ mod tests {
             opencode2_executable_path: String::new(),
             pi_executable_path: "/opt/pi/bin/pi".into(),
             browser_enabled: false,
+            dock_badge_enabled: false,
             linear_api_key: String::new(),
             linear_api_key_set: true,
         };
@@ -652,6 +665,7 @@ mod tests {
         );
         assert_eq!(loaded.pi_executable_path, s.pi_executable_path);
         assert_eq!(loaded.browser_enabled, s.browser_enabled);
+        assert_eq!(loaded.dock_badge_enabled, s.dock_badge_enabled);
         // The key isn't part of the blob (`#[serde(skip)]`), so this is about
         // the *flag* surviving the round trip; the key itself is covered by
         // `a_key_in_the_settings_blob_is_ignored_either_way` and

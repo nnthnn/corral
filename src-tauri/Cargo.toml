@@ -48,6 +48,23 @@ tracing-appender = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The Dock badge (`commands::system::set_dock_badge`) is a plain Cocoa call:
+# `NSApp.dockTile.badgeLabel`. These bindings already come in through Tauri's
+# own macOS windowing, but a crate can't use a dependency it doesn't declare,
+# so they're listed here explicitly, target-gated so Windows doesn't try to
+# build them.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+  "std",
+  "NSString",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "std",
+  "NSApplication",
+  "NSDockTile",
+] }
+
 # Only used by the bundled-Linux content-serving workaround (see `lib.rs`).
 # Target-gated so macOS/Windows don't compile two unused crates — and so
 # Cargo's unused-dependency lint doesn't flag them there.

@@ -24,7 +24,79 @@ export async function initNotifications(): Promise<void> {
   }
 }
 
+/** Whether the app icon is showing a dot.
+ *
+ * A boolean, not a counter or a worktree id: the badge means "a notification
+ * went out while you were away", one dot exists to make you look, and the
+ * notification itself says which agent. Nothing reads which worktree it was
+ * about — the dot is resolved by *returning to the app*, not by which row is
+ * selected. */
+let badged = false;
+
+/** Push `label` to the app icon (macOS: the Dock tile's red badge). */
+function setBadge(label: string | null): void {
+  try {
+    const sent = invoke("set_dock_badge", { label });
+    void sent.then(undefined, () => {
+      /* the next notification (or focus) will try again */
+    });
+  } catch {
+    /* backend unavailable (dev tooling, tests) */
+  }
+}
+
+/**
+ * Badge the app icon because a notification went out.
+ *
+ * **A badge tracks notifications, not session state.** Whatever caused the
+ * ping, if one went out the badge says so; nothing recomputes it from
+ * `sessions` or `worktrees`, so no visibility rule (selected worktree,
+ * acknowledgement cue, attention filter) can suppress it.
+ *
+ * If the app is focused right now, nothing is badged: you're already looking,
+ * so the dot would be lit and extinguished in the same instant (a needless
+ * flicker, and on a slow IPC two calls). Clearing here rather than skipping is
+ * what keeps an *earlier* notification from leaving the icon lit after this
+ * one — the dot only ever reflects "you haven't come back since".
+ */
+function markNotified(): void {
+  if (!useStore.getState().settings.dock_badge_enabled) {
+    // Turning the setting off is itself a request for no dot — and the clear
+    // is only otherwise driven by a focus event, which may never come for a
+    // dot lit while the app was in the foreground. Idempotent, so this can't
+    // undo anything that isn't showing.
+    clearNotificationBadge();
+    return;
+  }
+  if (document.hasFocus()) {
+    clearNotificationBadge();
+    return;
+  }
+  badged = true;
+  setBadge("1");
+}
+
+/** Clear the badge because you are back in the app — any return resolves it,
+ * whichever worktree is selected. A dot means "something happened while you
+ * were elsewhere", and coming back is answering it. Idempotent. */
+export function clearNotificationBadge(): void {
+  if (!badged) return;
+  badged = false;
+  setBadge(null);
+}
+
+/** Test-only: forget the badged notification. */
+export function resetDockBadgeForTests(): void {
+  badged = false;
+}
+
+/** Send an OS notification about an agent and badge the app icon for it, so
+ * the badge is exactly "a notification went out and you haven't been back to
+ * the app since". The popup can be switched off (`notifications_enabled`)
+ * while the badge stays on (its own `dock_badge_enabled`), which is why the
+ * badge is recorded even when the popup isn't sent. */
 export function notify(title: string, body: string): void {
+  markNotified();
   if (!useStore.getState().settings.notifications_enabled) return;
   try {
     void invoke("send_notification", {
@@ -219,7 +291,9 @@ export function maybeNotifyWaiting(id: string): void {
   if (!sess?.running) return;
   // Only nudge if you're not already looking at it.
   if (document.hasFocus() && id === s.selectedId) return;
-  // Collapse the trailing-render burst into a single ping per turn.
+  // Collapse the trailing-render burst into a single ping per turn. The latch
+  // matters for the badge too: `notify` would otherwise re-badge (and so
+  // reset the dot's lifecycle) on every render of the same waiting turn.
   if (s.notifiedWaiting.has(id)) return;
   const notifiedWaiting = new Set(s.notifiedWaiting);
   notifiedWaiting.add(id);

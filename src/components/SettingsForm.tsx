@@ -425,6 +425,9 @@ export function SettingsForm() {
   const [notificationsEnabled, setNotificationsEnabled] = useState(
     initial.notifications_enabled,
   );
+  const [dockBadgeEnabled, setDockBadgeEnabled] = useState(
+    initial.dock_badge_enabled,
+  );
   const [fontSize, setFontSize] = useState(String(initial.terminal_font_size));
   const [fontFamily, setFontFamily] = useState(initial.terminal_font_family);
   // Installed monospaced families, fetched once per mount (the backend caches
@@ -751,6 +754,7 @@ export function SettingsForm() {
       // Trimming here would make a stored value with padding look unsaved.
       editor_command: editorCommand || usedEditorCommand(),
       notifications_enabled: notificationsEnabled,
+      dock_badge_enabled: dockBadgeEnabled,
       extra_instructions: extraInstructions,
       skip_permissions: skipPermissions,
       browser_enabled: browserEnabled,
@@ -1519,6 +1523,18 @@ export function SettingsForm() {
                     type="checkbox"
                     checked={notificationsEnabled}
                     onChange={(e) => setNotificationsEnabled(e.target.checked)}
+                  />
+                </SettingsField>
+                <SettingsField
+                  label="Dock badge"
+                  hint="A red dot on the app icon when a notification arrives. macOS only."
+                  keywords="badge icon dock macos red dot app notification"
+                  group="notifications"
+                >
+                  <input
+                    type="checkbox"
+                    checked={dockBadgeEnabled}
+                    onChange={(e) => setDockBadgeEnabled(e.target.checked)}
                   />
                 </SettingsField>
                 <SettingsField

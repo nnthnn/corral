@@ -577,6 +577,39 @@ see: matching was a plain substring, so killing session `abc` also killed
   from a loose binary makes macOS hand the notification's click to the
   *installed* copy, so unbundled builds use Terminal, the same attribution
   tauri-plugin-notification uses in dev.
+- **The macOS Dock badge tracks *notifications*, not session state.** It is set
+  in `notify()` (`lib/notifications.ts`), so anything that sends a notification
+  badges the icon. It is a boolean, and it clears in exactly one place:
+  `App`'s `useClearBadgeOnFocus`, on the *window* focus edge (Tauri's
+  `onFocusChanged`; the DOM `focus` event bubbles up from inner elements, so it
+  would fire when you tab between a button and the terminal). Coming back to
+  the app answers it, whatever is selected.
+  - **`selectWorktree` deliberately does not clear it.** A selection is not
+    proof the user looked: `closeSession`'s focus restore, a failed removal's
+    re-focus, and the join after `corral new` all select programmatically, the
+    last of them right when a fresh session's onboarding prompt makes the agent
+    wait and notify. Clearing there would dark the dot for the one notification
+    the user never saw. If a new caller needs the badge gone, focus the window;
+    don't add a second clear path.
+  - Don't "improve" it by recomputing a count from `sessions`/`worktrees`. That
+    version existed first and could never light up when one worktree was being
+    watched, because the only ready-made predicate (`wantsAttention`) excludes
+    the selected one (it also starts unselected, but drops the count to zero
+    the moment the user clicks the notifying row).
+  - The backend call is a plain Cocoa `NSApp.dockTile.setBadgeLabel`
+    (`commands/system.rs`); it logs a warning if macOS refuses the label (which
+    happens only for an accessory-policy process, i.e. no Dock tile at all).
+    The call is queued with `app.run_on_main_thread`, because **"non-`async`"
+    does not mean "on the main thread"** here: `respond_async_serialized` runs
+    every command on Tokio, and `NSDockTile` asserts on the main thread in debug
+    and can drop the call in release. (The main-thread claim in the "non-`async`
+    body" notes under "Gotchas" describes the GTK/Linux IPC path, not Cocoa.)
+- **`hook_listener` removes a stale socket only after creating its directory.**
+  The removal used to run before `create_dir_all` with its error discarded, so
+  on the path where the directory didn't exist yet nothing was cleaned up; a
+  leftover socket (a reused pid) then made `bind` fail and silently disabled
+  every status hook for that run. If hooks ever stop arriving while Claude
+  runs, check that log line first.
 - **macOS app icons have to be opaque full-bleed art.** macOS 26 Tahoe
   composites any icon with transparency onto its own light glass tile — that's
   why Buck showed up inside a white-ish cube in the Dock, Launchpad, and the

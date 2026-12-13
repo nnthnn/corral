@@ -17,6 +17,7 @@
     "dialog:allow-open",
     "allow-notify-icon",
     "allow-send-notification",
+    "allow-set-dock-badge",
     "allow-home-dir",
     "allow-window-chrome",
     "allow-platform-defaults",

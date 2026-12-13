@@ -1,3 +1,4 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect } from "react";
 import { ChangesPane } from "./components/ChangesPane";
 import { CommandPalette } from "./components/CommandPalette";
@@ -13,6 +14,7 @@ import { Sidebar } from "./components/Sidebar";
 import { ToastHost } from "./components/ToastHost";
 import { WindowControls } from "./components/WindowControls";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
+import { clearNotificationBadge } from "./lib/notifications";
 import { useStore } from "./store";
 
 /**
@@ -53,6 +55,48 @@ function usePaneCollapseSync(): void {
 }
 
 /**
+ * Clears the app-icon badge when the window comes back to the foreground.
+ *
+ * A dot means "something happened while you were elsewhere", so coming back
+ * is answering it — no matter which worktree is selected, whether it's on
+ * screen, or whether it still exists. Clicking a notification focuses the
+ * window, so that path clears it too. This is the only clear path: selecting
+ * a row deliberately does *not* clear it on its own, because a selection can
+ * be made programmatically (focus restore after a removal, the join after
+ * `corral new`) while you are not looking.
+ *
+ * Tauri's per-window `onFocusChanged`, not the DOM `focus` event: the latter
+ * bubbles up from every inner element, so moving focus between a button and
+ * the terminal would look like "you returned". `document.hasFocus()` (what
+ * `maybeNotifyWaiting` checks) and this event agree on the case that matters —
+ * the whole window gaining focus. Nothing recomputes a badge from the event;
+ * it only ever clears, so a stray one costs nothing.
+ */
+function useClearBadgeOnFocus(): void {
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    getCurrentWindow()
+      .onFocusChanged(({ payload: focused }) => {
+        if (focused) clearNotificationBadge();
+      })
+      .then((stop) => {
+        // The listener can resolve after this effect is torn down (StrictMode
+        // double-mount, a fast unmount); drop it instead of leaking.
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch(() => {
+        /* no window API (tests, non-Tauri host): no badge to clear */
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+}
+
+/**
  * Blocks the bogus "already hovering" state webkit2gtk springs on whatever
  * element the OS cursor rests over the instant this window regains focus —
  * even via a purely keyboard/WM-driven focus change with no real mouse
@@ -80,6 +124,7 @@ function useSuspendHoverOnBlur(): void {
 
 export function App() {
   usePaneCollapseSync();
+  useClearBadgeOnFocus();
   useSuspendHoverOnBlur();
   useGlobalShortcuts();
   const sidebarWidth = useStore((s) => s.settings.sidebar_width);

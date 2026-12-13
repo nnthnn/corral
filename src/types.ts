@@ -340,6 +340,8 @@ export interface Settings {
   /** Attach corral's embedded browser host to OpenCode v2 sessions, which is
    * what enables OpenCode's `browser.*` tools. On by default. */
   browser_enabled: boolean;
+  /** Show a red badge on the macOS Dock icon when a notification is sent. */
+  dock_badge_enabled: boolean;
   /** Always empty in the webview: the backend never sends the key itself
    * (it lives in its own owner-only file and is read only by the Linear
    * commands). `#[serde(skip)]` on the Rust side means it doesn't travel with

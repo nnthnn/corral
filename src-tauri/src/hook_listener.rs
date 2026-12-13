@@ -38,14 +38,19 @@ pub(crate) struct StatusEvent {
 /// before this feature existed.
 pub fn spawn(app: AppHandle) {
     let path = corral_core::hooks::socket_path();
-    // Clean up a stale socket file from a prior crash before binding.
-    let _ = std::fs::remove_file(&path);
     if let Some(dir) = path.parent()
         && let Err(e) = std::fs::create_dir_all(dir)
     {
         tracing::warn!("hook_listener: failed to create {dir:?}: {e}");
         return;
     }
+    // Clean up a stale socket file from a prior crash before binding: `bind`
+    // fails on an existing path whether or not anyone is listening on it.
+    // This has to come *after* `create_dir_all`, not before it: the old order
+    // removed the file inside a directory that need not have existed yet, and
+    // its failure was discarded, so a leftover socket (a reused pid) made the
+    // `bind` below fail and silently disabled every status hook for the run.
+    let _ = std::fs::remove_file(&path);
     let listener = match UnixListener::bind(&path) {
         Ok(l) => l,
         Err(e) => {
