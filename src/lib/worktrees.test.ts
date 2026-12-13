@@ -321,9 +321,10 @@ describe("focusFirstProjectCreate", () => {
 describe("openDeleteDialog", () => {
   // A running agent is no obstacle: the backend stops it as part of the
   // removal, and the confirm dialog now says so, so there's no reason to make
-  // the user stop it by hand first. (That the backend kills before removing is
-  // `remove_worktree`'s contract, tested in `commands/worktrees.rs`; this test
-  // only pins that the UI no longer refuses the open.)
+  // the user stop it by hand first. (The kill itself is pinned by
+  // `kill_session_best_effort_*` in `commands/session.rs`; that `remove_worktree`
+  // calls it *before* removing is only a reading of `commands/worktrees.rs`,
+  // which has no test. This test only pins that the UI no longer refuses.)
   it("opens even while the agent is still running", () => {
     useStore.setState({ sessions: new Map([["corral/hulling", session()]]) });
     openDeleteDialog(wt);

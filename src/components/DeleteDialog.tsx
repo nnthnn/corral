@@ -17,6 +17,15 @@ export function DeleteDialog() {
   const deleteBranchDefault = useStore((s) => s.settings.delete_branch_default);
   const [wt, setWt] = useState<Worktree | null>(null);
   const [deleteBranch, setDeleteBranch] = useState(deleteBranchDefault);
+  // Selected, not read from `getState()`: `wt` arrives via the effect that
+  // also opens the dialog, so the first render that computes warnings has to
+  // see the current map. (In practice the dialog re-renders on every session
+  // event anyway — it subscribes to `deleteTarget`/`homeDir`/settings — but
+  // making this one a selector means the warning can't silently fall behind if
+  // those subscriptions ever narrow.)
+  const agentRunning = useStore((s) =>
+    wt ? (s.sessions.get(wtId(wt))?.running ?? false) : false,
+  );
   const open = target !== null;
   const ref = useDialogRef(open);
 
@@ -59,7 +68,7 @@ export function DeleteDialog() {
   // so confirming while it's live is fine — but it must not be silent. A live
   // agent can be mid-edit, and whatever it hadn't committed is in `dirty`
   // above; say it's about to be stopped so "Remove" isn't a surprise.
-  if (useStore.getState().sessions.get(wtId(wt))?.running) {
+  if (agentRunning) {
     warnings.push("Its agent is running and will be stopped.");
   }
   if (dirty > 0) {
