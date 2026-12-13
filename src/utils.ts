@@ -431,14 +431,19 @@ export function relativeTime(unixSeconds: number, nowMs = Date.now()): string {
 
 /** What a sidebar row's agent is doing: the left-hand mark, and the thing
  * most worth a glance. `waiting` is the agent asking for you; `stopped` is a
- * session that ended (killed, done or exited), so it can be resumed; `none`
- * is no session at all. */
+ * session that ended (killed, done or exited) or one saved from an earlier
+ * run (`resumable`), either way one Resume away; `none` is no session at
+ * all. The saved case matters on launch, when nothing is live yet: without
+ * it every row opens blank. */
 export type AgentMark = "working" | "waiting" | "stopped" | "none";
 
-export function agentMark(statusClass: string | undefined): AgentMark {
+export function agentMark(
+  statusClass: string | undefined,
+  resumable = false,
+): AgentMark {
   if (statusClass === "working") return "working";
   if (statusClass === "waiting") return "waiting";
-  return statusClass ? "stopped" : "none";
+  return statusClass || resumable ? "stopped" : "none";
 }
 
 /** The PR mark on a sidebar row's right: its number, coloured by what needs

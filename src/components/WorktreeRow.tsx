@@ -118,7 +118,9 @@ export function WorktreeRow({
   const prInfo = resolvePr(wt, prByWtId).info;
   const justMerged = useStore((s) => s.justMergedIds.has(id));
   const mergeComplete = isMergeComplete(wt.status, prInfo, justMerged);
-  const agent = useStore((s) => agentMark(sessionStatus(s, id)?.cls));
+  const agent = useStore((s) =>
+    agentMark(sessionStatus(s, id)?.cls, wt.has_resumable_session),
+  );
   const attention = useStore((s) => wantsAttention(s, id));
   const running = useStore((s) => s.run.get(id)?.running ?? false);
   const liveChecks = useStore((s) => s.checksByWtId.get(id));

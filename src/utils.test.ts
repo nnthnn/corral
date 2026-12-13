@@ -768,6 +768,10 @@ describe("agentMark", () => {
     expect(agentMark("stopped")).toBe("stopped");
     expect(agentMark("done")).toBe("stopped");
     expect(agentMark(undefined)).toBe("none");
+    // A session saved from an earlier run is one Resume away too, so a row
+    // isn't blank on launch just because nothing is live yet.
+    expect(agentMark(undefined, true)).toBe("stopped");
+    expect(agentMark("working", true)).toBe("working");
   });
 });
 

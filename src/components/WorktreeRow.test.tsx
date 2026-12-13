@@ -647,4 +647,17 @@ describe("WorktreeRow", () => {
     expect(screen.queryByText("+42")).not.toBeInTheDocument();
     expect(screen.queryByText("↑2")).not.toBeInTheDocument();
   });
+
+  it("marks a session saved from an earlier run as stopped, so launch isn't blank", () => {
+    render(
+      <WorktreeRow
+        wt={{ ...wt(null), has_resumable_session: true }}
+        filterText=""
+        active={false}
+        onSelect={vi.fn()}
+        onRemove={vi.fn()}
+      />,
+    );
+    expect(screen.getByTitle("Agent stopped")).toBeInTheDocument();
+  });
 });
