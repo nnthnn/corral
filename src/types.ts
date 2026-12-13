@@ -328,6 +328,10 @@ export interface Settings {
   /** User-customized sidebar project order (drag-to-reorder). Projects not
    * listed here fall back to alphabetical, appended after the ones listed. */
   project_order: string[];
+  /** Worktrees pinned to the top of the sidebar, by `project/feature` id, in
+   * pin order. May hold ids of worktrees that are gone: see
+   * `pinnedWorktrees`. */
+  pinned_worktrees: string[];
   sidebar_collapsed: boolean;
   changes_collapsed: boolean;
   sidebar_width: number;

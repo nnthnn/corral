@@ -1,6 +1,6 @@
 import { useStore } from "../store";
 import type { PrInfo, Worktree } from "../types";
-import { orderProjects, wtId } from "../utils";
+import { orderProjects, togglePinned, wtId } from "../utils";
 import { selectWorktree } from "./actions";
 import { startAgent } from "./agent-actions";
 import { loadAll } from "./data";
@@ -110,6 +110,15 @@ export function toggleGroup(project: string): void {
  * (see `orderProjects`/`moveProject`/`reorderProjects` in utils.ts). */
 export function setProjectOrder(order: string[]): void {
   toggleSetting("project_order", order);
+}
+
+/** Pins `id` to the top of the sidebar, or unpins it if it already is. */
+export function togglePin(id: string): void {
+  const s = useStore.getState();
+  toggleSetting(
+    "pinned_worktrees",
+    togglePinned(s.settings.pinned_worktrees, id, s.worktrees.map(wtId)),
+  );
 }
 
 export async function mergeWorktree(wt: Worktree): Promise<void> {

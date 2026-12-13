@@ -4,7 +4,12 @@ import { statusOnlyRead } from "../lib/pr";
 import type { SessionInfo } from "../session";
 import { useStore } from "../store";
 import type { PrInfo, Worktree } from "../types";
-import { clearSelection, removeWorktree, selectWorktree } from "./actions";
+import {
+  clearSelection,
+  moveWorktreeState,
+  removeWorktree,
+  selectWorktree,
+} from "./actions";
 import * as data from "./data";
 
 const bytes = (...values: number[]) => Uint8Array.from(values);
@@ -730,5 +735,31 @@ describe("removeWorktree", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("moveWorktreeState", () => {
+  it("keeps a renamed worktree's pin, in place", () => {
+    useStore.setState({
+      settings: {
+        ...useStore.getState().settings,
+        pinned_worktrees: ["other/x", "corral/hulling", "corral/b"],
+      },
+    });
+    moveWorktreeState("corral/hulling", "corral/shucking");
+    expect(useStore.getState().settings.pinned_worktrees).toEqual([
+      "other/x",
+      "corral/shucking",
+      "corral/b",
+    ]);
+  });
+
+  it("leaves the pins alone for an unpinned worktree", () => {
+    const pinned = ["other/x"];
+    useStore.setState({
+      settings: { ...useStore.getState().settings, pinned_worktrees: pinned },
+    });
+    moveWorktreeState("corral/hulling", "corral/shucking");
+    expect(useStore.getState().settings.pinned_worktrees).toBe(pinned);
   });
 });

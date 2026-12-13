@@ -6,6 +6,7 @@ import { refreshGithubCapability } from "./github";
 import { resetAlertLatch } from "./notifications";
 import { forgetPrState, movePrState } from "./pr";
 import { refreshReviewFindings } from "./review";
+import { toggleSetting } from "./settings";
 import { invoke } from "./tauri";
 import { showError, showSuccess } from "./toasts";
 import { fetchPrStatus } from "./worktrees";
@@ -107,7 +108,13 @@ function focusAdjacentWorktree(id: string): string | null {
   const candidates = s.worktrees.filter((w) => !s.removingIds.has(wtId(w)));
   const next =
     candidates.length > 0
-      ? adjacentWorktreeId(candidates, s.projects, s.settings.project_order, id)
+      ? adjacentWorktreeId(
+          candidates,
+          s.projects,
+          s.settings.project_order,
+          id,
+          s.settings.pinned_worktrees,
+        )
       : null;
   if (next) {
     selectWorktree(next);
@@ -336,10 +343,17 @@ function finishRowExit(id: string, flash: boolean): void {
   }
 }
 
-/** Carries `from`'s PR record across to `to` after a rename (see
+/** Carries `from`'s PR record and pin across to `to` after a rename (see
  * `movePrState`), then re-selects so the pane picks up the new id. */
 export function moveWorktreeState(from: string, to: string): void {
   movePrState(from, to);
+  const pinned = useStore.getState().settings.pinned_worktrees;
+  if (pinned.includes(from)) {
+    toggleSetting(
+      "pinned_worktrees",
+      pinned.map((p) => (p === from ? to : p)),
+    );
+  }
   if (useStore.getState().selectedId === from) {
     useStore.setState({ selectedId: to });
   }

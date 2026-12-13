@@ -24,6 +24,7 @@ import {
   shortenPath,
   splitRenamedPath,
   summarizeText,
+  togglePinned,
   worktreeTitle,
   wtId,
 } from "./utils";
@@ -579,6 +580,54 @@ describe("orderedWorktreeIds", () => {
       orderedWorktreeIds(worktrees, ["corral"], [], (w) => w.feature === "b"),
     ).toEqual(["corral/b"]);
   });
+
+  it("lists pinned worktrees first, in pin order, and not again in their project", () => {
+    const worktrees = [wt("corral", "a"), wt("corral", "b"), wt("other", "x")];
+    expect(
+      orderedWorktreeIds(worktrees, ["corral", "other"], [], undefined, [
+        "other/x",
+        "corral/b",
+      ]),
+    ).toEqual(["other/x", "corral/b", "corral/a"]);
+  });
+
+  it("skips pinned ids that no longer match a worktree", () => {
+    const worktrees = [wt("corral", "a")];
+    expect(
+      orderedWorktreeIds(worktrees, ["corral"], [], undefined, ["corral/gone"]),
+    ).toEqual(["corral/a"]);
+  });
+
+  it("filters pinned rows like any other", () => {
+    const worktrees = [wt("corral", "a"), wt("corral", "b")];
+    expect(
+      orderedWorktreeIds(worktrees, ["corral"], [], (w) => w.feature === "b", [
+        "corral/a",
+      ]),
+    ).toEqual(["corral/b"]);
+  });
+});
+
+describe("togglePinned", () => {
+  it("appends a new pin and removes an existing one", () => {
+    const live = ["corral/a", "corral/b"];
+    expect(togglePinned(["corral/a"], "corral/b", live)).toEqual([
+      "corral/a",
+      "corral/b",
+    ]);
+    expect(togglePinned(["corral/a", "corral/b"], "corral/a", live)).toEqual([
+      "corral/b",
+    ]);
+  });
+
+  it("drops pins for worktrees that are gone", () => {
+    expect(
+      togglePinned(["corral/gone", "corral/a"], "corral/b", [
+        "corral/a",
+        "corral/b",
+      ]),
+    ).toEqual(["corral/a", "corral/b"]);
+  });
 });
 
 describe("matchesWorktreeFilter", () => {
@@ -702,6 +751,15 @@ describe("adjacentWorktreeId", () => {
     expect(
       adjacentWorktreeId(worktrees, ["corral"], [], "corral/gone"),
     ).toBeNull();
+  });
+
+  it("steps from the last pinned row into the first project", () => {
+    const worktrees = [wt("corral", "a"), wt("other", "x")];
+    expect(
+      adjacentWorktreeId(worktrees, ["corral", "other"], [], "other/x", [
+        "other/x",
+      ]),
+    ).toBe("corral/a");
   });
 });
 

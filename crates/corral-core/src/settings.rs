@@ -63,6 +63,11 @@ pub struct Settings {
     /// current project set on reorder, so stale entries for removed
     /// projects harmlessly drop out next time they're written.
     pub project_order: Vec<String>,
+    /// Worktrees pinned to the top of the sidebar, by `project/feature` id,
+    /// in the order they were pinned. Ids for worktrees that no longer exist
+    /// are ignored when drawn and dropped on the next pin change, the same
+    /// self-healing as `project_order`.
+    pub pinned_worktrees: Vec<String>,
     pub sidebar_collapsed: bool,
     pub changes_collapsed: bool,
     /// Sidebar width in pixels, adjustable via a drag handle. Clamped and
@@ -201,6 +206,7 @@ impl Default for Settings {
             diff_font_size: 16,
             collapsed_groups: Vec::new(),
             project_order: Vec::new(),
+            pinned_worktrees: Vec::new(),
             sidebar_collapsed: false,
             changes_collapsed: false,
             sidebar_width: 320,
@@ -604,6 +610,7 @@ mod tests {
             terminal_font_size: 16,
             collapsed_groups: vec!["corral".into(), "other-project".into()],
             project_order: vec!["other-project".into(), "corral".into()],
+            pinned_worktrees: vec!["corral/hulling".into()],
             sidebar_collapsed: true,
             changes_collapsed: true,
             sidebar_width: 280,
@@ -644,6 +651,7 @@ mod tests {
         assert_eq!(loaded.terminal_font_size, s.terminal_font_size);
         assert_eq!(loaded.collapsed_groups, s.collapsed_groups);
         assert_eq!(loaded.project_order, s.project_order);
+        assert_eq!(loaded.pinned_worktrees, s.pinned_worktrees);
         assert_eq!(loaded.sidebar_collapsed, s.sidebar_collapsed);
         assert_eq!(loaded.changes_collapsed, s.changes_collapsed);
         assert_eq!(loaded.sidebar_width, s.sidebar_width);
