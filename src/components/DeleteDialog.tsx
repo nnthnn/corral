@@ -17,12 +17,12 @@ export function DeleteDialog() {
   const deleteBranchDefault = useStore((s) => s.settings.delete_branch_default);
   const [wt, setWt] = useState<Worktree | null>(null);
   const [deleteBranch, setDeleteBranch] = useState(deleteBranchDefault);
-  // Selected, not read from `getState()`: `wt` arrives via the effect that
-  // also opens the dialog, so the first render that computes warnings has to
-  // see the current map. (In practice the dialog re-renders on every session
-  // event anyway — it subscribes to `deleteTarget`/`homeDir`/settings — but
-  // making this one a selector means the warning can't silently fall behind if
-  // those subscriptions ever narrow.)
+  // Selected, not read from `getState()`: a session event (start, exit, or a
+  // status change) replaces only the `sessions` map — none of the slices this
+  // dialog already subscribes to (`deleteTarget`, `homeDir`, settings) change
+  // with it, so a `getState()` read would go stale while the dialog sits open
+  // and its warning would lag or miss. Deriving it from the store keeps the
+  // warning in step with the agent it describes.
   const agentRunning = useStore((s) =>
     wt ? (s.sessions.get(wtId(wt))?.running ?? false) : false,
   );

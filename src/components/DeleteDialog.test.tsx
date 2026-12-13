@@ -110,6 +110,22 @@ describe("DeleteDialog", () => {
     expect(screen.queryByText(/will be stopped/)).not.toBeInTheDocument();
   });
 
+  // The other direction: the agent starting after the dialog opened must bring
+  // the warning in. Together with the test above, these pin the warning as a
+  // function of current session state rather than of whatever was true when the
+  // target was set — which is what the selector is there for.
+  it("adds the warning when the agent starts while the dialog is open", () => {
+    useStore.setState({ deleteTarget: wt });
+    render(<DeleteDialog />);
+    expect(screen.queryByText(/will be stopped/)).not.toBeInTheDocument();
+    act(() => {
+      useStore.setState({
+        sessions: new Map([["corral/hulling", liveSession()]]),
+      });
+    });
+    expect(screen.getByText(/will be stopped/)).toBeInTheDocument();
+  });
+
   it("says a leftover directory is not a worktree, with no branch to delete", () => {
     const leftover: Worktree = {
       ...wt,
