@@ -269,19 +269,29 @@ mod tests {
         assert!(!is_virtual_cargo_workspace(dir.path()));
     }
 
-    /// A real package with `src/main.rs`, so `cargo metadata` has something
-    /// true to say. `#[test]`s run with the repo's Cargo on `PATH`.
+    /// A real package with `src/main.rs`, shaped like something cargo
+    /// actually creates (`edition = "2021"` included), so `cargo metadata` has
+    /// something true to say. `#[test]`s run with the repo's Cargo on `PATH`.
     ///
-    /// `edition` is deliberately omitted: `cargo metadata --locked` needs a
-    /// `Cargo.lock` to be consistent with the manifest, and a package with no
-    /// edition and no dependencies can be reported without one. With an
-    /// edition cargo wants a lock it isn't allowed to write and exits 101,
-    /// which would send these tests down the manifest fallback instead.
+    /// The `Cargo.lock` is written up front for the same reason: detection
+    /// runs `cargo metadata --locked`, and a dependency-free package resolves
+    /// identically whether its lockfile is present, missing, or stale — the
+    /// lock never changes the answer here, only whether the call is allowed to
+    /// rewrite it. Committing one keeps each test self-contained (the plain
+    /// `cargo metadata` invocation cargo runs *before* `--locked` checks is
+    /// the one that would otherwise leave a file behind).
     fn cargo_package(name: &str, extra: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("Cargo.toml"),
-            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{extra}"),
+            format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{extra}"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.lock"),
+            format!("version = 4\n\n[[package]]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
         )
         .unwrap();
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
@@ -303,14 +313,14 @@ mod tests {
     fn cargo_run_is_not_offered_for_a_lib_only_crate() {
         // The DEV-100 case `is_virtual_cargo_workspace` couldn't see: a real
         // `[package]`, so it used to prefill a `cargo run` that can only fail.
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("Cargo.toml"),
-            "[package]\nname = \"lib-only\"\nversion = \"0.1.0\"\n",
-        )
-        .unwrap();
-        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        let dir = cargo_package("lib-only", "");
+        std::fs::remove_file(dir.path().join("src/main.rs")).unwrap();
         std::fs::write(dir.path().join("src/lib.rs"), "pub fn x() {}\n").unwrap();
+        assert_eq!(
+            cargo_metadata_run_command(dir.path()),
+            Some(String::new()),
+            "cargo metadata should report a lib target and no binary"
+        );
         assert_eq!(cargo_run_command(dir.path()), None);
     }
 

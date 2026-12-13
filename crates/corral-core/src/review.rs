@@ -264,6 +264,18 @@ mod tests {
         let feature = scope(repo.path()).unwrap();
         assert_eq!(feature.head.as_deref(), Some("feat/x"));
         assert!(!feature.on_base, "on feat/x, not on its trunk base");
+        // And the two agree on *which* base: origin/HEAD names `trunk`. It
+        // doesn't resolve (`resolve_onto_ref` only takes `origin/<base>` while
+        // that ref exists), so `base` comes back `None` — the same answer a
+        // reviewer would get from the Changes pane, which is the invariant
+        // that matters. Once the ref is created, both sides see `trunk`.
+        assert_eq!(feature.base, None, "origin/trunk does not exist yet");
+        run(&["update-ref", "refs/remotes/origin/trunk", "main"]);
+        let fetch_present = scope(repo.path()).unwrap();
+        assert_eq!(fetch_present.base.as_deref(), Some("trunk"));
+        assert_eq!(fetch_present.head.as_deref(), Some("feat/x"));
+        assert!(!fetch_present.on_base);
+        run(&["update-ref", "-d", "refs/remotes/origin/trunk"]);
 
         // A branch that merely has a base-ref-shaped name isn't the base
         // either, once a remote has declared a different default.

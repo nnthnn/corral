@@ -123,16 +123,21 @@ export async function reloadOpenFile(
     const el = document.querySelector<HTMLElement>(sel);
     if (el) el.scrollTop = before[i];
   });
-  // Our answer was superseded by a load of the same file that started *after*
-  // us (an open, or another reload). `applied` only says "I am not the current
-  // load" — the winner may have been issued before the disk change this reload
-  // was for, and then the tab shows pre-change text with nothing scheduled to
-  // correct it (the next filesystem event may never come for a file the agent
-  // has stopped writing). What rules that out is the winner being exactly the
-  // load started immediately after ours: anything further along started later
-  // still, so it read at least as recent a state.
+  // Our answer was superseded by a load of the same file. Two shapes:
+  //
+  // - exactly one newer load (`before + 1`) — the very next one, the one whose
+  //   read we raced. Its body may have been decided before the disk changed,
+  //   so it can be showing pre-change text with nothing scheduled to fix it.
+  // - anything further along (`> before + 1`) — later loads, each starting
+  //   after that one, so the newest has the freshest state.
+  //
+  // Only the first needs a retry. (Through the current callers that state
+  // can't arise: a reload only re-reads once the body is resolved, which is
+  // after the reload that resolved it has landed. The rule is written for the
+  // shape rather than left as an unreachable branch, so the queue stays
+  // correct if a caller ever reloads while a first load is in flight.)
   if (result && !result.applied) {
-    if (currentFileLoad(wt, path) > result.before + 1) {
+    if (currentFileLoad(wt, path) === result.before + 1) {
       queueOpenFileReload(wt, path);
     }
   }

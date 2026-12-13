@@ -220,11 +220,14 @@ export async function loadFileView(
  * compare it with `currentFileLoad` afterwards:
  *
  * - the current load is exactly `before + 1` → the very next load took over,
- *   so it read the same or newer disk state and the tab is current;
- * - anything further along → more loads followed, and one of them may have
- *   been issued before the change this reload was for, so a watcher caller
- *   should queue another reload (the next filesystem event may never come for
- *   a file the agent has stopped writing).
+ *   the one whose read raced ours. Its body may have been decided before the
+ *   disk changed, so a watcher caller queues another reload (the next
+ *   filesystem event may never come for a file the agent has stopped writing);
+ * - anything further along → loads issued after that one, so the newest read
+ *   a state at least as recent.
+ *
+ * `applied: true` (no load started after this one) means our own read is on
+ * screen.
  *
  * A `null` return means nothing was attempted (the file isn't the open one,
  * or another worktree is selected). */

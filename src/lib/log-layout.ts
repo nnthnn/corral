@@ -45,7 +45,13 @@ export class LogLayout {
 
   /** Classify one observed resize against the widened flag the observer will
    * act on: a vouched-for report keeps the layout (and refits it), anything
-   * else while widened means the box no longer fits it. */
+   * else means the box changed under us.
+   *
+   * A widened log goes back to the fitted layout, because the wide box no
+   * longer belongs to the pane. An *already fitted* one is refitted too, not
+   * ignored: refitting is also what re-measures the log once the class has
+   * been applied and xterm has re-flowed, which is what makes a widened log's
+   * scroll extent correct rather than one reflow behind. */
   classify(widened: boolean): LogResize {
     const voucher = this.voucher;
     if (voucher) {

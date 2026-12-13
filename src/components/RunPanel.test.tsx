@@ -201,12 +201,12 @@ describe("RunPanel", () => {
   });
 
   it("starts a run on Enter in the command box", async () => {
+    // Unique to this test: Enter submits a `start_run` carrying exactly the
+    // prefilled command.
     vi.mocked(invoke).mockImplementation((cmd) =>
       cmd === "resolve_run_command"
         ? Promise.resolve("pnpm dev")
-        : cmd === "start_run"
-          ? Promise.resolve(undefined)
-          : Promise.resolve(null),
+        : Promise.resolve(null),
     );
     render(<RunPanel wt={wt} />);
     const input = screen.getByPlaceholderText("e.g. pnpm dev");

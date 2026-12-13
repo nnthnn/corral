@@ -94,7 +94,7 @@ describe("the watcher's queued reload (DEV-14)", () => {
     expect(textReads()).toBe(1);
   });
 
-  it("re-queues only when a later load raced it", async () => {
+  it("re-queues when its read raced the very next load", async () => {
     // Whether a superseded reload schedules another is the contract between
     // `reloadFileView`'s answer and this queue; assert on the queue itself
     // with the answer stubbed. The sequence arithmetic behind the answer is
@@ -112,13 +112,13 @@ describe("the watcher's queued reload (DEV-14)", () => {
     await runReload();
     expect(reloadSpy).toHaveBeenCalledTimes(1);
 
-    // Superseded by a load further along than `before + 1` — one that may
-    // have started before the change this reload was for: exactly one retry,
-    // which itself lands (the mock settles back to `applied: true`).
+    // Superseded by exactly one newer load (`before + 1`) — the one whose read
+    // raced ours, which may predate the disk change: exactly one retry, which
+    // itself lands (the mock settles back to `applied: true`).
     reloadSpy
       .mockResolvedValueOnce({ before: 3, applied: false })
       .mockResolvedValue({ before: 3, applied: true });
-    loadSpy.mockReturnValue(9);
+    loadSpy.mockReturnValue(4);
     await runReload();
     expect(reloadSpy).toHaveBeenCalledTimes(3);
     // …and it does not keep chaining once the reload lands.
