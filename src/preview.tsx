@@ -22,7 +22,6 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BullSpinner } from "./components/BullSpinner";
 import { Button, type ButtonVariant } from "./components/Button";
-import { SyncIcon } from "./components/ChangeStatusBadges";
 import { FeatureStatusIcon } from "./components/FeatureStatusIcon";
 import { Highlight } from "./components/Highlight";
 import { LassoSpinner } from "./components/LassoSpinner";
@@ -41,7 +40,7 @@ import {
   WrenchSpinner,
 } from "./components/spinners";
 import { useStore } from "./store";
-import type { CheckRun, PrDetails, PrInfo, SyncState, Worktree } from "./types";
+import type { CheckRun, PrDetails, PrInfo, Worktree } from "./types";
 import type {
   FeatureStatus,
   RightSlotIndicator as RightSlotIndicatorValue,
@@ -352,15 +351,6 @@ const PATH_LABEL_EXAMPLES: { label: string; path: string; oldPath?: string }[] =
     { label: "not a rename", path: "src/components/Foo.tsx" },
   ];
 
-const SYNC_STATES: SyncState[] = ["uncommitted", "committed", "pushed"];
-
-const SYNC_ICON_DETAIL: Record<SyncState, string> = {
-  uncommitted:
-    "Circle · text-muted — no committed copy at HEAD (new/untracked)",
-  committed: "Square · text-warning — committed, not pushed",
-  pushed: "SquareArrowUp · text-success — pushed to the remote",
-};
-
 const RIGHT_SLOT_DETAIL: Record<RightSlotIndicatorValue["kind"], string> = {
   running:
     "WagonWheelSpinner (turning) — a Run-tab command is active. Highest priority.",
@@ -575,25 +565,6 @@ function Preview() {
           ))}
         </div>
       </Section>
-
-      <CardSection title="SyncIcon (Changes pane — per-file push state)">
-        {SYNC_STATES.map((state) => (
-          <IconCard
-            key={state}
-            icon={<SyncIcon state={state} />}
-            label={state}
-            detail={SYNC_ICON_DETAIL[state]}
-          />
-        ))}
-        {SYNC_STATES.filter((state) => state !== "uncommitted").map((state) => (
-          <IconCard
-            key={`${state}-dirty`}
-            icon={<SyncIcon state={state} dirty />}
-            label={`${state} + local edits`}
-            detail="same icon with a dot — committed/pushed, but edited again locally"
-          />
-        ))}
-      </CardSection>
 
       <Section title="ProjectIcon">
         <ProjectIcon project="corral" collapsed={false} />

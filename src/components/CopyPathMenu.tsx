@@ -202,7 +202,11 @@ export function CopyPathMenu({
             })}
             style={floatingStyles}
             tabIndex={-1}
-            className="copy-path-menu z-[100] min-w-44 rounded-md border border-border bg-surface-2 p-1 shadow-[0_4px_16px_rgba(0,0,0,0.45)]"
+            // Capped to the window (less `shift`'s 8px padding each side): a
+            // full path can be longer than the screen is wide, and with no cap
+            // the menu grew to fit it and ran off the edge, where `shift` can
+            // move a box but never shrink one.
+            className="copy-path-menu z-[100] min-w-44 max-w-[min(36rem,calc(100vw-16px))] rounded-md border border-border bg-surface-2 p-1 shadow-[0_4px_16px_rgba(0,0,0,0.45)]"
           >
             {choices.map((choice, i) => (
               <button
@@ -216,13 +220,20 @@ export function CopyPathMenu({
                   choose(i);
                 }}
                 onPointerEnter={() => setActive(i)}
-                className={`copy-path-item flex w-full items-center justify-between gap-3 rounded-sm px-2 py-1 text-left text-label ${
-                  i === active ? "bg-text/10 text-text" : "text-muted"
-                }`}
+                className={clsx(
+                  "copy-path-item flex w-full min-w-0 items-center justify-between gap-3 rounded-sm px-2 py-1 text-left text-label",
+                  i === active ? "bg-text/10 text-text" : "text-muted",
+                )}
               >
-                <span className="whitespace-nowrap">{choice.label}</span>
-                <span className="truncate font-mono text-[10px] text-muted/70">
-                  {choice.value}
+                <span className="shrink-0 whitespace-nowrap">
+                  {choice.label}
+                </span>
+                {/* Truncated from the *start*, so a long path keeps its file
+                    name ("…/route/a/get.py") rather than its root ("~/corr…").
+                    `direction: rtl` moves the ellipsis to the left; `<bdi>`
+                    keeps the path itself reading left to right. */}
+                <span className="copy-path-value min-w-0 overflow-hidden text-ellipsis whitespace-nowrap font-mono text-[10px] text-muted/70 [direction:rtl]">
+                  <bdi>{choice.value}</bdi>
                 </span>
               </button>
             ))}
