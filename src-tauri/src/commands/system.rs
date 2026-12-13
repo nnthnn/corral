@@ -68,14 +68,22 @@ fn init_notification_bundle(app: &tauri::AppHandle) {
 
 /// Sends an OS notification whose default (body-click) action focuses the
 /// main window. Replaces the frontend's non-actionable `sendNotification`
-/// path — see `src/lib/notifications.ts::notify`.
+/// path — see `src/lib/notifications.ts::alertWorktree`.
+///
+/// Returns the id to pass back as `replace_key` to update this same banner in
+/// place, so a worktree that fires several alerts in a row (a `Stop` and then
+/// an idle prompt, say) leaves one banner that gets rewritten instead of a
+/// stack of them. `None` means the platform can't do that — macOS'
+/// `notify_rust` has no notion of a replaceable notification — and the
+/// frontend then suppresses the follow-up rather than posting a second one.
 #[tauri::command]
 pub fn send_notification(
     app: tauri::AppHandle,
     title: String,
     body: String,
     icon: Option<String>,
-) -> Result<(), String> {
+    replace_key: Option<String>,
+) -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]
     init_notification_bundle(&app);
 
@@ -88,10 +96,26 @@ pub fn send_notification(
     // "default" is the action the notification daemon fires when the body is
     // clicked (e.g. mako's `on-button-left=invoke-default-action`).
     notification.action("default", "Focus Corral");
+    // `Notification::id` is what makes the next `show()` take over this same
+    // banner rather than stack a new one. Only Linux has it: on macOS the
+    // plain (non-`preview-macos-un`) notify-rust path has no replaceable
+    // notifications at all, which is why `key` comes back `None` there.
+    #[cfg(target_os = "linux")]
+    if let Some(key) = replace_key.as_deref().and_then(|k| k.parse::<u32>().ok()) {
+        notification.id(key);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = replace_key;
 
     let handle = notification
         .show()
         .map_err(|e| format!("failed to show notification: {e}"))?;
+
+    // The server-assigned id, for the caller to hand back as `replace_key`.
+    #[cfg(target_os = "linux")]
+    let key = Some(handle.id().to_string());
+    #[cfg(not(target_os = "linux"))]
+    let key = None;
 
     let app = app.clone();
     std::thread::spawn(move || {
@@ -102,7 +126,7 @@ pub fn send_notification(
         });
     });
 
-    Ok(())
+    Ok(key)
 }
 
 /// Sets the application icon's badge (the red counter dot next to the Dock

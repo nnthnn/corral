@@ -1,7 +1,11 @@
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { loadChanges, scheduleChangesRefresh } from "./changes";
-import { maybeNotifyWaiting, notifyExit } from "./notifications";
+import {
+  maybeNotifyWaiting,
+  notifyExit,
+  resetAlertLatch,
+} from "./notifications";
 import { refreshReviewFindings } from "./review";
 import { invoke } from "./tauri";
 import { fetchPrStatus } from "./worktrees";
@@ -141,6 +145,9 @@ export function onSessionStatus(
     const acknowledgedWaiting = new Set(s.acknowledgedWaiting);
     acknowledgedWaiting.delete(id);
     useStore.setState({ notifiedWaiting, acknowledgedWaiting });
+    // A new turn is a new thing to say: the waiting alert that ended the
+    // previous one shouldn't swallow the next one (`alertWorktree`).
+    resetAlertLatch([id]);
   }
 }
 

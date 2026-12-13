@@ -2,7 +2,7 @@ import {
   isPermissionGranted,
   requestPermission,
 } from "@tauri-apps/plugin-notification";
-import { useStore } from "../store";
+import { type AppState, useStore } from "../store";
 import type { SoundChoice } from "../types";
 import { worktreeTitle } from "../utils";
 import { invoke } from "./tauri";
@@ -22,6 +22,7 @@ export async function initNotifications(): Promise<void> {
   } catch {
     /* icon optional */
   }
+  watchFocus();
 }
 
 /** Whether the app icon is showing a dot.
@@ -103,10 +104,60 @@ export function notify(title: string, body: string): void {
       title,
       body,
       icon: useStore.getState().notifyIcon ?? null,
+      // A one-off alert is never part of a worktree's collapsed banner, so it
+      // neither replaces one nor offers itself to be replaced.
+      replaceKey: null,
     });
   } catch {
     /* notifications unavailable */
   }
+}
+
+/**
+ * "You looked at the app, then looked away" is the signal that you're ready
+ * to hear about the same worktree again (`alertWorktree`'s latch). Only a
+ * real look counts: the window coming back into focus after a blur. An
+ * in-app dialog (the ones `useDialogRef` drives, or a `confirm()` the webview
+ * handles itself) doesn't blur the window, so it can't quietly re-arm every
+ * latch just by being dismissed.
+ *
+ * Hooked here rather than from a React effect so it can't be installed twice
+ * (StrictMode's double-mount) or torn down by a re-render.
+ */
+function watchFocus(): void {
+  window.removeEventListener("focus", onWindowFocus);
+  window.addEventListener("focus", onWindowFocus);
+}
+
+function onWindowFocus(): void {
+  resetAllAlertLatches();
+}
+
+/**
+ * Post an alert. Resolves to the banner's id on platforms where that id can
+ * replace it later (`send_notification`'s `replace_key`), or to `null` where
+ * it can't (macOS), where nothing has been posted yet (no icon fetched, app
+ * just started), or when notifications are off or unavailable. Callers never
+ * need to wait on it to keep their own state moving.
+ */
+function postNotification(
+  title: string,
+  body: string,
+  replaceKey: string | null,
+): Promise<string | null> {
+  if (!useStore.getState().settings.notifications_enabled) {
+    return Promise.resolve(null);
+  }
+  return Promise.resolve(
+    invoke("send_notification", {
+      title,
+      body,
+      icon: useStore.getState().notifyIcon ?? null,
+      replaceKey,
+    }),
+  )
+    .then((key) => (typeof key === "string" ? key : null))
+    .catch(() => null);
 }
 
 // Lazily-created and reused across calls: browsers cap the number of live
@@ -284,27 +335,126 @@ function notificationSubject(project: string, feature: string): string {
   return wt ? worktreeTitle(wt) : feature;
 }
 
-/** Notify when a backgrounded agent goes quiet at the prompt (once per turn). */
+/** Whether an alert for `id` would only interrupt what you're already doing:
+ * the window has focus *and* that worktree is the one selected. Both halves
+ * matter — focusing the app while looking at some other worktree still
+ * warrants the nudge, and selecting it while the window is elsewhere does
+ * too. */
+export function isWatching(s: AppState, id: string): boolean {
+  return document.hasFocus() && id === s.selectedId;
+}
+
+/** First banner shown per worktree since you last looked at the app, so a
+ * later alert for the same one can rewrite it in place rather than stack a
+ * second banner (`postNotification`'s `replace_key`). Not store state: it's
+ * an implementation detail of how one burst is collapsed. */
+const alertIds = new Map<string, string | null>();
+
+/** Drop this worktree's latch and banner id — nothing has been said about it
+ * yet, so the next alert is a fresh one. Called when you look away from the
+ * app (`watchFocus`), when a session starts working again (a new turn), and
+ * on exit/removal. */
+export function resetAlertLatch(ids: Iterable<string>): void {
+  const s = useStore.getState();
+  const drop = new Set(ids);
+  const kept = [...s.alertedWorktrees].filter((id) => !drop.has(id));
+  if (kept.length !== s.alertedWorktrees.size) {
+    useStore.setState({ alertedWorktrees: new Set(kept) });
+  }
+  for (const id of drop) alertIds.delete(id);
+}
+
+/** Reset every worktree's latch — "you looked at the app, now you've looked
+ * away again." */
+export function resetAllAlertLatches(): void {
+  if (useStore.getState().alertedWorktrees.size > 0) {
+    useStore.setState({ alertedWorktrees: new Set() });
+  }
+  alertIds.clear();
+}
+
+/**
+ * Alert for a worktree, at most once per focus period.
+ *
+ * One worktree can produce several alerts in a row — most often the
+ * `Stop`-then-idle pair (the agent settles at its prompt and then immediately
+ * asks for input), sometimes an exit arriving right after a waiting
+ * transition. Each is a separate, legitimate event, but hearing about all of
+ * them is noise. So the first one sounds and posts; every further one for
+ * that worktree replaces the audible banner's text in place (silently) rather
+ * than posting another. Everything opens up again once you've focused the app
+ * and then looked away (`resetAllAlertLatches`), or when the next thing
+ * happens to a different worktree.
+ *
+ * Keyed on the worktree id, not the session: the exiting session is often
+ * replaced by a `--resume` a moment later, and that isn't a new thing to
+ * report.
+ *
+ * - `title`: the alert itself — the first line of the banner.
+ * - `body`: what it's about (the worktree name), with no period, so it reads
+ *   as a sentence either way.
+ * - `detail`: only rendered when an alert *replaces* an earlier one, where
+ *   the original headline carries over ("Done. Moving on." + "Corral".
+ *   becomes "Done. Moving on. Corral. Finished.").
+ */
+export function alertWorktree(
+  id: string,
+  title: string,
+  body: string,
+  detail: string,
+): void {
+  const s = useStore.getState();
+  if (isWatching(s, id)) return;
+
+  if (s.alertedWorktrees.has(id)) {
+    // You already heard about this one. Update the banner it left behind
+    // where the platform allows it; where it doesn't (`null` id — macOS'
+    // notification API has no replace), stay silent rather than stack a
+    // second banner on top of the first. Either way the app icon still gets
+    // its dot: `markNotified` is what records "something happened while you
+    // were away", and a collapsed alert is still an alert.
+    markNotified();
+    const replaceKey = alertIds.get(id) ?? null;
+    if (replaceKey) {
+      void postNotification(`${title} ${body}.`, `${detail}`, replaceKey);
+    }
+    return;
+  }
+
+  const alertedWorktrees = new Set(s.alertedWorktrees);
+  alertedWorktrees.add(id);
+  useStore.setState({ alertedWorktrees });
+  alertIds.set(id, null);
+  markNotified();
+  void postNotification(title, body, null).then((key) => {
+    // Only keep the id if this is still the same alert burst — a reset in
+    // between means the banner no longer belongs to this latch.
+    if (key && useStore.getState().alertedWorktrees.has(id)) {
+      alertIds.set(id, key);
+    }
+  });
+  playSound();
+}
+
+/** Alert that a backgrounded agent went quiet at its prompt. */
 export function maybeNotifyWaiting(id: string): void {
   const s = useStore.getState();
   const sess = s.sessions.get(id);
   if (!sess?.running) return;
-  // Only nudge if you're not already looking at it.
-  if (document.hasFocus() && id === s.selectedId) return;
-  // Collapse the trailing-render burst into a single ping per turn. The latch
-  // matters for the badge too: `notify` would otherwise re-badge (and so
-  // reset the dot's lifecycle) on every render of the same waiting turn.
-  if (s.notifiedWaiting.has(id)) return;
-  const notifiedWaiting = new Set(s.notifiedWaiting);
-  notifiedWaiting.add(id);
-  useStore.setState({ notifiedWaiting });
-  notify(holler(), notificationSubject(sess.project, sess.feature));
-  playSound();
+  // The collapse (and the "not already looking at it" rule) is `alertWorktree`'s
+  // now. Its latch is what stops the trailing-render burst from pinging twice,
+  // which is what `notifiedWaiting` used to do — so the badge is set at most
+  // once per waiting period instead of re-lighting on every render.
+  alertWorktree(
+    id,
+    holler(),
+    notificationSubject(sess.project, sess.feature),
+    "Waiting on you.",
+  );
 }
 
-/** Notify when a backgrounded agent's process exits — cleanly, by crash, or
- * by a deliberate stop. Mirrors `maybeNotifyWaiting`'s "don't nag if you're
- * already looking at it" suppression. */
+/** Alert that a backgrounded agent's process exited — cleanly, by crash, or
+ * by a deliberate stop. */
 export function notifyExit(
   id: string,
   project: string,
@@ -312,13 +462,15 @@ export function notifyExit(
   code: number | null,
   killed: boolean,
 ): void {
-  const s = useStore.getState();
-  if (document.hasFocus() && id === s.selectedId) return;
   const title = killed
     ? "Reined in."
     : code === 0
       ? "Done. Moving on."
       : "Went down hard. Check the logs.";
-  notify(title, notificationSubject(project, feature));
-  playSound();
+  alertWorktree(
+    id,
+    title,
+    notificationSubject(project, feature),
+    killed ? "Stopped." : code === 0 ? "Finished." : "Exited with an error.",
+  );
 }

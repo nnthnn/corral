@@ -14,9 +14,17 @@ import {
   notify,
   notifyExit,
   playSound,
+  resetAlertLatch,
   resetAudioContextForTests,
   resetDockBadgeForTests,
 } from "./notifications";
+
+/** Every `send_notification` payload the code under test posted, in order. */
+const mockedSends = () =>
+  vi
+    .mocked(invoke)
+    .mock.calls.filter(([cmd]) => cmd === "send_notification")
+    .map(([, args]) => args);
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-notification", () => ({
@@ -54,6 +62,10 @@ beforeEach(() => {
   // files' tests otherwise, and an assertion here would be riding on the
   // previous test's sends.
   resetDockBadgeForTests();
+  // Latches outlive the store (they track banner ids), so a test that
+  // reuses an id must start from "nothing has been said yet".
+  resetAlertLatch(["corral/hulling", "corral/weeding"]);
+  vi.restoreAllMocks();
   vi.mocked(invoke).mockReset();
   vi.mocked(isPermissionGranted).mockReset();
   vi.mocked(requestPermission).mockReset();
@@ -78,6 +90,7 @@ describe("initNotifications", () => {
 
 describe("notify", () => {
   it("sends when notifications are enabled", () => {
+    vi.mocked(invoke).mockResolvedValue(null);
     useStore.setState((s) => ({
       settings: { ...s.settings, notifications_enabled: true },
     }));
@@ -86,6 +99,7 @@ describe("notify", () => {
       title: "title",
       body: "body",
       icon: null,
+      replaceKey: null,
     });
   });
 
@@ -103,8 +117,88 @@ describe("notify", () => {
   });
 });
 
+describe("alert collapse", () => {
+  it("updates the same banner instead of posting another when the platform can replace", async () => {
+    vi.mocked(invoke).mockImplementation(((cmd: string) =>
+      cmd === "send_notification"
+        ? Promise.resolve("corral-alert-1")
+        : Promise.resolve(null)) as never);
+    useStore.setState((s) => ({
+      sessions: new Map([["corral/hulling", session()]]),
+      settings: { ...s.settings, notifications_enabled: true },
+      selectedId: null,
+    }));
+    // The Stop-then-idle pair: both land while you're looking elsewhere.
+    maybeNotifyWaiting("corral/hulling");
+    // The first banner's id comes back over IPC, so the second alert can
+    // only replace it once that round trip has landed.
+    await vi.waitFor(() =>
+      expect(useStore.getState().alertedWorktrees.size).toBe(1),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    notifyExit("corral/hulling", "corral", "hulling", 0, false);
+    await vi.waitFor(() => expect(mockedSends()).toHaveLength(2));
+    const sends = mockedSends();
+    expect(sends[sends.length - 1]).toEqual(
+      expect.objectContaining({ replaceKey: "corral-alert-1" }),
+    );
+  });
+
+  it("stays quiet instead of stacking a second banner where replace isn't supported", async () => {
+    // macOS returns no id; Linux/DBus would return one here.
+    vi.mocked(invoke).mockResolvedValue(null);
+    useStore.setState((s) => ({
+      sessions: new Map([["corral/hulling", session()]]),
+      settings: { ...s.settings, notifications_enabled: true },
+      selectedId: null,
+    }));
+    maybeNotifyWaiting("corral/hulling");
+    await vi.waitFor(() => expect(useStore.getState().sessions.size).toBe(1));
+    notifyExit("corral/hulling", "corral", "hulling", 0, false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // One banner only. (Counted on the notification itself — collapsing a
+    // alert still badges the icon, so `invoke` sees a `set_dock_badge` too.)
+    expect(mockedSends()).toHaveLength(1);
+  });
+
+  it("alerts again after the window is refocused", () => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    useStore.setState((s) => ({
+      sessions: new Map([["corral/hulling", session()]]),
+      settings: { ...s.settings, notifications_enabled: true },
+      selectedId: null,
+    }));
+    maybeNotifyWaiting("corral/hulling");
+    window.dispatchEvent(new Event("focus"));
+    notifyExit("corral/hulling", "corral", "hulling", 0, false);
+    expect(mockedSends()).toHaveLength(2);
+  });
+
+  it("stays silent for the worktree being watched, but not for another", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    useStore.setState((s) => ({
+      sessions: new Map([
+        ["corral/hulling", session()],
+        [
+          "corral/weeding",
+          session({ id: "corral/weeding", feature: "weeding" }),
+        ],
+      ]),
+      settings: { ...s.settings, notifications_enabled: true },
+      selectedId: "corral/weeding",
+    }));
+    maybeNotifyWaiting("corral/weeding");
+    maybeNotifyWaiting("corral/hulling");
+    expect(mockedSends()).toHaveLength(1);
+    expect(mockedSends()[0]).toEqual(
+      expect.objectContaining({ body: "hulling" }),
+    );
+  });
+});
+
 describe("maybeNotifyWaiting", () => {
   it("notifies once per turn for a backgrounded session", () => {
+    vi.mocked(invoke).mockResolvedValue(null);
     useStore.setState((s) => ({
       sessions: new Map([["corral/hulling", session()]]),
       settings: { ...s.settings, notifications_enabled: true },
@@ -117,6 +211,19 @@ describe("maybeNotifyWaiting", () => {
       .mocked(invoke)
       .mock.calls.filter(([cmd]) => cmd === "send_notification");
     expect(notifications).toHaveLength(1);
+  });
+
+  it("alerts again for a new turn after the old one was seen", () => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    useStore.setState((s) => ({
+      sessions: new Map([["corral/hulling", session()]]),
+      settings: { ...s.settings, notifications_enabled: true },
+      selectedId: null,
+    }));
+    maybeNotifyWaiting("corral/hulling");
+    resetAlertLatch(["corral/hulling"]);
+    maybeNotifyWaiting("corral/hulling");
+    expect(mockedSends()).toHaveLength(2);
   });
 
   it("doesn't notify for the worktree currently selected and focused", () => {

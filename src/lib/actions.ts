@@ -305,6 +305,7 @@ function finishRowExit(id: string, flash: boolean): void {
     unreadOutput: withoutMember(s.unreadOutput, id),
     acknowledgedWaiting: withoutMember(s.acknowledgedWaiting, id),
     notifiedWaiting: withoutMember(s.notifiedWaiting, id),
+    alertedWorktrees: withoutMember(s.alertedWorktrees, id),
     justMergedIds: withoutMember(s.justMergedIds, id),
     mergingIds: withoutMember(s.mergingIds, id),
     startingIds: withoutMember(s.startingIds, id),

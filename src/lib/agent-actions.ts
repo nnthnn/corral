@@ -1,6 +1,7 @@
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { wtId } from "../utils";
+import { resetAlertLatch } from "./notifications";
 import { invoke } from "./tauri";
 import { showError } from "./toasts";
 
@@ -33,6 +34,9 @@ export async function startAgent(wt: Worktree, fresh = false): Promise<void> {
     sessions.set(id, info);
     const notifiedWaiting = new Set(useStore.getState().notifiedWaiting);
     notifiedWaiting.delete(id);
+    // A fresh PTY starts a new story: the alert it ends with shouldn't be
+    // folded into whatever the previous one last said (`alertWorktree`).
+    resetAlertLatch([id]);
     // start_session persists a session id immediately, so this worktree is
     // resumable from now on even before the next loadAll() confirms it.
     const worktrees = useStore
