@@ -3,7 +3,13 @@ import type { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { clsx } from "clsx";
 import { Play, Square } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { LogLayout } from "../lib/log-layout";
 import {
   decodeSnapshot,
   drainOutput,
@@ -16,7 +22,9 @@ import { invoke } from "../lib/tauri";
 import {
   applyTerminalFont,
   attachCopyOnCtrlC,
+  attachHorizontalScroll,
   createLinkedTerminal,
+  type HorizontalScroll,
   resolveTerminalFontFamily,
 } from "../lib/terminal";
 import { showError } from "../lib/toasts";
@@ -31,6 +39,14 @@ import { Tooltip } from "./Tooltip";
 /** Stable empty row for worktrees with no justfile/package scripts, so the
  * `targets` value doesn't get a new identity on every render. */
 const EMPTY_TARGETS: RunTargets = { source: null, targets: [] };
+
+/** Size the command box to its content, up to the `max-height` the stylesheet
+ * (`.command-box`) allows, after which it scrolls. `height: auto` first, or a
+ * shrinking command keeps the taller box's min-height. */
+function autoGrowCommand(el: HTMLTextAreaElement) {
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight}px`;
+}
 
 /** The Run tab's content for the currently selected worktree — a persistent
  * command input plus a read-only terminal streaming a long-lived dev-server
@@ -73,12 +89,21 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     () => new Map<string, string>(),
   );
   const lastTarget = lastTargetByWtId.get(id) ?? null;
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  /** The log viewer's box, for Escape to hand focus back to. */
+  const logRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<{
     term: Terminal;
     fit: FitAddon;
     written: number;
+    /** The retained bytes the terminal currently shows (the unshifted
+     * source `hscroll` re-renders from). */
+    source: string;
+    /** Built by the resize effect below, not here: it needs the
+     * {@link LogLayout} that effect also owns, so the two can share one
+     * answer to "was this resize mine?". */
+    hscroll: HorizontalScroll | null;
   } | null>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: seeds the per-worktree command map only on first view of `id`, not on every `commandByWtId`/`setCommand` identity change
@@ -159,7 +184,8 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   // creating the terminal for a worktree that already has retained output
   // by the time this component first mounts.
   useEffect(() => {
-    if (!containerRef.current) return;
+    const container = containerRef.current;
+    if (!container) return;
     if (!termRef.current) {
       const { term, fit } = createLinkedTerminal({
         fontFamily: resolveTerminalFontFamily(
@@ -171,13 +197,17 @@ export function RunPanel({ wt }: { wt: Worktree }) {
         convertEol: true,
         theme: THEME,
       });
-      term.open(containerRef.current);
+      term.open(container);
       attachCopyOnCtrlC(term);
       fit.fit();
       invoke("resize_run", { key: id, rows: term.rows, cols: term.cols }).catch(
         () => {},
       );
-      termRef.current = { term, fit, written: 0 };
+      // The retained bytes as the terminal was last told about them. `hscroll`
+      // paints the shifted "scrolled right" view from here (see
+      // `attachHorizontalScroll`); keeping it local means a shift re-renders
+      // the log regardless of which worktree's state the store holds now.
+      termRef.current = { term, fit, written: 0, source: "", hscroll: null };
     }
 
     const entry = termRef.current;
@@ -187,8 +217,31 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     // while new output keeps arriving. `drainOutput` also reports a rewind
     // (a fresh Run replacing the buffer), which clears the terminal.
     const delta = drainOutput(state, entry.written);
-    if (delta.reset) entry.term.reset();
-    if (delta.data.length > 0) entry.term.write(delta.data);
+    // Deliberately read *after* the reset: `hscroll` is built by the resize
+    // effect, which may not have run yet on the render that mounts this panel
+    // with retained output. By the time a later state arrives it exists, and
+    // `null` here means the fitted layout (which has no shifted view and no
+    // auto-wrap-off to keep).
+    if (delta.reset) {
+      entry.hscroll?.reset();
+      if (!entry.hscroll) entry.term.reset();
+      entry.written = 0;
+    }
+    if (entry.hscroll && !entry.hscroll.passthrough()) {
+      // Reading the log scrolled right: the terminal shows a shifted copy, so
+      // it has to be repainted from the retained bytes rather than appended to.
+      entry.source = new TextDecoder().decode(state.output);
+      entry.written = delta.next;
+      entry.hscroll.rebuild();
+      return;
+    }
+    if (delta.data.length > 0) {
+      // Through `hscroll`, not `term.write` directly: it records what the
+      // terminal holds, so a later shift re-renders the current bytes rather
+      // than none.
+      entry.source += new TextDecoder().decode(delta.data);
+      entry.term.write(delta.data);
+    }
     entry.written = delta.next;
   }, [id, state]);
 
@@ -204,25 +257,86 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   // the setup panel's equivalent effect). Also disposes the terminal whenever
   // the worktree changes or the component unmounts.
   useEffect(() => {
-    if (!containerRef.current) return;
-    const observer = new ResizeObserver(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    // Fitting is also what gives the fitted view something to fall back to:
+    // a widened (`log-wide`) log would otherwise stay wider than the terminal
+    // after the pane shrinks.
+    const refit = () => {
       const entry = termRef.current;
-      const el = containerRef.current;
-      if (!entry || !el) return;
-      // This panel stays mounted while its tab is `hidden` (MainPane), where
-      // the box measures 0×0 — fitting then would resize the live Run PTY to
-      // xterm's 1×1 minimum for a frame. It refits when the tab is shown.
+      if (!entry) return;
       if (el.clientWidth === 0 || el.clientHeight === 0) return;
+      el.classList.remove("log-wide");
+      entry.hscroll?.rebuild();
       entry.fit.fit();
       invoke("resize_run", {
         key: id,
         rows: entry.term.rows,
         cols: entry.term.cols,
       }).catch(() => {});
-    });
-    observer.observe(containerRef.current);
+    };
+    // Whether a size change is the widened layout's own reflow or the pane
+    // really moving — the answer `hscroll` vouches for and this observer asks
+    // for, so Shift+click isn't undone by the reflow it just caused.
+    const layout = new LogLayout();
+    const onResize = () => {
+      const entry = termRef.current;
+      if (!entry) return;
+      if (el.clientWidth === 0 || el.clientHeight === 0) return;
+      const decision = layout.classify(entry.hscroll?.widened() ?? false);
+      if (decision.kind === "leave-widened") refit();
+      else refitInPlace(entry);
+    };
+    const refitInPlace = (entry: NonNullable<typeof termRef.current>) => {
+      entry.fit.fit();
+      invoke("resize_run", {
+        key: id,
+        rows: entry.term.rows,
+        cols: entry.term.cols,
+      }).catch(() => {});
+    };
+    if (termRef.current && !termRef.current.hscroll) {
+      // Built here rather than with the terminal: it needs `layout`, and it
+      // toggles `log-wide` on this same element.
+      termRef.current.hscroll = attachHorizontalScroll(
+        termRef.current.term,
+        el,
+        // From the ref, not a capture: the effect above grows the entry's
+        // `source` as output arrives, and a shift re-renders what the
+        // terminal is holding *then*.
+        () => termRef.current?.source ?? "",
+        () => {
+          // About to widen: the box is about to stop being the pane's width,
+          // and is whatever it becomes next — accept the first change (and
+          // one more, if the browser reports the reflow twice) instead of
+          // treating it as the pane moving.
+          layout.vouch();
+        },
+        () => {
+          layout.settle();
+          if (termRef.current) refitInPlace(termRef.current);
+        },
+      );
+    }
+    // A plain `window resize` listener misses the case that actually bit us:
+    // this panel mounts (and does its first `fit()`) while the Run tab is
+    // still `hidden` (`display: none`) behind whatever tab was active on
+    // worktree switch, so the container measures 0×0 and the terminal falls
+    // back to xterm's default 80×24 — producing the garbled, wide-spaced
+    // rendering you get once the pane becomes visible without ever being
+    // told to re-fit. `ResizeObserver` fires on *any* box-size change,
+    // including a hidden→visible transition once the Run tab becomes active,
+    // so it self-heals regardless of when that happens (same fix as
+    // the setup panel's equivalent effect).
+    //
+    // This panel stays mounted while its tab is `hidden` (MainPane), where
+    // the box measures 0×0 — fitting then would resize the live Run PTY to
+    // xterm's 1×1 minimum for a frame. It refits when the tab is shown.
+    const observer = new ResizeObserver(onResize);
+    observer.observe(el);
     return () => {
       observer.disconnect();
+      termRef.current?.hscroll?.dispose();
       termRef.current?.term.dispose();
       termRef.current = null;
     };
@@ -255,7 +369,9 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   function resetLog() {
     const entry = termRef.current;
     if (!entry) return;
-    entry.term.reset();
+    if (entry.hscroll) entry.hscroll.reset();
+    else entry.term.reset();
+    entry.source = "";
     entry.written = 0;
   }
 
@@ -337,6 +453,31 @@ export function RunPanel({ wt }: { wt: Worktree }) {
 
   /** Same entry point for the ▶ button and Enter in the command box, so
    * both go through `startRun`'s stale-run reconcile. */
+  // Grow the command box to its content whenever the value changes from
+  // anywhere but typing (the auto-detected prefill, a target chip).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only the box's own text sizes it
+  useEffect(() => {
+    if (inputRef.current) autoGrowCommand(inputRef.current);
+  }, [command]);
+
+  /** Enter submits (the form/▶ path, including the stale-run reconcile),
+   * Shift+Enter is a newline, and Escape hands focus back to the log so a
+   * stray Enter after reading a build error can't re-run the command. That's
+   * a *focus move*, not a `blur()`: blurring drops focus on `<body>`, which
+   * both loses the caret position and leaves Nothing focused for the next Tab
+   * to start from. */
+  function handleCommandKey(e: ReactKeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void handleRun();
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      logRef.current?.focus();
+    }
+  }
+
   async function handleRun() {
     // A blank command (or a live run) is a no-op rather than an error,
     // matching the button's `disabled={!command.trim()}` and the input's
@@ -386,22 +527,35 @@ export function RunPanel({ wt }: { wt: Worktree }) {
           form's only button is `disabled`, which is the same
           `disabled={!command.trim()}` the ▶ button carries. `handleRun`
           re-checks both that and `running` anyway, and routes through
-          `startRun` so the stale-run reconcile still runs. */}
+          `startRun` so the stale-run reconcile still runs.
+          `items-start`: the command box grows with its content (a `<textarea>`
+          — see `handleKey` for why Enter still submits). */}
       <form
-        className="flex items-center gap-2 px-4 py-2 border-b border-border"
+        className="flex items-start gap-2 px-4 py-2 border-b border-border"
         onSubmit={(e) => {
           e.preventDefault();
           void handleRun();
         }}
       >
-        <input
+        <textarea
           ref={inputRef}
-          type="text"
-          className="flex-1 bg-surface-2 border border-border rounded-md px-2 py-1 text-body"
+          rows={1}
+          className={clsx(
+            "flex-1 resize-y bg-surface-2 border border-border rounded-md px-2 py-1 text-body font-mono",
+            styles.commandBox,
+          )}
           placeholder="e.g. pnpm dev"
+          aria-label="Run command"
+          // A blank line at the end is deliberate while typing; Enter is
+          // what submits, so only the button should see it trimmed.
           value={command}
           disabled={running}
+          // Height from the content, up to `max-h` in the stylesheet: a
+          // one-liner looks like the old input, a multi-line command doesn't
+          // hide its own tail.
+          onInput={(e) => autoGrowCommand(e.currentTarget)}
           onChange={(e) => setCommand(e.target.value)}
+          onKeyDown={(e) => handleCommandKey(e)}
         />
         {running ? (
           <Tooltip label="Stop run">
@@ -459,7 +613,17 @@ export function RunPanel({ wt }: { wt: Worktree }) {
           Exited — exit code unknown
         </p>
       )}
-      <div className="relative flex-1 min-h-0 mx-2 mb-2">
+      {/* biome-ignore lint/a11y/useSemanticElements: a <fieldset> would drag
+          its own border, padding and min-inline-size into the layout; this is
+          just the log's box, which Escape focuses so the next keystroke goes
+          to the log rather than back into the command box. */}
+      <div
+        ref={logRef}
+        role="group"
+        aria-label="Run log"
+        className="log-scroll relative flex-1 min-h-0 mx-2 mb-2"
+        tabIndex={-1}
+      >
         <div
           ref={containerRef}
           data-testid="run-terminal"

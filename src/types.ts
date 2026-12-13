@@ -104,11 +104,16 @@ export interface ReviewFile {
 }
 
 /** What a self-review of a worktree covers. `base: null` means there's no
- * branch diff to review; `merge_base` is the fork point SHA that actually
- * names the diff (see `corral_core::review::ReviewScope::merge_base`). */
+ * branch-with-base diff; `merge_base` is the fork point SHA that actually
+ * names the diff (see `corral_core::review::ReviewScope::merge_base`), and
+ * `head` is the checked-out branch (`null` when detached). `on_base` says the
+ * worktree is *sitting on* its base branch — why `base: null` isn't the same
+ * as "no base exists" (see `corral_core::review::ReviewScope::on_base`). */
 export interface ReviewScope {
   base: string | null;
   merge_base: string | null;
+  head: string | null;
+  on_base: boolean;
   files: ReviewFile[];
 }
 

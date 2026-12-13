@@ -362,9 +362,22 @@ pub fn platform_defaults() -> PlatformDefaults {
 /// bytes, or `None` when the process snapshot fails (see
 /// `corral_core::process`). Polled by the sidebar header to answer "is this
 /// eating my RAM" across parallel agents.
+///
+/// `async` + `spawn_blocking`: the walk reads the whole process table every
+/// poll (every 5 s, per window), and a non-`async` body runs inline on the
+/// GTK main thread. No single walk is expensive, but it repeats forever and
+/// scales with session count — exactly the situation corral exists to
+/// create. Caching is deliberately *not* added on top: the poll interval is
+/// already coarse, and a cache would show stale numbers right after an agent
+/// exits, which is when the number is most interesting.
 #[tauri::command]
-pub fn memory_usage() -> Option<u64> {
-    corral_core::process::total_rss_bytes()
+pub async fn memory_usage() -> Option<u64> {
+    tauri::async_runtime::spawn_blocking(corral_core::process::total_rss_bytes)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("memory_usage: process walk panicked: {e}");
+            None
+        })
 }
 
 /// A Markdown "corral diagnostics" block for a bug report: the same snapshot

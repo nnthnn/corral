@@ -8,3 +8,15 @@
   --btn-border: var(--color-primary);
   color: var(--color-primary);
 }
+
+/* The Run command box. A `<textarea>` so a command can span several lines
+ * (DEV-74) — a real shell command line benefits from `&&` on its own line —
+ * while still looking like the one-line input it replaced: one row's worth of
+ * height, grown to the content by `autoGrowCommand`, and never taller than
+ * `max-height` (past that it scrolls, since the log below needs the room). */
+.commandBox {
+  min-height: 1.9rem;
+  max-height: 10rem;
+  line-height: 1.4;
+  overflow-y: auto;
+}

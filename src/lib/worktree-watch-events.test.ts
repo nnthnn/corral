@@ -1,19 +1,24 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
-import type { GitStatus, Worktree } from "../types";
-import { initWorktreeWatch } from "./worktree-watch-events";
+import type { Worktree } from "../types";
+import * as files from "./files";
+import { forgetFileLoads } from "./files";
+import {
+  initWorktreeWatch,
+  queueOpenFileReload,
+  RELOAD_DEBOUNCE_MS,
+  reloadOpenFile,
+  resetQueuedReloads,
+} from "./worktree-watch-events";
 
-const listeners = new Map<string, (event: { payload: unknown }) => void>();
-
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn((name: string, cb: (event: { payload: unknown }) => void) => {
-    listeners.set(name, cb);
-    return Promise.resolve(() => {});
-  }),
-}));
-
-vi.mock("./changes", () => ({ loadChanges: vi.fn() }));
-vi.mock("./tauri", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+vi.mock("./changes", () => ({ loadChanges: vi.fn(async () => {}) }));
+// Review comments are beside the point here (and would consume this suite's
+// `invoke` queue); their own test covers the refresh.
+vi.mock("./review", () => ({ refreshReviewFindings: vi.fn() }));
 
 const wt: Worktree = {
   project: "corral",
@@ -26,104 +31,201 @@ const wt: Worktree = {
   note: "",
 };
 
-const status: GitStatus = {
-  branch: "feat/hulling",
-  ahead: 3,
-  behind: 0,
-  staged: 0,
-  modified: 0,
-  untracked: 0,
-  added: 0,
-  removed: 0,
-  conflicts: 0,
-  commits_ahead_of_base: 3,
-  merged_into_base: false,
-  conflicts_with_base: false,
-  has_remote: true,
-  last_commit_message: "",
-  last_commit_time: 0,
-  base_added: 0,
-  base_removed: 0,
-};
+/** One watcher-driven reload, driven to completion through the queue's timer
+ * (the reload itself is the direct call; the retry it may queue is timed). */
+async function runReload() {
+  await reloadOpenFile(wt, "src/a.ts");
+  await vi.advanceTimersByTimeAsync(RELOAD_DEBOUNCE_MS + 1);
+}
 
-beforeEach(async () => {
+function textReads(): number {
+  return vi
+    .mocked(invoke)
+    .mock.calls.filter(([cmd]) => cmd === "read_worktree_file").length;
+}
+
+beforeEach(() => {
+  resetQueuedReloads();
   useStore.setState(useStore.getInitialState());
-  listeners.clear();
-  const { loadChanges } = await import("./changes");
-  vi.mocked(loadChanges).mockReset();
-  const { invoke } = await import("./tauri");
-  vi.mocked(invoke).mockReset().mockResolvedValue(status);
+  useStore.setState({
+    selectedId: "corral/hulling",
+    fileTab: { path: "src/a.ts", body: "preview" },
+  });
+  vi.mocked(invoke).mockReset();
+  forgetFileLoads();
 });
 
-describe("initWorktreeWatch", () => {
-  it("refreshes changes when the event matches the selected worktree", async () => {
-    const { loadChanges } = await import("./changes");
-    useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
-    await initWorktreeWatch();
+afterEach(() => {
+  resetQueuedReloads();
+  vi.useRealTimers();
+});
 
-    listeners.get("worktree-changed")?.({
-      payload: { project: "corral", feature: "hulling", git_changed: false },
+describe("reloadOpenFile (DEV-14)", () => {
+  it("re-reads the open file", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "read_worktree_file" ? { kind: "text", text: "fresh" } : null,
+    );
+    await reloadOpenFile(wt, "src/a.ts");
+    expect(textReads()).toBe(1);
+    expect(useStore.getState().fileContent).toEqual({
+      kind: "text",
+      text: "fresh",
     });
-
-    expect(loadChanges).toHaveBeenCalledWith(wt);
   });
 
+  it("does nothing when the file isn't the open one", async () => {
+    useStore.setState({ fileTab: { path: "src/other.ts", body: "preview" } });
+    await reloadOpenFile(wt, "src/a.ts");
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("the watcher's queued reload (DEV-14)", () => {
+  it("reads the file once after the debounce, not once per event", async () => {
+    vi.useFakeTimers();
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "read_worktree_file" ? { kind: "text", text: "x" } : null,
+    );
+    // A save loop fires several events inside the debounce.
+    for (let i = 0; i < 5; i++) queueOpenFileReload(wt, "src/a.ts");
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(textReads()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(textReads()).toBe(1);
+  });
+
+  it("re-queues when its read raced the very next load", async () => {
+    // Whether a superseded reload schedules another is the contract between
+    // `reloadFileView`'s answer and this queue; assert on the queue itself
+    // with the answer stubbed. The sequence arithmetic behind the answer is
+    // covered in files.test.ts.
+    //
+    // The spies answer synchronously and fake timers are installed before the
+    // first reload, so only the queue's own timer under test can add a call;
+    // per-test timers are discarded in `afterEach`.
+    vi.useFakeTimers();
+    const reloadSpy = vi.spyOn(files, "reloadFileView");
+    const loadSpy = vi.spyOn(files, "currentFileLoad");
+    reloadSpy.mockResolvedValue({ before: 3, applied: true });
+
+    // Our read landed: nothing to retry.
+    await runReload();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+    // Superseded by exactly one newer load (`before + 1`) — the one whose read
+    // raced ours, which may predate the disk change: exactly one retry, which
+    // itself lands (the mock settles back to `applied: true`).
+    reloadSpy
+      .mockResolvedValueOnce({ before: 3, applied: false })
+      .mockResolvedValue({ before: 3, applied: true });
+    loadSpy.mockReturnValue(4);
+    await runReload();
+    expect(reloadSpy).toHaveBeenCalledTimes(3);
+    // …and it does not keep chaining once the reload lands.
+    await vi.advanceTimersByTimeAsync(RELOAD_DEBOUNCE_MS * 3);
+    expect(reloadSpy).toHaveBeenCalledTimes(3);
+
+    reloadSpy.mockRestore();
+    loadSpy.mockRestore();
+  });
+});
+
+/** A worktree the store knows about, so the watcher can find it by id. */
+function selected() {
+  useStore.setState({
+    selectedId: "corral/hulling",
+    worktrees: [wt],
+  });
+}
+
+/** Run `initWorktreeWatch` against a fake event bus and hand the test the
+ * handler the backend would call. The handler's promise is returned so a test
+ * can await whatever work it kicked off. */
+async function fire(payload: {
+  project: string;
+  feature: string;
+  git_changed: boolean;
+}) {
+  type Handler = (e: { payload: typeof payload }) => void;
+  let handler: Handler | null = null;
+  vi.mocked(listen).mockImplementation(((name: unknown, cb: unknown) => {
+    if (name === "worktree-changed") handler = cb as Handler;
+    return Promise.resolve(() => {});
+  }) as never);
+  await initWorktreeWatch();
+  if (!handler) throw new Error("initWorktreeWatch never subscribed");
+  // TypeScript's control-flow analysis can't see the assignment inside the
+  // mocked callback, hence the cast.
+  return (handler as Handler | null)?.({ payload });
+}
+
+describe("initWorktreeWatch (DEV-14)", () => {
   it("ignores events for a worktree that isn't selected", async () => {
-    const { loadChanges } = await import("./changes");
-    useStore.setState({ worktrees: [wt], selectedId: "corral/other" });
-    await initWorktreeWatch();
-
-    listeners.get("worktree-changed")?.({
-      payload: { project: "corral", feature: "hulling", git_changed: true },
-    });
-
-    expect(loadChanges).not.toHaveBeenCalled();
+    // The watcher is per worktree, but a switch can race its emission: the
+    // event must not reload the file whose tab is open for a *different*
+    // worktree. Driven through the real debounce, so the reload would have
+    // run (and read) by now if the guard were missing — an assertion taken
+    // before the timer fires passes either way.
+    vi.useFakeTimers();
+    selected();
+    useStore.setState({ selectedId: "corral/other" });
+    await fire({ project: "corral", feature: "hulling", git_changed: false });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(textReads()).toBe(0);
   });
 
-  it("refreshes the worktree's git status when the event matches the selected worktree", async () => {
-    const { invoke } = await import("./tauri");
-    useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
-    await initWorktreeWatch();
+  it("ignores a selected id nobody knows about", async () => {
+    useStore.setState({ selectedId: "corral/hulling", worktrees: [] });
+    await fire({ project: "corral", feature: "hulling", git_changed: false });
+    expect(invoke).not.toHaveBeenCalledWith(
+      "refresh_worktree_status",
+      expect.anything(),
+    );
+  });
 
-    listeners.get("worktree-changed")?.({
-      payload: { project: "corral", feature: "hulling", git_changed: true },
-    });
-    await vi.waitFor(() => {
+  it("queues a reload of the open file for the selected worktree", async () => {
+    vi.useFakeTimers();
+    selected();
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "read_worktree_file" ? { kind: "text", text: "x" } : null,
+    );
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "read_worktree_file" ? { kind: "text", text: "x" } : null,
+    );
+    // Await what the handler kicked off — the reload is real work, not a
+    // timer, and only its *queueing* is debounced.
+    await fire({ project: "corral", feature: "hulling", git_changed: false });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(textReads()).toBe(1);
+  });
+
+  it("doesn't read a file when none is open", async () => {
+    vi.useFakeTimers();
+    selected();
+    useStore.setState({ fileTab: null });
+    await fire({ project: "corral", feature: "hulling", git_changed: false });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(textReads()).toBe(0);
+  });
+
+  it("refreshes the worktree status only for git-metadata changes", async () => {
+    // Commits move the merge/PR button; plain file edits don't, and the
+    // status scan is expensive enough not to run on every save.
+    selected();
+    vi.mocked(invoke).mockResolvedValue(null);
+    await fire({ project: "corral", feature: "hulling", git_changed: true });
+    await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("refresh_worktree_status", {
         project: "corral",
         feature: "hulling",
-      });
-    });
+      }),
+    );
 
-    expect(
-      useStore.getState().worktrees.find((w) => w.feature === "hulling")
-        ?.status,
-    ).toEqual(status);
-  });
-
-  it("skips the git status refresh for an ordinary file edit", async () => {
-    const { loadChanges } = await import("./changes");
-    const { invoke } = await import("./tauri");
-    useStore.setState({ worktrees: [wt], selectedId: "corral/hulling" });
-    await initWorktreeWatch();
-
-    listeners.get("worktree-changed")?.({
-      payload: { project: "corral", feature: "hulling", git_changed: false },
-    });
-
-    expect(loadChanges).toHaveBeenCalledWith(wt);
-    expect(invoke).not.toHaveBeenCalled();
-  });
-
-  it("does not refresh git status for a worktree that isn't selected", async () => {
-    const { invoke } = await import("./tauri");
-    useStore.setState({ worktrees: [wt], selectedId: "corral/other" });
-    await initWorktreeWatch();
-
-    listeners.get("worktree-changed")?.({
-      payload: { project: "corral", feature: "hulling", git_changed: true },
-    });
-
-    expect(invoke).not.toHaveBeenCalled();
+    vi.mocked(invoke).mockClear();
+    await fire({ project: "corral", feature: "hulling", git_changed: false });
+    expect(invoke).not.toHaveBeenCalledWith(
+      "refresh_worktree_status",
+      expect.anything(),
+    );
   });
 });

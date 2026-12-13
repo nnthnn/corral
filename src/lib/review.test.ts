@@ -56,11 +56,18 @@ function file(path: string, overrides: Partial<ReviewFile> = {}): ReviewFile {
   return { path, status: "modified", added: 10, removed: 2, ...overrides };
 }
 
-function scope(files: ReviewFile[], base: string | null = "main"): ReviewScope {
+function scope(
+  files: ReviewFile[],
+  base: string | null = "main",
+  overrides: Partial<ReviewScope> = {},
+): ReviewScope {
   return {
     base,
     merge_base: base ? "0123456789abcdef0123456789abcdef01234567" : null,
+    head: base ? "feat/hulling" : null,
+    on_base: false,
     files,
+    ...overrides,
   };
 }
 
@@ -206,6 +213,32 @@ describe("reviewInstructionsMarkdown", () => {
     const text = reviewInstructionsMarkdown(wt, scope([], null));
     expect(text).toContain("nothing to review");
     expect(text).toContain("no base branch detected");
+  });
+
+  it("says the worktree is on its base instead of claiming no base exists", () => {
+    // `base: null` has two causes. A checkout sitting on `main` has a real
+    // working-tree diff; telling the reviewer "no base branch detected" made
+    // it read as a whole-branch review of nothing.
+    const text = reviewInstructionsMarkdown(
+      wt,
+      scope([file("src/a.ts")], null, { head: "main", on_base: true }),
+    );
+    expect(text).toContain("this *is* the base branch");
+    expect(text).not.toContain("no base branch detected");
+    expect(text).not.toContain("Base: `HEAD");
+    // The diff it points at is the working tree, not a fork-point SHA.
+    expect(text).toContain("git diff HEAD");
+    expect(text).toContain("uncommitted");
+  });
+
+  it("distinguishes an empty on-base scope from an empty baseless one", () => {
+    const onBase = reviewInstructionsMarkdown(
+      wt,
+      scope([], null, { head: "main", on_base: true }),
+    );
+    expect(onBase).toContain("no branch diff to review");
+    const baseless = reviewInstructionsMarkdown(wt, scope([], null));
+    expect(baseless).toContain("whatever\nuncommitted work exists");
   });
 });
 

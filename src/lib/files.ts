@@ -94,10 +94,47 @@ export function viewFor(
   return file?.status === "untracked" ? "preview" : "diff";
 }
 
+/** How a file's body was resolved when it was opened — `auto` until the first
+ * fetch decides, then the body that was loaded. */
+export type FileBody = "auto" | "diff" | "preview";
+
+/** Bumped per worktree and path on every load, so a reload that settles after
+ * a *newer* open/reload of the same file can't paint the older text — the
+ * same generation idea as `refreshReviewFindings`' `refreshSeq`. */
+const loadSeq = new Map<string, number>();
+
+/** Exported for tests, which need a clean slate: a generation left over from
+ * an earlier test would make the next load of the same path look superseded. */
+export function forgetFileLoads(): void {
+  loadSeq.clear();
+}
+
+/** Which load is current for one file — the same sequence `loadFileView`
+ * checks, so callers can tell "my answer landed" from "a newer load owns the
+ * tab". `0` means nothing has been loaded for it yet. */
+export function currentFileLoad(
+  wt: { project: string; feature: string },
+  path: string,
+): number {
+  return loadSeq.get(loadKey(wt, path)) ?? 0;
+}
+
+function loadKey(
+  wt: { project: string; feature: string },
+  path: string,
+): string {
+  return `${wt.project}/${wt.feature}:${path}`;
+}
+
 export async function loadFileView(
   wt: Worktree,
   path: string,
-  body: "auto" | "diff" | "preview" = "preview",
+  body: FileBody = "preview",
+  /** Skip the review-findings refresh. A watcher-driven reload keeps the
+   * comment count it already shows: the agent isn't publishing a review just
+   * because it saved a file, and a reload that retries would otherwise fire
+   * two more store reads each time. */
+  { refreshFindings = true }: { refreshFindings?: boolean } = {},
 ): Promise<void> {
   const id = wtId(wt);
   if (useStore.getState().selectedId !== id) return;
@@ -115,7 +152,7 @@ export async function loadFileView(
   });
   const isStillActive = () => {
     const s = useStore.getState();
-    return s.selectedId === id && s.fileTab === fileTab;
+    return s.selectedId === id && s.fileTab?.path === path;
   };
   // Review comments are decoration on the *diff*, but the file header shows
   // their count on a preview too (with a "Show diff" affordance), and the tree
@@ -126,11 +163,21 @@ export async function loadFileView(
   // (`refreshReviewFindings` sequences concurrent calls per worktree); the
   // badge or inline rows appear when the read lands. The extra two reads for a
   // plain preview are what keep the count from going stale there.
-  void refreshReviewFindings(wt);
+  if (refreshFindings) void refreshReviewFindings(wt);
+  // The generation this load owns, taken up front: the body resolution below
+  // can itself await, and a load for a file that's been replaced in the
+  // meantime must not land — neither its body nor its text.
+  const key = loadKey(wt, path);
+  const seq = (loadSeq.get(key) ?? 0) + 1;
+  loadSeq.set(key, seq);
+  const isCurrent = () => loadSeq.get(key) === seq && isStillActive();
   const image = body === "auto" && (await isImageFile(path));
-  if (!isStillActive()) return;
+  if (!isCurrent()) return;
   const resolvedBody =
     body === "auto" ? viewFor(useStore.getState().changes, path, image) : body;
+  // Recorded on the tab so a later reload (the worktree watcher) re-fetches
+  // the body the user is actually looking at instead of re-deriving it.
+  useStore.setState({ fileTab: { path, body: resolvedBody } });
   try {
     if (resolvedBody === "diff") {
       const diff = await invoke("file_diff", {
@@ -138,23 +185,67 @@ export async function loadFileView(
         feature: wt.feature,
         path,
       });
-      if (isStillActive()) useStore.setState({ diffContent: diff });
+      if (isCurrent()) useStore.setState({ diffContent: diff });
     } else {
       const content = await invoke("read_worktree_file", {
         project: wt.project,
         feature: wt.feature,
         path,
       });
-      if (isStillActive()) useStore.setState({ fileContent: content });
+      if (isCurrent()) useStore.setState({ fileContent: content });
     }
   } catch (err) {
-    if (!isStillActive()) return;
+    if (!isCurrent()) return;
     useStore.setState(
       resolvedBody === "diff"
         ? { diffError: String(err) }
         : { fileError: String(err) },
     );
   }
+}
+
+/** Re-fetch the open file's body from disk after it changed there (the
+ * worktree watcher), keeping the view the user is already looking at — a diff
+ * stays a diff, a preview stays a preview. The caller saves and restores the
+ * scroll position: this only replaces the text.
+ *
+ * Dropped unless `path` is still the open file: the watcher is per worktree,
+ * so the event can arrive long after the user moved on.
+ *
+ * Returns `false` when this reload lost its generation to a newer load of the
+ * *same* path — e.g. an open that landed while this one was fetching. Nothing
+ * is painted then (the newer load owns the tab). Whether that leaves the tab
+ * stale depends on which load started first, so the caller gets the sequence
+ * this reload began at (`before`, as `currentFileLoad` reports it) and can
+ * compare it with `currentFileLoad` afterwards:
+ *
+ * - the current load is exactly `before + 1` → the very next load took over,
+ *   the one whose read raced ours. Its body may have been decided before the
+ *   disk changed, so a watcher caller queues another reload (the next
+ *   filesystem event may never come for a file the agent has stopped writing);
+ * - anything further along → loads issued after that one, so the newest read
+ *   a state at least as recent.
+ *
+ * `applied: true` (no load started after this one) means our own read is on
+ * screen.
+ *
+ * A `null` return means nothing was attempted (the file isn't the open one,
+ * or another worktree is selected). */
+export async function reloadFileView(
+  wt: Worktree,
+  path: string,
+): Promise<{ before: number; applied: boolean } | null> {
+  const s = useStore.getState();
+  if (s.selectedId !== wtId(wt)) return null;
+  if (s.fileTab?.path !== path) return null;
+  // Until the first load resolves, `body` is still `auto`: reloading with
+  // that re-derives it, which is right.
+  const key = loadKey(wt, path);
+  const before = loadSeq.get(key) ?? 0;
+  await loadFileView(wt, path, s.fileTab.body ?? "auto", {
+    refreshFindings: false,
+  });
+  return { before, applied: (loadSeq.get(key) ?? 0) === before + 1 };
 }
 
 /** Opens `path` in the File tab with an explicit body. */

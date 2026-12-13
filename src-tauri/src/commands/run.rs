@@ -116,21 +116,39 @@ pub fn resize_run(
 /// project's saved `run_command` override if one exists, else a best-effort
 /// auto-detected guess (see `run_detect`), else an empty string meaning
 /// "nothing to suggest, wait for the user to type one".
+///
+/// `async` + `spawn_blocking`: plain detection is filesystem reads, but a
+/// Rust project's fallback now shells out to `cargo metadata` (see
+/// `detect::cargo_run_command`), which on a large workspace is seconds of
+/// work. A non-`async` command runs inline on the GTK main thread, i.e. on
+/// the very path that fills the Run tab.
 #[tauri::command]
-pub fn resolve_run_command(project: String, feature: String) -> Result<String, String> {
-    let settings = corral_core::project_settings::get(&project).str_err()?;
-    if !settings.run_command.trim().is_empty() {
-        return Ok(settings.run_command);
-    }
-    let cwd = corral_core::config::worktree_path(&project, &feature).str_err()?;
-    Ok(detect_run_command(&cwd).unwrap_or_default())
+pub async fn resolve_run_command(project: String, feature: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = corral_core::project_settings::get(&project).str_err()?;
+        if !settings.run_command.trim().is_empty() {
+            return Ok(settings.run_command);
+        }
+        let cwd = corral_core::config::worktree_path(&project, &feature).str_err()?;
+        Ok(detect_run_command(&cwd).unwrap_or_default())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// List this worktree's one-click run targets for the Run tab: a justfile's
 /// public recipes, else the `package.json` scripts (see `run_targets`). Empty
 /// when neither exists — the tab then falls back to its plain command field.
+///
+/// `async` + `spawn_blocking` for the same reason as `resolve_run_command`:
+/// this reads a justfile and/or `package.json` for a project the user may be
+/// opening for the first time, on a cold cache, from the main thread.
 #[tauri::command]
-pub fn list_run_targets(project: String, feature: String) -> Result<RunTargets, String> {
-    let cwd = corral_core::config::worktree_path(&project, &feature).str_err()?;
-    Ok(run_targets::list_targets(&cwd))
+pub async fn list_run_targets(project: String, feature: String) -> Result<RunTargets, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cwd = corral_core::config::worktree_path(&project, &feature).str_err()?;
+        Ok(run_targets::list_targets(&cwd))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

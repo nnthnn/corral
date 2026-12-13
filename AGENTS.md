@@ -481,10 +481,12 @@ see: matching was a plain substring, so killing session `abc` also killed
   `async` + `spawn_blocking` because their bodies have to wait on the webview
   (see the `getter!` note below). Synchronous **and still wrong** — next
   candidates, all of which do real I/O inline: `branch_changes`, `file_diff`,
-  `revert_file`, `list_worktree_dir`, `read_worktree_file`, `send_notification`
-  (blocking DBus), `memory_usage` (polled `sysinfo` process-tree walk),
-  `save_pasted_image`,
-  `save_text_attachment`, `resolve_run_command`, `list_run_targets`.
+  `list_worktree_dir`, `read_worktree_file`, `send_notification` (blocking
+  DBus), `save_pasted_image`, `save_text_attachment`.
+  **Already fixed** (do not re-list them here): `revert_file`, `memory_usage`,
+  `resolve_run_command` and `list_run_targets` are `async` +
+  `spawn_blocking` — DEV-58 / DEV-62 / DEV-59, the last two because run
+  detection now shells out to `cargo metadata`.
 - **Clearing per-worktree state goes through
   `worktree::clear_worktree_state(keys)`.** All three stores (session ids,
   notes, titles) have to be cleared together — `remove` and project removal
@@ -1034,6 +1036,19 @@ see: matching was a plain substring, so killing session `abc` also killed
     reason.
   - A panel wrapper may stay mounted to own layout and `hidden`; the rule
     applies to its contents.
+- **The Run/Setup log viewers scroll horizontally by re-rendering, not by
+  panning.** xterm *wraps* at its column count (and `fit.fit()` pins the PTY's
+  `$COLUMNS` to the pane), so a long line isn't hidden past the edge — it
+  continues on the next display row, and no scroll container can reach it.
+  `attachHorizontalScroll` (`src/lib/terminal.ts`) therefore gives the two
+  read-only logs two gestures over the *retained bytes*: Shift+wheel (or a
+  trackpad swipe) shifts every logical line by N columns and repaints from the
+  caller's `source` snapshot; Shift+click toggles `log-wide` on the container
+  (widen past the pane inside the `.log-scroll` parent, auto-wrap off). The
+  panels must append through the entry's `source`, never write retained output
+  straight to the terminal, or a shift re-renders stale text.
+  Don't "fix" this by stopping the fit for these viewers: `$COLUMNS` has to
+  match what's on screen, and a fixed wide PTY just wraps differently.
 - **Always use `clsx` for `className`, never string concatenation.** Enforced
   by a Biome GritQL plugin (`biome-plugins/no-classname-concat.grit`) that
   flags `className={... + ...}`.
@@ -1276,6 +1291,9 @@ not in a repo file. As of the latest work, implemented:
   command (`corral-core::detect`) and one-click target chips: the justfile's
   public recipes when the worktree has one, else the `package.json` scripts
   (lifecycle hooks filtered), run through the detected package manager.
+  The command box is a `<textarea>`, so a run command can span several lines
+  (`sh -c` gets them as written): Enter submits (the form path, stale-run
+  reconcile included), Shift+Enter is a newline, Escape blurs.
 - **Files**: a File tab with gitignore-aware tree browsing and image / SVG /
   Markdown previews.
 - **Git/PR integration**: fast-forward merge of a worktree's branch into its
@@ -1294,7 +1312,12 @@ not in a repo file. As of the latest work, implemented:
   own checks (or say why it couldn't). Findings are published to the Diff view
   as inline annotations: the agent writes a JSON array and calls
   `"$CORRAL_CLI" review --file <path>` (CLI subcommand → `corral-core::review_findings`,
-  a keyed store like `worktree_notes` at `review_findings.json`), and
+  a keyed store like `worktree_notes` at `review_findings.json`; `publish`
+  checks each finding's `line` against that file's diff before storing —
+  `line` is required, 1-based and new-side, `0` means file-level, and one the
+  diff doesn't show is rejected by name with a nonzero exit; an *entirely*
+  rejected payload leaves the previous findings alone rather than clearing
+  them), and
   `FileViewer` renders each as a `blocking`/`fix`/`question`/`note` row under
   its `file:line`; a finding on a line the diff doesn't render, or a
   file-level one, leads the file instead of vanishing. Each comment row has

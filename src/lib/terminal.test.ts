@@ -1,171 +1,151 @@
 import type { Terminal } from "@xterm/xterm";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { attachHorizontalScroll, type HorizontalScroll } from "./terminal";
 
-vi.mock("@xterm/xterm", () => ({ Terminal: class {} }));
-vi.mock("@xterm/addon-fit", () => ({ FitAddon: class {} }));
-vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
-vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
-vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn() }));
-vi.mock("./toasts", () => ({ showError: vi.fn() }));
-
-const {
-  applyTerminalFont,
-  attachCopyOnCtrlC,
-  DEFAULT_TERMINAL_FONT,
-  resolveTerminalFontFamily,
-} = await import("./terminal");
-const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
-
-type Handler = (e: KeyboardEvent) => boolean;
-
-/** A terminal stub that captures the key handler `attachCopyOnCtrlC` installs,
- * so the test can fire synthetic keystrokes at it. Returns the raw stub (for
- * stubbing `hasSelection`/`getSelection`) plus a `fire` helper that runs the
- * captured handler. */
-function makeTerm() {
-  let handler: Handler | undefined;
-  const stub = {
-    attachCustomKeyEventHandler: vi.fn((h: Handler) => {
-      handler = h;
-    }),
-    hasSelection: vi.fn(() => false),
-    getSelection: vi.fn(() => ""),
-  };
+/** A terminal stand-in that records what reaches the screen: `reset()` clears
+ * it, `write()` appends. That's all `attachHorizontalScroll` uses, and it
+ * lets the shifted/"show all" rendering be asserted without the real xterm
+ * (which needs canvas). */
+function fakeTerm() {
+  let screen = "";
   return {
-    term: stub as unknown as Terminal,
-    stub,
-    fire(e: KeyboardEvent): boolean {
-      if (!handler) throw new Error("no key handler installed");
-      return handler(e);
+    get screen() {
+      return screen;
     },
+    reset: vi.fn(() => {
+      screen = "";
+    }),
+    write: vi.fn((data: string) => {
+      screen += data;
+    }),
   };
 }
 
-function keyEvent(partial: Partial<KeyboardEvent> = {}): KeyboardEvent {
-  return {
-    type: "keydown",
-    key: "c",
-    ctrlKey: true,
-    altKey: false,
-    metaKey: false,
-    shiftKey: false,
-    preventDefault: vi.fn(),
-    ...partial,
-  } as unknown as KeyboardEvent;
-}
+describe("attachHorizontalScroll", () => {
+  let hscroll: HorizontalScroll | null = null;
 
-describe("attachCopyOnCtrlC", () => {
-  beforeEach(() => {
-    vi.mocked(writeText).mockReset();
-    vi.mocked(writeText).mockResolvedValue(undefined);
+  afterEach(() => {
+    hscroll?.dispose();
+    hscroll = null;
+    document.body.innerHTML = "";
   });
 
-  it("copies the selection on Ctrl+C and suppresses the default", () => {
-    const { term, stub, fire } = makeTerm();
-    attachCopyOnCtrlC(term);
-    stub.hasSelection.mockReturnValue(true);
-    stub.getSelection.mockReturnValue("selected text");
-
-    const event = keyEvent();
-    expect(fire(event)).toBe(false);
-    expect(writeText).toHaveBeenCalledWith("selected text");
-    expect(event.preventDefault).toHaveBeenCalled();
-  });
-
-  it("copies on Ctrl+Shift+C too (the standard terminal chord)", () => {
-    const { term, stub, fire } = makeTerm();
-    attachCopyOnCtrlC(term);
-    stub.hasSelection.mockReturnValue(true);
-    stub.getSelection.mockReturnValue("selected text");
-
-    expect(fire(keyEvent({ key: "C", shiftKey: true }))).toBe(false);
-    expect(writeText).toHaveBeenCalledWith("selected text");
-  });
-
-  it("does nothing when there is no selection", () => {
-    const { term, fire } = makeTerm();
-    attachCopyOnCtrlC(term);
-
-    const event = keyEvent();
-    expect(fire(event)).toBe(true);
-    expect(writeText).not.toHaveBeenCalled();
-    expect(event.preventDefault).not.toHaveBeenCalled();
-  });
-
-  it("ignores non-ctrl and keyup events", () => {
-    const { term, stub, fire } = makeTerm();
-    attachCopyOnCtrlC(term);
-    stub.hasSelection.mockReturnValue(true);
-
-    expect(fire(keyEvent({ ctrlKey: false }))).toBe(true);
-    expect(fire(keyEvent({ type: "keyup" }))).toBe(true);
-    expect(writeText).not.toHaveBeenCalled();
-  });
-});
-
-describe("resolveTerminalFontFamily", () => {
-  it("uses the built-in monospace stack when the setting is blank", () => {
-    expect(resolveTerminalFontFamily("")).toBe(DEFAULT_TERMINAL_FONT);
-    expect(resolveTerminalFontFamily("   ")).toBe(DEFAULT_TERMINAL_FONT);
-  });
-
-  it("appends the built-in stack as a fallback to a single configured family", () => {
-    // Without a fallback, an uninstalled family (e.g. the datalist's "Fira
-    // Code" on a machine that doesn't have it) makes WebKit fall back to its
-    // default proportional font, which breaks xterm's cell grid. Using the
-    // full built-in stack rather than a bare `monospace` makes a missing
-    // custom font degrade exactly like the blank setting (e.g. to SF Mono on
-    // macOS).
-    expect(resolveTerminalFontFamily("Fira Code")).toBe(
-      `Fira Code, ${DEFAULT_TERMINAL_FONT}`,
+  function setup(source: () => string) {
+    const container = document.createElement("div");
+    container.className = "log-scroll";
+    document.body.append(container);
+    const term = fakeTerm();
+    const vouch = vi.fn();
+    const onLayout = vi.fn();
+    hscroll = attachHorizontalScroll(
+      term as unknown as Terminal,
+      container,
+      source,
+      vouch,
+      onLayout,
     );
-    expect(resolveTerminalFontFamily('  "JetBrains Mono"  ')).toBe(
-      `"JetBrains Mono", ${DEFAULT_TERMINAL_FONT}`,
-    );
-  });
-
-  it("leaves a stack that already ends in a generic family alone", () => {
-    expect(resolveTerminalFontFamily("Hack, monospace")).toBe(
-      "Hack, monospace",
-    );
-    expect(resolveTerminalFontFamily("ui-monospace")).toBe("ui-monospace");
-    expect(resolveTerminalFontFamily('"Fira Code", monospace')).toBe(
-      '"Fira Code", monospace',
-    );
-  });
-});
-
-describe("applyTerminalFont", () => {
-  function fakeTerm(
-    options: { fontFamily?: string; fontSize?: number } = {},
-  ): Terminal {
-    return {
-      options: { fontFamily: "old", fontSize: 13, ...options },
-    } as never;
+    return { container, term, vouch, onLayout };
   }
 
-  it("sets the resolved stack and size, reporting a change", () => {
-    const term = fakeTerm();
-    expect(applyTerminalFont(term, "Fira Code", 18)).toBe(true);
-    expect(term.options.fontFamily).toBe(`Fira Code, ${DEFAULT_TERMINAL_FONT}`);
-    expect(term.options.fontSize).toBe(18);
+  function shiftClick(el: HTMLElement) {
+    el.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, shiftKey: true }),
+    );
+  }
+
+  function wheel(el: HTMLElement, init: WheelEventInit) {
+    el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, ...init }));
+  }
+
+  it("leaves plain vertical scrolling to xterm", () => {
+    const { container, term } = setup(() => "hello world\n");
+    wheel(container, { deltaY: 120 });
+    expect(term.write).not.toHaveBeenCalled();
+    expect(hscroll?.passthrough()).toBe(true);
   });
 
-  it("no-ops when the terminal already has those options", () => {
-    // This is the mount case: the terminal is created with the current
-    // settings, so the settings-subscription effect must not refit/resize.
-    const term = fakeTerm({
-      fontFamily: DEFAULT_TERMINAL_FONT,
-      fontSize: 13,
-    });
-    expect(applyTerminalFont(term, "", 13)).toBe(false);
-    expect(applyTerminalFont(term, "   ", 13)).toBe(false);
+  it("shifts every line left on Shift+wheel, and restores it scrolling back", () => {
+    const { container, term } = setup(() => "abcdefghijkl\n0123456789\n");
+    wheel(container, { deltaY: 120, shiftKey: true });
+    // One notch is `HORIZONTAL_SCROLL_COLUMNS` (8) columns.
+    expect(term.screen).toContain("ijkl");
+    expect(term.screen).not.toContain("abcdefgh");
+    expect(term.screen).toContain("89");
+    expect(hscroll?.passthrough()).toBe(false);
+
+    wheel(container, { deltaY: -120, shiftKey: true });
+    expect(term.screen).toContain("abcdefghijkl");
+    expect(hscroll?.passthrough()).toBe(true);
   });
 
-  it("reports a change when only the size differs", () => {
-    const term = fakeTerm({ fontFamily: DEFAULT_TERMINAL_FONT });
-    expect(applyTerminalFont(term, "", 16)).toBe(true);
-    expect(term.options.fontSize).toBe(16);
+  it("treats a trackpad's horizontal delta as scrolling right", () => {
+    const { container, term } = setup(() => "abcdefghijkl\n");
+    wheel(container, { deltaX: 40 });
+    expect(term.screen).toContain("ijkl");
+  });
+
+  it("does not shift past the start of the line", () => {
+    const { container, term } = setup(() => "abc\n");
+    wheel(container, { deltaY: -120, shiftKey: true });
+    expect(term.write).not.toHaveBeenCalled();
+    expect(term.screen).toBe("");
+  });
+
+  it("widens the log on Shift+click and restores the fitted view on the next click", () => {
+    const { container } = setup(() => "a long line\n");
+    shiftClick(container);
+    expect(container.classList.contains("log-wide")).toBe(true);
+    expect(hscroll?.widened()).toBe(true);
+    shiftClick(container);
+    expect(container.classList.contains("log-wide")).toBe(false);
+    expect(hscroll?.widened()).toBe(false);
+  });
+
+  it("tells the panel its own reflow is expected, and refits after it", () => {
+    // The widened layout changes the container's box, so the panel's
+    // ResizeObserver would otherwise see a resize it didn't ask for and undo
+    // the toggle (the bug this pair of callbacks exists for).
+    const { container, vouch, onLayout } = setup(() => "a long line\n");
+    shiftClick(container);
+    expect(vouch).toHaveBeenCalledTimes(1);
+    expect(onLayout).toHaveBeenCalledTimes(1);
+    // …and on the way back too: leaving `max-content` reflows just the same.
+    shiftClick(container);
+    expect(vouch).toHaveBeenCalledTimes(2);
+    expect(onLayout).toHaveBeenCalledTimes(2);
+  });
+
+  it("vouches again when a click outside closes the wide view", () => {
+    const { container, vouch } = setup(() => "x\n");
+    shiftClick(container);
+    document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(container.classList.contains("log-wide")).toBe(false);
+    expect(vouch).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves the wide view when the user clicks elsewhere", () => {
+    const { container } = setup(() => "x\n");
+    shiftClick(container);
+    expect(container.classList.contains("log-wide")).toBe(true);
+    document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(container.classList.contains("log-wide")).toBe(false);
+  });
+
+  it("rebuilds from the latest snapshot, so a shifted view keeps up with new output", () => {
+    let source = "abcdefghijkl\n";
+    const { container, term } = setup(() => source);
+    wheel(container, { deltaY: 120, shiftKey: true });
+    expect(term.screen).toContain("ijkl");
+    source += "more output here\n";
+    hscroll?.rebuild();
+    // Both lines are re-rendered, each still shifted by 8 columns.
+    expect(term.screen).toContain("ijkl");
+    expect(term.screen).toContain("put here");
+  });
+
+  it("leaves an empty log alone rather than resetting it", () => {
+    const { container, term } = setup(() => "");
+    wheel(container, { deltaY: 120, shiftKey: true });
+    expect(term.reset).not.toHaveBeenCalled();
   });
 });

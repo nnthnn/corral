@@ -128,10 +128,12 @@ export function ProjectSettingsDialog() {
             </p>
             <label>
               Run command (used to prefill the Run tab — leave blank to
-              auto-detect from package.json/Cargo.toml/pyproject.toml)
+              auto-detect from package.json/Cargo.toml/pyproject.toml; can span
+              several lines)
               <textarea
+                rows={3}
                 value={runCommand}
-                placeholder="e.g. pnpm dev"
+                placeholder={"e.g. pnpm dev\n(or several lines)"}
                 onChange={(e) => setRunCommand(e.target.value)}
               />
             </label>

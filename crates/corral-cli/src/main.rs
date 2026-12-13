@@ -122,6 +122,12 @@ enum Commands {
     /// the local equivalent of PR review comments. Reads a JSON array of
     /// `{ path, line, severity, title, body }` from `--file`, or from stdin
     /// when omitted. Passing an empty array clears any previous findings.
+    ///
+    /// Each `line` is checked against the branch's diff (1-based, new side;
+    /// 0 for a file-level finding). Any finding the diff doesn't show on the
+    /// new side is rejected — named on stderr, and the command exits nonzero —
+    /// so a comment can't silently land somewhere other than intended. If
+    /// *every* finding is rejected, the previous review is left untouched.
     Review {
         /// Worktree to attach findings to; defaults to the one containing
         /// `cwd`.
@@ -439,24 +445,43 @@ fn cmd_review(
     let value: serde_json::Value =
         serde_json::from_str(&json).context("findings are not valid JSON")?;
     let array = value.get("findings").cloned().unwrap_or(value);
-    let findings: Vec<corral_core::review_findings::Finding> =
-        serde_json::from_value(array).context("findings are not in the expected shape")?;
-    let count = findings.len();
+    let findings: Vec<corral_core::review_findings::Finding> = serde_json::from_value(array)
+        .context(
+            "findings are not in the expected shape (each one needs `path`, \
+             `line` and `title`; `line` is required, and 0 means the whole file)",
+        )?;
     let key = corral_core::agent_session::key(&wt.project, &wt.feature);
-    corral_core::review_findings::set(&key, findings)
-        .with_context(|| format!("saving findings for {}", label(&wt)))?;
-    // A fresh review starts with everything visible: dismissing is a
-    // per-finding UI action, not a permanent filter.
-    corral_core::review_findings::undismiss_all(&key)
-        .with_context(|| format!("clearing dismissals for {}", label(&wt)))?;
-    if count == 0 {
+    let dir = review_dir(&wt)?;
+    // `line` is documented as the new-side line, but nothing checked it, so an
+    // old-side line (e.g. from a pure deletion) was stored and then rendered
+    // as a file-level note — an innocuous-looking comment making a different
+    // claim than the agent meant (DEV-110). `publish` checks every finding
+    // against the branch's diff and names the ones it rejects: the agent
+    // thinks it published, so a silent drop is worse than a visible error.
+    let report = corral_core::review_findings::publish(&dir, &key, findings)
+        .with_context(|| format!("checking findings against {}'s diff", label(&wt)))?;
+    let saved = report.accepted.len();
+    if !report.stored {
+        // Nothing was accepted, so nothing was stored — which must not read
+        // as "this branch is clean": the previous review stays put.
+        eprintln!(
+            "rejected every finding; {}'s existing review comments were left as they were",
+            label(&wt)
+        );
+    } else if saved == 0 {
         println!("cleared review findings for {}", label(&wt));
     } else {
         println!(
-            "saved {count} review finding{} for {}",
-            if count == 1 { "" } else { "s" },
+            "saved {saved} review finding{} for {}",
+            if saved == 1 { "" } else { "s" },
             label(&wt)
         );
+    }
+    for rejected in &report.rejected {
+        eprintln!("  rejected: {rejected}");
+    }
+    if !report.rejected.is_empty() {
+        anyhow::bail!("fix the rejected findings listed above and publish again");
     }
     Ok(())
 }
@@ -591,6 +616,23 @@ fn resolve(feature: &str, project: Option<&str>) -> Result<Worktree> {
             })
             .map_err(Into::into),
     }
+}
+
+/// The checkout of the worktree `corral review` publishes findings for: the
+/// same `<worktrees_root>/<project>/<feature>` path `review_scope` resolves,
+/// so a finding is checked against exactly the diff the Diff view shows.
+/// (`Worktree::path` comes from the `list()` scan `resolve` does for a name
+/// match, which is a different concern — the slug it returns is for the
+/// label.)
+fn review_dir(wt: &Worktree) -> Result<std::path::PathBuf> {
+    let dir = corral_core::config::worktree_path(&wt.project, &wt.feature)?;
+    anyhow::ensure!(
+        dir.is_dir(),
+        "worktree directory for {} is missing: {}",
+        label(wt),
+        dir.display()
+    );
+    Ok(dir)
 }
 
 fn label(wt: &Worktree) -> String {

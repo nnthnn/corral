@@ -39,7 +39,10 @@ describe("openDiff", () => {
       feature: "hulling",
       path: "src/main.rs",
     });
-    expect(useStore.getState().fileTab).toEqual({ path: "src/main.rs" });
+    expect(useStore.getState().fileTab).toEqual({
+      path: "src/main.rs",
+      body: "diff",
+    });
     expect(useStore.getState().activeTab).toBe("file");
     expect(useStore.getState().diffContent).toContain("+++ b/src/main.rs");
     expect(useStore.getState().diffError).toBeNull();
@@ -68,7 +71,10 @@ describe("openDiff", () => {
     const first = openDiff(wt, "src/first.rs");
     await openDiff(wt, "src/second.rs");
     await first;
-    expect(useStore.getState().fileTab).toEqual({ path: "src/second.rs" });
+    expect(useStore.getState().fileTab).toEqual({
+      path: "src/second.rs",
+      body: "diff",
+    });
     expect(useStore.getState().diffContent).toBe("fresh diff content");
   });
 
@@ -112,12 +118,14 @@ describe("openDiff", () => {
         .mockResolvedValueOnce("fresh diff");
 
       const first = openFileView(wt, "a.rs");
+      // Still resolving its image check, so the body isn't decided yet —
+      // `auto` says so, and a reload in this window re-derives it.
       expect(useStore.getState().fileTab).toEqual({ path: "a.rs" });
       await openFileView(wt, path);
       resolveFirst(true);
       await first;
 
-      expect(useStore.getState().fileTab).toEqual({ path });
+      expect(useStore.getState().fileTab).toEqual({ path, body: "diff" });
       expect(useStore.getState().diffContent).toBe("fresh diff");
       expect(invoke).not.toHaveBeenCalledWith(
         "read_worktree_file",
@@ -141,7 +149,7 @@ describe("openDiff", () => {
       path: "docs/logo.png",
     });
     const s = useStore.getState();
-    expect(s.fileTab).toEqual({ path: "docs/logo.png" });
+    expect(s.fileTab).toEqual({ path: "docs/logo.png", body: "preview" });
     expect(s.activeTab).toBe("file");
     expect(s.fileContent).toEqual({
       kind: "image",

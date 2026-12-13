@@ -359,7 +359,10 @@ describe("FileTree", () => {
     // Never a diff: the tree is a file browser, and only the Changes list
     // opens diffs.
     expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
-    expect(useStore.getState().fileTab).toEqual({ path: "README.md" });
+    expect(useStore.getState().fileTab).toEqual({
+      path: "README.md",
+      body: "preview",
+    });
     expect(useStore.getState().activeTab).toBe("file");
   });
 });

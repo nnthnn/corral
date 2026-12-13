@@ -201,12 +201,12 @@ describe("RunPanel", () => {
   });
 
   it("starts a run on Enter in the command box", async () => {
+    // Unique to this test: Enter submits a `start_run` carrying exactly the
+    // prefilled command.
     vi.mocked(invoke).mockImplementation((cmd) =>
       cmd === "resolve_run_command"
         ? Promise.resolve("pnpm dev")
-        : cmd === "start_run"
-          ? Promise.resolve(undefined)
-          : Promise.resolve(null),
+        : Promise.resolve(null),
     );
     render(<RunPanel wt={wt} />);
     const input = screen.getByPlaceholderText("e.g. pnpm dev");
@@ -244,6 +244,48 @@ describe("RunPanel", () => {
     await act(async () => {});
 
     // Same no-op as pressing ▶ while it's disabled: no error toast, no start.
+    expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
+  });
+
+  it("runs a multi-line command, keeping its line breaks (DEV-74)", async () => {
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "resolve_run_command"
+        ? Promise.resolve("")
+        : Promise.resolve(undefined),
+    );
+    render(<RunPanel wt={wt} />);
+    const box = screen.getByPlaceholderText("e.g. pnpm dev");
+    // Shift+Enter is the newline; a bare Enter still submits.
+    await userEvent.click(box);
+    await userEvent.keyboard("just install &&{Shift>}{Enter}{/Shift}just dev");
+    expect(box).toHaveValue("just install &&\njust dev");
+
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("start_run", {
+        project: "corral",
+        feature: "weeding",
+        command: "just install &&\njust dev",
+      }),
+    );
+  });
+
+  it("moves focus to the log on Escape instead of blurring to body", async () => {
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "resolve_run_command"
+        ? Promise.resolve("pnpm dev")
+        : Promise.resolve(null),
+    );
+    render(<RunPanel wt={wt} />);
+    const box = screen.getByPlaceholderText("e.g. pnpm dev");
+    await waitFor(() => expect(box).toHaveValue("pnpm dev"));
+    await userEvent.click(box);
+    expect(box).toHaveFocus();
+
+    await userEvent.keyboard("{Escape}");
+    // The log, not `<body>`: a bare blur loses the caret and leaves keyboard
+    // navigation starting from nothing.
+    expect(screen.getByLabelText("Run log")).toHaveFocus();
     expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
   });
 

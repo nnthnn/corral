@@ -11,6 +11,15 @@
 //! for distinct numeric spellings; here such inputs fall back to their raw
 //! byte order, so two different names never compare `Equal` and `sort_by`
 //! stays deterministic.
+//!
+//! `natord` was **not** a drop-in replacement for the hand-written comparator
+//! this module used to carry, and any future swap faces the same traps: the
+//! tie-breaker (`natord::compare(..).then_with(|| a.cmp(b))`) is what restores
+//! a total order, and `natord`'s tie-break between equal numbers (`"2"` sorts
+//! *after* `"02"`) is the reverse of the old `compare_numeric`'s. The tests at
+//! the bottom assert the properties callers rely on — no two distinct names
+//! comparing `Equal`, antisymmetry, transitivity — so a swap that breaks one
+//! fails here rather than as a list that reshuffles between runs.
 
 use std::cmp::Ordering;
 
@@ -86,6 +95,75 @@ mod tests {
         assert_eq!(compare("a", "a"), Ordering::Equal);
         assert_eq!(compare("a", "ab"), Ordering::Less);
         assert_eq!(compare("a0", "a0"), Ordering::Equal);
+    }
+
+    /// The module docs used to describe a hand-written comparator
+    /// (`compare_numeric`) that skipped *only* runs of ASCII digits. The
+    /// implementation is now `natord` plus the tie-breaker, and `natord`
+    /// tokenizes differently in ways that are hard to see from a handful of
+    /// path-shaped examples — which is exactly how a "drop-in" swap goes wrong
+    /// (DEV-101). These pin the behavioural properties the callers rely on,
+    /// whatever the implementation.
+    #[test]
+    fn every_distinct_pair_compares_unequal_both_ways() {
+        // A total order over distinct names is the property that matters most:
+        // `sort_by` with an `Equal` for distinct inputs is not a stable,
+        // reproducible ordering. Compare every pair in both directions, plus
+        // `Ordering::Equal` exactly when the strings are equal.
+        let names = [
+            "a", "a b", "ab", "a1", "a01", "a001", "a2", "a 2", "a10", "a", "B", "b", "b.txt",
+            "a.txt", "10", "9", "010", "x-1.2.3", "x-1.10.1", "", "-", "_", ".hidden",
+        ];
+        for a in names {
+            for b in names {
+                let ab = compare(a, b);
+                let ba = compare(b, a);
+                assert_eq!(
+                    ab == Ordering::Equal,
+                    a == b,
+                    "{a:?} vs {b:?} compared {ab:?} — distinct names must never be Equal"
+                );
+                // Antisymmetry: whichever way round, the answer flips.
+                assert_eq!(
+                    ab.reverse(),
+                    ba,
+                    "{a:?} vs {b:?}: {ab:?} then {ba:?} is not antisymmetric"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_distinct_triple_sorts_consistently() {
+        // Transitivity over a small alphabet of the shapes that trip
+        // comparators up (digit runs with leading zeros, separators, case).
+        let names = [
+            "a", "a0", "a00", "a1", "a01", "a2", "a10", "ab", "a b", "A", "a",
+        ];
+        for a in names {
+            for b in names {
+                for c in names {
+                    if compare(a, b) == Ordering::Less && compare(b, c) == Ordering::Less {
+                        assert_eq!(
+                            compare(a, c),
+                            Ordering::Less,
+                            "{a:?} < {b:?} < {c:?} but {a:?} vs {c:?} is {:?}",
+                            compare(a, c)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn semver_shaped_names_sort_by_each_number() {
+        // A checklist version — the case a digit-run comparator is for, and
+        // where leading zeros / separators change the tokenization.
+        assert_eq!(
+            sorted(vec!["v1.10.0", "v1.9.0", "v1.9.10", "v1.9.2", "v2.0.0"]),
+            vec!["v1.9.0", "v1.9.2", "v1.9.10", "v1.10.0", "v2.0.0"]
+        );
     }
 
     #[test]

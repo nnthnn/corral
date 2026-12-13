@@ -3,6 +3,7 @@ import type { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { RotateCw, Square } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { LogLayout } from "../lib/log-layout";
 import {
   decodeSnapshot,
   drainOutput,
@@ -15,7 +16,9 @@ import { invoke } from "../lib/tauri";
 import {
   applyTerminalFont,
   attachCopyOnCtrlC,
+  attachHorizontalScroll,
   createLinkedTerminal,
+  type HorizontalScroll,
   resolveTerminalFontFamily,
 } from "../lib/terminal";
 import { showError } from "../lib/toasts";
@@ -48,6 +51,13 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     term: Terminal;
     fit: FitAddon;
     written: number;
+    /** The retained bytes the terminal currently shows (the unshifted
+     * source `hscroll` re-renders from). */
+    source: string;
+    /** Built by the resize effect below, not here: it needs the
+     * {@link LogLayout} that effect also owns, so the two can share one
+     * answer to "was this resize mine?". */
+    hscroll: HorizontalScroll | null;
   } | null>(null);
 
   // Whether the project has a setup command at all — drives whether Re-run is
@@ -98,7 +108,8 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
   // miss creating the terminal for a worktree that already has retained
   // output by the time this tab is first opened. Mirrors `RunPanel`.
   useEffect(() => {
-    if (!containerRef.current) return;
+    const container = containerRef.current;
+    if (!container) return;
     if (!termRef.current) {
       const { term, fit } = createLinkedTerminal({
         fontFamily: resolveTerminalFontFamily(
@@ -110,7 +121,7 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
         convertEol: true,
         theme: THEME,
       });
-      term.open(containerRef.current);
+      term.open(container);
       attachCopyOnCtrlC(term);
       fit.fit();
       invoke("resize_provision", {
@@ -118,7 +129,9 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
         rows: term.rows,
         cols: term.cols,
       }).catch(() => {});
-      termRef.current = { term, fit, written: 0 };
+      // Same horizontal-view handling as `RunPanel`: Shift+wheel shifts the
+      // lines, Shift+click widens the log. See `attachHorizontalScroll`.
+      termRef.current = { term, fit, written: 0, source: "", hscroll: null };
     }
 
     const entry = termRef.current;
@@ -128,8 +141,31 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     // while new output keeps arriving. `drainOutput` also reports a rewind
     // (a fresh run replacing the buffer), which clears the terminal.
     const delta = drainOutput(state, entry.written);
-    if (delta.reset) entry.term.reset();
-    if (delta.data.length > 0) entry.term.write(delta.data);
+    // Deliberately read *after* the reset: `hscroll` is built by the resize
+    // effect, which may not have run yet on the render that mounts this panel
+    // with retained output. By the time a later state arrives it exists, and
+    // `null` here means the fitted layout (which has no shifted view and no
+    // auto-wrap-off to keep).
+    if (delta.reset) {
+      entry.hscroll?.reset();
+      if (!entry.hscroll) entry.term.reset();
+      entry.written = 0;
+    }
+    if (entry.hscroll && !entry.hscroll.passthrough()) {
+      // Reading the log scrolled right: repaint from the retained bytes
+      // rather than appending to a shifted copy.
+      entry.source = new TextDecoder().decode(state.output);
+      entry.written = delta.next;
+      entry.hscroll.rebuild();
+      return;
+    }
+    if (delta.data.length > 0) {
+      // Through `hscroll`, not `term.write` directly: it records what the
+      // terminal holds, so a later shift re-renders the current bytes rather
+      // than none.
+      entry.source += new TextDecoder().decode(delta.data);
+      entry.term.write(delta.data);
+    }
     entry.written = delta.next;
   }, [id, state]);
 
@@ -144,23 +180,56 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const observer = new ResizeObserver(() => {
+    // Same shape as `RunPanel`'s resize effect: `LogLayout` decides whether a
+    // size change is the widened log's own reflow or the pane really moving,
+    // so Shift+click isn't undone by the reflow it just caused.
+    const refit = () => {
       const entry = termRef.current;
       if (!entry) return;
       // The Setup tab's pane is `display: none` while inactive, so its
       // container measures 0×0. Skip rather than shrink the live PTY to
       // xterm's 1×1 minimum — the observer refires once it's shown again.
       if (el.clientWidth === 0 || el.clientHeight === 0) return;
+      el.classList.remove("log-wide");
+      entry.hscroll?.rebuild();
+      refitInPlace(entry);
+    };
+    const refitInPlace = (entry: NonNullable<typeof termRef.current>) => {
       entry.fit.fit();
       invoke("resize_provision", {
         key: id,
         rows: entry.term.rows,
         cols: entry.term.cols,
       }).catch(() => {});
-    });
+    };
+    const layout = new LogLayout();
+    const onResize = () => {
+      const entry = termRef.current;
+      if (!entry) return;
+      if (el.clientWidth === 0 || el.clientHeight === 0) return;
+      const decision = layout.classify(entry.hscroll?.widened() ?? false);
+      if (decision.kind === "leave-widened") refit();
+      else refitInPlace(entry);
+    };
+    if (termRef.current && !termRef.current.hscroll) {
+      // Built here, not with the terminal: it needs `layout` and toggles
+      // `log-wide` on this same element.
+      termRef.current.hscroll = attachHorizontalScroll(
+        termRef.current.term,
+        el,
+        () => termRef.current?.source ?? "",
+        () => layout.vouch(),
+        () => {
+          layout.settle();
+          if (termRef.current) refitInPlace(termRef.current);
+        },
+      );
+    }
+    const observer = new ResizeObserver(onResize);
     observer.observe(el);
     return () => {
       observer.disconnect();
+      termRef.current?.hscroll?.dispose();
       termRef.current?.term.dispose();
       termRef.current = null;
     };
@@ -193,7 +262,9 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
   function resetLog() {
     const entry = termRef.current;
     if (!entry) return;
-    entry.term.reset();
+    if (entry.hscroll) entry.hscroll.reset();
+    else entry.term.reset();
+    entry.source = "";
     entry.written = 0;
   }
 
@@ -262,7 +333,7 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
           </Tooltip>
         )}
       </div>
-      <div className="relative flex-1 min-h-0 mx-2 mb-2 mt-2">
+      <div className="log-scroll relative flex-1 min-h-0 mx-2 mb-2 mt-2">
         <div
           ref={containerRef}
           data-testid="provision-terminal"

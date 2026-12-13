@@ -823,6 +823,21 @@ body.suspend-hover * {
   box-sizing: content-box;
 }
 
+/* The read-only log viewers' "show all" layout, toggled by Shift+click (see
+ * `attachHorizontalScroll`). The pane stops fitting the parent and takes the
+ * width the content needs, and the parent scrolls to reveal it, so long lines
+ * stay on one row instead of wrapping mid-URL. Deliberately not a global
+ * layout: the agent terminal must keep the exact pane size (it drives the PTY
+ * through FitAddon). */
+.log-scroll {
+  overflow-x: auto;
+}
+.log-wide {
+  right: auto;
+  min-width: 100%;
+  width: max-content;
+}
+
 @layer components {
   dialog {
     @apply border border-border rounded-md bg-surface text-text p-0;
