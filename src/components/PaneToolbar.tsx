@@ -77,7 +77,15 @@ export function PaneState({
         <span className={tone === "idle" ? "text-muted" : "text-text"}>
           {text}
         </span>
-        {command && <span className="font-mono text-muted"> · {command}</span>}
+        {/* The command is the first thing a narrow pane truncates, so it
+            carries its full text as a native title (plain text, not a
+            control: the tooltip convention allows it). */}
+        {command && (
+          <span className="font-mono text-muted" title={command}>
+            {" "}
+            · {command}
+          </span>
+        )}
       </span>
     </span>
   );

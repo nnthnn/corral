@@ -36,6 +36,13 @@ describe("PaneState", () => {
     expect(container.firstElementChild).toHaveAttribute("data-tone", "ok");
   });
 
+  it("carries the full command as a title, for when it's cut short", () => {
+    render(
+      <PaneState tone="running" text="Running" command="just run-dev --x" />,
+    );
+    expect(screen.getByTitle("just run-dev --x")).toBeInTheDocument();
+  });
+
   it("leaves the separator out without a command", () => {
     render(<PaneState tone="idle" text="Nothing running" />);
     expect(screen.getByText("Nothing running").parentElement).toHaveTextContent(

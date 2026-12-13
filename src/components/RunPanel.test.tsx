@@ -773,6 +773,34 @@ describe("RunPanel", () => {
     });
   });
 
+  it("keeps the recipe list out of the log while it covers it", async () => {
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "resolve_run_command") return Promise.resolve("");
+      if (cmd === "list_run_targets") {
+        return Promise.resolve({
+          source: "just",
+          targets: [
+            {
+              label: "dev",
+              command: "just dev",
+              doc: null,
+              required_params: [],
+            },
+          ],
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+    render(<RunPanel wt={wt} />);
+    const dev = await screen.findByRole("button", { name: "dev" });
+    // A sibling of the log, not inside it: the log's horizontal-scroll
+    // gestures stay on the log, and the covered log is inert.
+    const log = document.querySelector('[aria-label="Run log"]');
+    expect(log).not.toBeNull();
+    expect(log?.contains(dev)).toBe(false);
+    expect(log).toHaveAttribute("inert");
+  });
+
   it("lists run targets and runs one on click", async () => {
     vi.mocked(invoke).mockImplementation((cmd) => {
       if (cmd === "resolve_run_command") return Promise.resolve("");

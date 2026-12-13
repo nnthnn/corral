@@ -630,23 +630,38 @@ export function RunPanel({ wt }: { wt: Worktree }) {
           ))}
         </div>
       )}
-      {/* biome-ignore lint/a11y/useSemanticElements: a <fieldset> would drag
-          its own border, padding and min-inline-size into the layout; this is
-          just the log's box, which Escape focuses so the next keystroke goes
-          to the log rather than back into the command box. */}
-      <div
-        ref={logRef}
-        role="group"
-        aria-label="Run log"
-        className="log-scroll relative flex-1 min-h-0"
-        tabIndex={-1}
-      >
+      {/* The log and, before anything has run, the recipe list over it, as
+          siblings: inside the log's box the list would sit in the "Run log"
+          group and catch its horizontal-scroll gestures (Shift+wheel) meant
+          for a terminal nobody can see. While the list is up the log is
+          `inert`, so it's no Tab stop and no Escape target either. */}
+      <div className="relative flex-1 min-h-0">
+        {/* biome-ignore lint/a11y/useSemanticElements: a <fieldset> would drag
+            its own border, padding and min-inline-size into the layout; this
+            is just the log's box, which Escape focuses so the next keystroke
+            goes to the log rather than back into the command box. */}
         <div
-          ref={containerRef}
-          data-testid="run-terminal"
-          className="absolute inset-0 py-1.5 px-2 xterm-fit"
-        />
-        {recipesUpFront ? (
+          ref={logRef}
+          role="group"
+          aria-label="Run log"
+          className="log-scroll absolute inset-0"
+          tabIndex={-1}
+          inert={recipesUpFront}
+        >
+          <div
+            ref={containerRef}
+            data-testid="run-terminal"
+            className="absolute inset-0 py-1.5 px-2 xterm-fit"
+          />
+          {!recipesUpFront && !state && (
+            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+              <p className="text-sub text-muted text-center max-w-64">
+                Nothing running yet. Type a command above and press Enter.
+              </p>
+            </div>
+          )}
+        </div>
+        {recipesUpFront && (
           <div className="absolute inset-0 overflow-y-auto bg-bg px-7 py-5">
             <p className="mb-3 text-sub text-muted">
               Recipes from{" "}
@@ -686,14 +701,6 @@ export function RunPanel({ wt }: { wt: Worktree }) {
               ))}
             </ul>
           </div>
-        ) : (
-          !state && (
-            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-              <p className="text-sub text-muted text-center max-w-64">
-                Nothing running yet. Type a command above and press Enter.
-              </p>
-            </div>
-          )
         )}
       </div>
     </div>
