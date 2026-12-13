@@ -85,12 +85,17 @@ describe("notify", () => {
     });
   });
 
-  it("does nothing when notifications are disabled", () => {
+  it("skips the popup, but still badges, when notifications are disabled", () => {
     useStore.setState((s) => ({
       settings: { ...s.settings, notifications_enabled: false },
     }));
     notify("corral/hulling", "title", "body");
-    expect(invoke).not.toHaveBeenCalled();
+    // The two have separate switches: only the popup is suppressed here.
+    expect(invoke).not.toHaveBeenCalledWith(
+      "send_notification",
+      expect.anything(),
+    );
+    expect(invoke).toHaveBeenCalledWith("set_dock_badge", { label: "1" });
   });
 });
 
@@ -103,7 +108,11 @@ describe("maybeNotifyWaiting", () => {
     }));
     maybeNotifyWaiting("corral/hulling");
     maybeNotifyWaiting("corral/hulling");
-    expect(invoke).toHaveBeenCalledTimes(1);
+    // Counted on the notification itself: the same turn also badges the icon.
+    const notifications = vi
+      .mocked(invoke)
+      .mock.calls.filter(([cmd]) => cmd === "send_notification");
+    expect(notifications).toHaveLength(1);
   });
 
   it("doesn't notify for the worktree currently selected and focused", () => {
@@ -219,20 +228,26 @@ describe("playSound", () => {
 });
 
 describe("the app-icon badge", () => {
-  beforeEach(() => resetDockBadgeForTests());
+  // The badge is only set from the notification path, which is the one thing
+  // that makes it reliable: no visibility rule involved. What *clears* it is
+  // focus, so most of these run with the window unfocused.
+  beforeEach(() => {
+    resetDockBadgeForTests();
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  });
+  afterEach(() => vi.restoreAllMocks());
 
-  /** The label of the last `set_dock_badge` call. */
-  const lastBadge = (): string | null | undefined => {
-    const calls = vi
+  /** Every label sent to `set_dock_badge`, in order. */
+  const badges = (): (string | null)[] =>
+    vi
       .mocked(invoke)
-      .mock.calls.filter(([cmd]) => cmd === "set_dock_badge");
-    const call = calls[calls.length - 1];
-    return call && (call[1] as { label: string | null }).label;
-  };
+      .mock.calls.filter(([cmd]) => cmd === "set_dock_badge")
+      .map(([, args]) => (args as { label: string | null }).label);
+  const lastBadge = () => badges()[badges().length - 1];
 
   it("badges when a notification goes out", () => {
     notify("corral/a", "title", "body");
-    expect(lastBadge()).toBe("1");
+    expect(badges()).toEqual(["1"]);
   });
 
   it("badges on a session-exit notification too", () => {
@@ -240,28 +255,41 @@ describe("the app-icon badge", () => {
     expect(lastBadge()).toBe("1");
   });
 
-  it("clears once that worktree is selected", () => {
+  it("clears on any focus, regardless of the worktree involved", () => {
     notify("corral/a", "title", "body");
-    clearNotificationBadge("corral/a");
+    clearNotificationBadge();
     expect(lastBadge()).toBeNull();
   });
 
-  it("leaves another worktree's badge alone", () => {
+  it("clears even when a different worktree is the one selected", () => {
+    // The badge is "you were elsewhere"; coming back answers it whatever is
+    // on screen, so this must not be gated on matching the notification.
+    useStore.setState({ selectedId: "corral/other" });
     notify("corral/a", "title", "body");
-    clearNotificationBadge("corral/b");
-    expect(lastBadge()).toBe("1");
+    clearNotificationBadge();
+    expect(lastBadge()).toBeNull();
   });
 
-  it("doesn't resend for a second notification in the same worktree", () => {
-    const sent: (string | null)[] = [];
-    vi.mocked(invoke).mockImplementation((cmd: string, args?: unknown) => {
-      if (cmd === "set_dock_badge")
-        sent.push((args as { label: string | null }).label);
-      return Promise.resolve(undefined);
-    });
+  it("is idempotent: clearing twice sends one clear", () => {
     notify("corral/a", "title", "body");
+    clearNotificationBadge();
+    clearNotificationBadge();
+    expect(badges()).toEqual(["1", null]);
+  });
+
+  it("sets the dot again for a later notification", () => {
     notify("corral/a", "title", "body");
-    expect(sent).toEqual(["1"]);
+    clearNotificationBadge();
+    notify("corral/a", "title 2", "body 2");
+    expect(badges()).toEqual(["1", null, "1"]);
+  });
+
+  it("doesn't leave the dot lit when the app is already focused", () => {
+    // Re-focusing must not resurrect a previous notification: the new one is
+    // set and immediately cleared, so the icon ends dark.
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    notify("corral/a", "title", "body");
+    expect(badges()).toEqual(["1", null]);
   });
 
   it("badges even when the popup is switched off (they're separate settings)", () => {
@@ -282,7 +310,7 @@ describe("the app-icon badge", () => {
       settings: { ...s.settings, dock_badge_enabled: false },
     }));
     notify("corral/a", "title", "body");
-    expect(lastBadge()).toBeUndefined();
+    expect(badges()).toEqual([]);
   });
 
   it("doesn't depend on the worktree being selected", () => {

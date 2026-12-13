@@ -1527,7 +1527,7 @@ export function SettingsForm() {
                 </SettingsField>
                 <SettingsField
                   label="Dock badge"
-                  hint="A red dot on the app icon while a notification is unread. macOS only."
+                  hint="A red dot on the app icon when a notification arrives. macOS only."
                   keywords="badge icon dock macos red dot app notification"
                   group="notifications"
                 >

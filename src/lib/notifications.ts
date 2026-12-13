@@ -24,20 +24,24 @@ export async function initNotifications(): Promise<void> {
   }
 }
 
-/** The worktree whose notification the app icon is badging, if any.
+/** The notification the app icon is badging, or `null`.
  *
- * One slot, not a set: the badge means "a notification went out that you
- * haven't acted on". It's one dot, not a counter, because there is one
- * notification outstanding at a time in practice, and the badge's job is just
- * to make you look. A newer notification replaces the older one's badge. */
-let badgedWorktree: string | null = null;
+ * One slot, not a set: the badge means "a notification went out while you were
+ * elsewhere". One dot, not a counter — it exists to make you look, and the
+ * notification itself says which agent. A newer notification replaces the
+ * older one's badge.
+ *
+ * Set once per notification even if the same worktree pings twice, so a
+ * notification that arrives while the app already has focus doesn't leave a
+ * dot behind after the window is refocused. */
+let badged: { worktree: string } | null = null;
 
 /** Push `label` to the app icon (macOS: the Dock tile's red badge). */
 function setBadge(label: string | null): void {
   try {
     const sent = invoke("set_dock_badge", { label });
     void sent.then(undefined, () => {
-      /* the next notification (or selection) will try again */
+      /* the next notification (or focus) will try again */
     });
   } catch {
     /* backend unavailable (dev tooling, tests) */
@@ -50,28 +54,32 @@ function setBadge(label: string | null): void {
  * **A badge tracks notifications, not session state.** Whatever caused the
  * ping, if one went out the badge says so; nothing recomputes it from
  * `sessions` or `worktrees`, so no visibility rule (selected worktree,
- * acknowledgement cue, attention filter) can suppress it. It clears when you
- * select that worktree, which is the same action as reading the notification.
+ * acknowledgement cue, attention filter) can suppress it.
+ *
+ * If the app already has focus, the dot is set and cleared straight away
+ * rather than skipped: you're already looking, but the icon must not still be
+ * lit from an earlier notification after this one.
  */
 function markNotified(worktreeId: string): void {
   if (!useStore.getState().settings.dock_badge_enabled) return;
-  if (badgedWorktree === worktreeId) return;
-  badgedWorktree = worktreeId;
+  badged = { worktree: worktreeId };
   setBadge("1");
+  if (document.hasFocus()) clearNotificationBadge();
 }
 
-/** Clear the badge for `worktreeId` — its notification has been acted on (its
- * worktree was selected). A no-op for any other worktree, so a badge for a
- * different agent survives. */
-export function clearNotificationBadge(worktreeId: string): void {
-  if (badgedWorktree !== worktreeId) return;
-  badgedWorktree = null;
+/** Clear the badge because you're looking at the app again — any focus of the
+ * window resolves it, whichever worktree is selected. Not worktree-scoped:
+ * a dot means "something happened while you were elsewhere", and coming back
+ * is answering it. Idempotent. */
+export function clearNotificationBadge(): void {
+  if (badged === null) return;
+  badged = null;
   setBadge(null);
 }
 
-/** Test-only: forget the badged worktree. */
+/** Test-only: forget the badged notification. */
 export function resetDockBadgeForTests(): void {
-  badgedWorktree = null;
+  badged = null;
 }
 
 /** Send an OS notification about `worktreeId` and badge the app icon for it,

@@ -74,6 +74,7 @@ function byCommand(answers: { pr: PrInfo | null; status: Worktree["status"] }) {
     if (cmd === "refresh_worktree_status")
       return Promise.resolve(answers.status);
     if (cmd === "send_notification") return Promise.resolve(undefined);
+    if (cmd === "set_dock_badge") return Promise.resolve(undefined);
     return Promise.resolve({ base: null, files: [] });
   }) as never;
 }
@@ -258,8 +259,9 @@ describe("onSessionStatus", () => {
     );
 
     onSessionStatus("corral/hulling", true);
-    // pr_read + refresh_worktree_status + the waiting notification.
-    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+    // pr_read + refresh_worktree_status + the waiting notification + its
+    // Dock badge.
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(4));
     // Let the background `pr_read` land (and any notification settle)
     // before the second turn, so its answer is in `prByWtId` either way.
     await vi.waitFor(() =>
@@ -303,9 +305,9 @@ describe("onSessionStatus", () => {
     });
 
     onSessionStatus("corral/hulling", true);
-    // A "create" completion only consults PR status — no worktree-status call
-    // (the extra invoke is the waiting notification `send_notification`).
-    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+    // A "create" completion only consults PR status — no worktree-status call.
+    // The extras are the waiting notification and its Dock badge.
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
 
     expect(useStore.getState().preparingPr.has("corral/hulling")).toBe(true);
   });

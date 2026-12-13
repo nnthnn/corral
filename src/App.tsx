@@ -13,6 +13,7 @@ import { Sidebar } from "./components/Sidebar";
 import { ToastHost } from "./components/ToastHost";
 import { WindowControls } from "./components/WindowControls";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
+import { clearNotificationBadge } from "./lib/notifications";
 import { useStore } from "./store";
 
 /**
@@ -53,6 +54,28 @@ function usePaneCollapseSync(): void {
 }
 
 /**
+ * Clears the app-icon badge the moment the window regains focus.
+ *
+ * A dot means "something happened while you were elsewhere", so coming back
+ * is answering it — no matter which worktree is selected, or whether it's on
+ * screen. Clicking a notification focuses the window, so that path clears too.
+ *
+ * Web `focus` (rather than Tauri's `onFocusChanged`) on purpose: it's the same
+ * signal `maybeNotifyWaiting`/`notifyExit` already use via `document.hasFocus()`
+ * to decide a notification is warranted, and it needs no extra permission or
+ * event listener to keep working. Re-focusing this window doesn't trigger an
+ * app-wide re-badge because nothing recomputes the badge from store state —
+ * only a new notification sets it.
+ */
+function useClearBadgeOnFocus(): void {
+  useEffect(() => {
+    const clear = () => clearNotificationBadge();
+    window.addEventListener("focus", clear);
+    return () => window.removeEventListener("focus", clear);
+  }, []);
+}
+
+/**
  * Blocks the bogus "already hovering" state webkit2gtk springs on whatever
  * element the OS cursor rests over the instant this window regains focus —
  * even via a purely keyboard/WM-driven focus change with no real mouse
@@ -80,6 +103,7 @@ function useSuspendHoverOnBlur(): void {
 
 export function App() {
   usePaneCollapseSync();
+  useClearBadgeOnFocus();
   useSuspendHoverOnBlur();
   useGlobalShortcuts();
   const sidebarWidth = useStore((s) => s.settings.sidebar_width);

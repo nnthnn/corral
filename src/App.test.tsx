@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { act, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
+import { notify, resetDockBadgeForTests } from "./lib/notifications";
 import { useStore } from "./store";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -47,6 +48,7 @@ vi.mock("@xterm/addon-fit", () => ({
 
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
+  resetDockBadgeForTests();
   vi.mocked(invoke).mockReset();
   vi.mocked(invoke).mockResolvedValue(undefined);
 });
@@ -85,6 +87,25 @@ describe("App", () => {
     ).toBeInTheDocument(); // sidebar header
     expect(screen.getByText("No agent in this pen.")).toBeInTheDocument(); // main pane
     expect(screen.getByText("Changes")).toBeInTheDocument(); // changes pane
+  });
+
+  it("clears the app-icon badge when the window regains focus", () => {
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+
+    // The one path that resolves a notification: coming back to the app,
+    // whatever worktree happens to be selected. `notify` is the only thing
+    // that sets the badge, so drive it through there.
+    render(<App />);
+    act(() => {
+      notify("corral/hulling", "title", "body");
+    });
+    expect(invoke).toHaveBeenCalledWith("set_dock_badge", { label: "1" });
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(invoke).toHaveBeenCalledWith("set_dock_badge", { label: null });
+    hasFocus.mockRestore();
   });
 
   it("toggles body classes for collapsed panes and open settings", () => {

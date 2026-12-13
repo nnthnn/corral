@@ -579,8 +579,12 @@ see: matching was a plain substring, so killing session `abc` also killed
   tauri-plugin-notification uses in dev.
 - **The macOS Dock badge tracks *notifications*, not session state.** It is set
   in `notify()` (`lib/notifications.ts`), so anything that sends a notification
-  badges the icon, and it clears when you select that worktree
-  (`selectWorktree`). Don't "improve" it by recomputing a count from
+  badges the icon, and it clears **on any focus of the window** (`App`'s
+  `useClearBadgeOnFocus`, listening to web `focus` — the same `hasFocus()`
+  signal that decides whether the notification was warranted at all). Not
+  scoped to a worktree on purpose: the dot means "something happened while you
+  were elsewhere", and coming back answers it whatever is selected. Don't
+  "improve" it by recomputing a count from
   `sessions`/`worktrees`: that version existed first and could never light up
   with a single worktree, because the only predicate available
   (`wantsAttention`) excludes the selected one — the app always shows the

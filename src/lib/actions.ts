@@ -45,10 +45,7 @@ export function selectWorktree(id: string): void {
   unreadOutput.delete(id);
   const acknowledgedWaiting = new Set(s.acknowledgedWaiting);
   if (sessionStatus(s, id)?.cls === "waiting") acknowledgedWaiting.add(id);
-  // Looking at the worktree is acting on its notification: clear the app
-  // icon's badge. Scoped to this worktree, so selecting something else
-  // leaves a badge for a worktree this didn't cover alone.
-  clearNotificationBadge(id);
+  clearNotificationBadge();
 
   // Re-selecting the already-selected worktree (e.g. clicking its own sidebar
   // row) should only clear its attention cues — not discard the user's open
