@@ -4,7 +4,7 @@ import { removeWorktree } from "../lib/actions";
 import { showError } from "../lib/toasts";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
-import { isUnregistered, shortenPath } from "../utils";
+import { isUnregistered, shortenPath, wtId } from "../utils";
 import { Button } from "./Button";
 
 function close(): void {
@@ -17,6 +17,15 @@ export function DeleteDialog() {
   const deleteBranchDefault = useStore((s) => s.settings.delete_branch_default);
   const [wt, setWt] = useState<Worktree | null>(null);
   const [deleteBranch, setDeleteBranch] = useState(deleteBranchDefault);
+  // Selected, not read from `getState()`: a session event (start, exit, or a
+  // status change) replaces only the `sessions` map — none of the slices this
+  // dialog already subscribes to (`deleteTarget`, `homeDir`, settings) change
+  // with it, so a `getState()` read would go stale while the dialog sits open
+  // and its warning would lag or miss. Deriving it from the store keeps the
+  // warning in step with the agent it describes.
+  const agentRunning = useStore((s) =>
+    wt ? (s.sessions.get(wtId(wt))?.running ?? false) : false,
+  );
   const open = target !== null;
   const ref = useDialogRef(open);
 
@@ -55,6 +64,13 @@ export function DeleteDialog() {
   const st = wt.status;
   const dirty = st ? st.staged + st.modified + st.untracked : 0;
   const warnings: string[] = [];
+  // The backend stops the agent as part of the removal (see `openDeleteDialog`),
+  // so confirming while it's live is fine — but it must not be silent. A live
+  // agent can be mid-edit, and whatever it hadn't committed is in `dirty`
+  // above; say it's about to be stopped so "Remove" isn't a surprise.
+  if (agentRunning) {
+    warnings.push("Its agent is running and will be stopped.");
+  }
   if (dirty > 0) {
     warnings.push(
       `${dirty} uncommitted change${dirty === 1 ? "" : "s"} will be lost.`,

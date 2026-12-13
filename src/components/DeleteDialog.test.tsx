@@ -1,6 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SessionInfo } from "../session";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { DeleteDialog } from "./DeleteDialog";
@@ -36,12 +43,25 @@ const wt: Worktree = {
   note: "",
 };
 
+/** A live `SessionInfo` for `wt`'s key, in the shape the store holds. */
+function liveSession(): SessionInfo {
+  return {
+    id: "corral/hulling",
+    project: "corral",
+    feature: "hulling",
+    running: true,
+    exit_code: null,
+    killed: false,
+    waiting: false,
+    last_summary: null,
+  };
+}
+
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
   vi.mocked(invoke).mockReset();
   vi.useFakeTimers({ shouldAdvanceTime: true });
 });
-
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -58,6 +78,52 @@ describe("DeleteDialog", () => {
     expect(
       screen.getByText(/2 commits not merged upstream/),
     ).toBeInTheDocument();
+  });
+
+  it("warns that a running agent will be stopped", () => {
+    useStore.setState({
+      deleteTarget: wt,
+      sessions: new Map([["corral/hulling", liveSession()]]),
+    });
+    render(<DeleteDialog />);
+    expect(
+      screen.getByText(/Its agent is running and will be stopped/),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing about an agent when none is running", () => {
+    useStore.setState({ deleteTarget: wt });
+    render(<DeleteDialog />);
+    expect(screen.queryByText(/will be stopped/)).not.toBeInTheDocument();
+  });
+
+  it("drops the warning when the agent stops while the dialog is open", () => {
+    useStore.setState({
+      deleteTarget: wt,
+      sessions: new Map([["corral/hulling", liveSession()]]),
+    });
+    render(<DeleteDialog />);
+    expect(screen.getByText(/will be stopped/)).toBeInTheDocument();
+    act(() => {
+      useStore.setState({ sessions: new Map() });
+    });
+    expect(screen.queryByText(/will be stopped/)).not.toBeInTheDocument();
+  });
+
+  // The other direction: the agent starting after the dialog opened must bring
+  // the warning in. Together with the test above, these pin the warning as a
+  // function of current session state rather than of whatever was true when the
+  // target was set — which is what the selector is there for.
+  it("adds the warning when the agent starts while the dialog is open", () => {
+    useStore.setState({ deleteTarget: wt });
+    render(<DeleteDialog />);
+    expect(screen.queryByText(/will be stopped/)).not.toBeInTheDocument();
+    act(() => {
+      useStore.setState({
+        sessions: new Map([["corral/hulling", liveSession()]]),
+      });
+    });
+    expect(screen.getByText(/will be stopped/)).toBeInTheDocument();
   });
 
   it("says a leftover directory is not a worktree, with no branch to delete", () => {
