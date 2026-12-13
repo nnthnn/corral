@@ -7,6 +7,8 @@ import type { PrInfo, Worktree } from "../types";
 import { clearSelection, removeWorktree, selectWorktree } from "./actions";
 import * as data from "./data";
 
+const bytes = (...values: number[]) => Uint8Array.from(values);
+
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("./data", () => ({
   loadAll: vi.fn(),
@@ -380,7 +382,7 @@ describe("removeWorktree", () => {
   it("sweeps every other id-keyed cache, so a reused project/feature starts clean", async () => {
     vi.mocked(invoke).mockResolvedValueOnce(undefined);
     const state = (running: boolean) => ({
-      output: [],
+      output: bytes(),
       running,
       exit_code: null,
     });

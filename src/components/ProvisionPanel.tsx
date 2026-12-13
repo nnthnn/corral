@@ -6,6 +6,7 @@ import { useEffect, useRef } from "react";
 import {
   decodeSnapshot,
   drainOutput,
+  EMPTY_OUTPUT,
   MAX_PROVISION_OUTPUT_BYTES,
   outcomeUnknown,
   reconcileReattach,
@@ -128,7 +129,7 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     // (a fresh run replacing the buffer), which clears the terminal.
     const delta = drainOutput(state, entry.written);
     if (delta.reset) entry.term.reset();
-    if (delta.data.length > 0) entry.term.write(new Uint8Array(delta.data));
+    if (delta.data.length > 0) entry.term.write(delta.data);
     entry.written = delta.next;
   }, [id, state]);
 
@@ -199,7 +200,11 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
   async function handleRerun() {
     resetLog();
     const provisioning = new Map(useStore.getState().provisioning);
-    provisioning.set(id, { output: [], running: true, exit_code: null });
+    provisioning.set(id, {
+      output: EMPTY_OUTPUT,
+      running: true,
+      exit_code: null,
+    });
     useStore.setState({ provisioning });
     try {
       await invoke("rerun_provision", {
@@ -208,7 +213,11 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
       });
     } catch (err) {
       const rolledBack = new Map(useStore.getState().provisioning);
-      rolledBack.set(id, { output: [], running: false, exit_code: null });
+      rolledBack.set(id, {
+        output: EMPTY_OUTPUT,
+        running: false,
+        exit_code: null,
+      });
       useStore.setState({ provisioning: rolledBack });
       showError(`Setup wouldn't restart: ${err}`);
     }

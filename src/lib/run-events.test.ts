@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import { initRun } from "./run-events";
 
+const bytes = (...values: number[]) => Uint8Array.from(values);
+
 const listeners = new Map<string, (event: { payload: unknown }) => void>();
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -27,7 +29,7 @@ describe("initRun", () => {
     });
 
     const state = useStore.getState().run.get("corral/weeding");
-    expect(state?.output).toEqual([104, 105, 33]);
+    expect(Array.from(state?.output ?? [])).toEqual([104, 105, 33]);
     expect(state?.running).toBe(true);
     expect(state?.exit_code).toBeNull();
   });
@@ -42,7 +44,7 @@ describe("initRun", () => {
     });
 
     const state = useStore.getState().run.get("corral/weeding");
-    expect(state?.output).toEqual([104]);
+    expect(Array.from(state?.output ?? [])).toEqual([104]);
     expect(state?.running).toBe(false);
     expect(state?.exit_code).toBe(0);
   });
@@ -66,7 +68,7 @@ describe("initRun", () => {
     // arrives.
     useStore.setState({
       run: new Map([
-        ["corral/weeding", { output: [104], running: true, exit_code: 0 }],
+        ["corral/weeding", { output: bytes(104), running: true, exit_code: 0 }],
       ]),
     });
     listeners.get("run-output")?.({
@@ -74,7 +76,7 @@ describe("initRun", () => {
     });
 
     const state = useStore.getState().run.get("corral/weeding");
-    expect(state?.output).toEqual([104, 33]);
+    expect(Array.from(state?.output ?? [])).toEqual([104, 33]);
     expect(state?.running).toBe(true);
     expect(state?.exit_code).toBeNull();
   });
@@ -93,6 +95,6 @@ describe("initRun", () => {
     const state = useStore.getState().run.get("corral/weeding");
     expect(state?.output.length).toBe(cap);
     expect(state?.dropped).toBe(2);
-    expect(state?.output.slice(-2)).toEqual([2, 3]);
+    expect(Array.from(state?.output ?? []).slice(-2)).toEqual([2, 3]);
   });
 });

@@ -5,16 +5,23 @@ import { decodeBase64 } from "./base64";
  * tab's dev server).
  *
  * `output` is trimmed from the front once it grows past the cap, so it can't
- * grow unbounded for a chatty process. But a front-trimmed array alone leaves
+ * grow unbounded for a chatty process. But a front-trimmed buffer alone leaves
  * a renderer unable to tell *which* bytes it has already written — once the
- * cap is hit the array length stops changing, and a length-based cursor
- * freezes the terminal even though new output keeps arriving.
+ * cap is hit the length stops changing, and a length-based cursor freezes the
+ * terminal even though new output keeps arriving.
  *
  * `dropped` counts the bytes trimmed off the front so far, which makes
  * `dropped + output.length` a monotonically increasing absolute cursor. A
- * renderer keeps that cursor and asks `drainOutput` for everything after it. */
+ * renderer keeps that cursor and asks `drainOutput` for everything after it.
+ *
+ * `output` is a `Uint8Array`, not a `number[]`: a chunk arrives as a
+ * `Uint8Array` and the retained window can be a megabyte, so keeping it as
+ * numbers paid a per-byte widening on every chunk plus a full `concat` copy of
+ * the whole retained window (DEV-112). Appending now allocates one array of
+ * `retained + chunk` and bulk-copies into it, which is O(chunk + one byte per
+ * retained byte) in native memory instead of O(retained) boxed numbers. */
 export interface BoundedOutput {
-  output: number[];
+  output: Uint8Array;
   /** Bytes trimmed from the front of `output` so far. */
   dropped?: number;
 }
@@ -135,6 +142,12 @@ export function reconcileReattach(
     // Nothing to keep on a first install, and the snapshot is the backend's
     // whole buffer — trim it down to what an append would have kept, so a
     // silent run's first reconcile doesn't park the whole thing in the store.
+    // `slice`, not `subarray`: the retained window is installed into the store
+    // and outlives this call, so it must not remain a view into the decoded
+    // snapshot's buffer. (Nothing in this module writes to a retained buffer in
+    // place today, so `subarray` would work — but the copy is once per
+    // reattach, and a view here makes the entry's memory lifetime depend on
+    // the caller's buffer by a rule nobody would notice breaking.)
     const overflow = Math.max(0, fetched.output.length - max);
     return overflow > 0
       ? {
@@ -192,7 +205,9 @@ export function reconcileReattach(
 export function decodeSnapshot(wire: SnapshotWire | null | undefined) {
   if (!wire) return null;
   return {
-    output: Array.from(decodeBase64(wire.output)),
+    // `decodeBase64` already widens `atob`'s binary string into a
+    // `Uint8Array`, so there is no per-byte `Array.from` here anymore.
+    output: decodeBase64(wire.output),
     // Nothing was trimmed backend-side: its buffer is a plain prefix of the
     // stream, and no cursor for it has been tracked yet.
     dropped: 0,
@@ -208,26 +223,49 @@ export function decodeSnapshot(wire: SnapshotWire | null | undefined) {
  * replayed-on-reattach copy held in the store. */
 export const MAX_RUN_OUTPUT_BYTES = 1024 * 1024;
 
+/** No bytes retained yet — a shared zero-length view so the first append
+ * doesn't allocate an empty array just to `set` nothing into the result, and
+ * an exit handler can reset an entry's buffer without allocating one. This is
+ * frozen-size and never written to, so sharing it is safe. */
+export const EMPTY_OUTPUT = new Uint8Array(0);
+
 /** Append a chunk, trimming the oldest bytes if the result would exceed
- * `max`. `concat` rather than spread: the retained array can be hundreds of
- * kilobytes, and spreading it element-by-element per chunk is measurably
- * slower than a single bulk copy. */
+ * `max`. One new `Uint8Array` of the retained window plus the chunk, filled
+ * with two bulk copies: a `number[]` version had to widen every incoming byte
+ * and `concat` the whole retained window per chunk, which a chatty dev server
+ * made continuous (DEV-112). The old bytes already in the window are still
+ * copied once per append — that part is inherent to a front-trimmed ring
+ * without a head cursor — but it is now a `set` into a typed array rather than
+ * a boxed-number copy. */
 export function appendBoundedOutput(
   prev: BoundedOutput | undefined,
-  data: number[],
+  data: Uint8Array,
   max: number,
 ): BoundedOutput {
-  const output = (prev?.output ?? []).concat(data);
+  const kept = prev?.output ?? EMPTY_OUTPUT;
   const dropped = prev?.dropped ?? 0;
-  const overflow = output.length - max;
-  return overflow > 0
-    ? { output: output.slice(overflow), dropped: dropped + overflow }
-    : { output, dropped };
+  const combined = kept.length + data.length;
+  if (combined <= max) {
+    const output = new Uint8Array(combined);
+    output.set(kept, 0);
+    output.set(data, kept.length);
+    return { output, dropped };
+  }
+  // Over the cap: keep the newest `max` bytes. When the chunk alone exceeds it
+  // everything before its tail is already gone, so nothing retained survives.
+  const keepData = Math.min(data.length, max);
+  const keepKept = max - keepData;
+  const output = new Uint8Array(keepData + keepKept);
+  if (keepKept > 0) output.set(kept.subarray(kept.length - keepKept), 0);
+  if (keepData > 0) output.set(data.subarray(data.length - keepData), keepKept);
+  return { output, dropped: dropped + (combined - output.length) };
 }
 
 export interface OutputDelta {
-  /** Bytes the renderer hasn't written yet. */
-  data: number[];
+  /** Bytes the renderer hasn't written yet. A view into the buffer for the
+   * partial-drain case, so draining is O(1) in the retained window instead of
+   * copying it (the caller widens to what `term.write` wants anyway). */
+  data: Uint8Array;
   /** The cursor to store for the next call. */
   next: number;
   /** The stream rewound (a fresh run replaced the buffer), so the renderer
@@ -243,7 +281,7 @@ export function drainOutput(
   state: BoundedOutput | undefined,
   cursor: number,
 ): OutputDelta {
-  const output = state?.output ?? [];
+  const output = state?.output ?? EMPTY_OUTPUT;
   const dropped = state?.dropped ?? 0;
   const next = dropped + output.length;
   if (next < cursor) {
@@ -251,9 +289,9 @@ export function drainOutput(
     // the start of what's retained.
     return { data: output, next, reset: true };
   }
-  if (next === cursor) return { data: [], next, reset: false };
+  if (next === cursor) return { data: EMPTY_OUTPUT, next, reset: false };
   return {
-    data: output.slice(Math.max(0, cursor - dropped)),
+    data: output.subarray(Math.max(0, cursor - dropped)),
     next,
     reset: false,
   };

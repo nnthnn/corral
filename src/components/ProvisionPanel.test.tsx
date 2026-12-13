@@ -11,6 +11,8 @@ import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { ProvisionPanel } from "./ProvisionPanel";
 
+const bytes = (...values: number[]) => Uint8Array.from(values);
+
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 // jsdom has no real layout/canvas, so xterm.js can't render meaningfully in
@@ -116,7 +118,7 @@ describe("ProvisionPanel", () => {
       provisioning: new Map([
         [
           "corral/weeding",
-          { output: [104, 105], running: true, exit_code: null },
+          { output: bytes(104, 105), running: true, exit_code: null },
         ],
       ]),
     });
@@ -133,7 +135,7 @@ describe("ProvisionPanel", () => {
       provisioning: new Map([
         [
           "corral/weeding",
-          { output: [104, 105], running: false, exit_code: 0 },
+          { output: bytes(104, 105), running: false, exit_code: 0 },
         ],
       ]),
     });
@@ -148,7 +150,7 @@ describe("ProvisionPanel", () => {
       provisioning: new Map([
         [
           "corral/weeding",
-          { output: [104, 105], running: false, exit_code: 1 },
+          { output: bytes(104, 105), running: false, exit_code: 1 },
         ],
       ]),
     });
@@ -167,7 +169,7 @@ describe("ProvisionPanel", () => {
       provisioning: new Map([
         [
           "corral/weeding",
-          { output: [], dropped: 0, running: true, exit_code: null },
+          { output: bytes(), dropped: 0, running: true, exit_code: null },
         ],
       ]),
     });
@@ -194,7 +196,7 @@ describe("ProvisionPanel", () => {
       provisioning: new Map([
         [
           "corral/weeding",
-          { output: [104, 105], running: false, exit_code: 0 },
+          { output: bytes(104, 105), running: false, exit_code: 0 },
         ],
       ]),
     });
@@ -207,7 +209,7 @@ describe("ProvisionPanel", () => {
       provisioning: new Map([
         [
           "corral/weeding",
-          { output: [104, 105], running: false, exit_code: 1 },
+          { output: bytes(104, 105), running: false, exit_code: 1 },
         ],
       ]),
     });
@@ -226,14 +228,14 @@ describe("ProvisionPanel", () => {
     });
     expect(screen.getByText("Running setup…")).toBeInTheDocument();
     expect(
-      useStore.getState().provisioning.get("corral/weeding")?.output,
-    ).toEqual([]);
+      useStore.getState().provisioning.get("corral/weeding")?.output.length,
+    ).toBe(0);
   });
 
   it("shows an error toast when re-run fails", async () => {
     useStore.setState({
       provisioning: new Map([
-        ["corral/weeding", { output: [], running: false, exit_code: 1 }],
+        ["corral/weeding", { output: bytes(), running: false, exit_code: 1 }],
       ]),
     });
     vi.mocked(invoke).mockImplementation((cmd) =>
@@ -253,7 +255,7 @@ describe("ProvisionPanel", () => {
       ]),
     );
     expect(useStore.getState().provisioning.get("corral/weeding")).toEqual({
-      output: [],
+      output: bytes(),
       running: false,
       exit_code: null,
     });
@@ -264,7 +266,7 @@ describe("ProvisionPanel", () => {
       provisioning: new Map([
         [
           "corral/weeding",
-          { output: [104, 105], running: false, exit_code: 0 },
+          { output: bytes(104, 105), running: false, exit_code: 0 },
         ],
       ]),
     });
@@ -277,7 +279,7 @@ describe("ProvisionPanel", () => {
       provisioning: new Map([
         [
           "corral/weeding",
-          { output: [104, 105], running: true, exit_code: null },
+          { output: bytes(104, 105), running: true, exit_code: null },
         ],
       ]),
     });
@@ -290,7 +292,7 @@ describe("ProvisionPanel", () => {
   it("stops a running setup command", () => {
     useStore.setState({
       provisioning: new Map([
-        ["corral/weeding", { output: [], running: true, exit_code: null }],
+        ["corral/weeding", { output: bytes(), running: true, exit_code: null }],
       ]),
     });
     vi.mocked(invoke).mockResolvedValue(undefined);
@@ -306,7 +308,7 @@ describe("ProvisionPanel", () => {
   it("shows an error toast when stopping fails", async () => {
     useStore.setState({
       provisioning: new Map([
-        ["corral/weeding", { output: [], running: true, exit_code: null }],
+        ["corral/weeding", { output: bytes(), running: true, exit_code: null }],
       ]),
     });
     vi.mocked(invoke).mockImplementation((cmd) =>
@@ -353,7 +355,10 @@ describe("ProvisionPanel terminal refit", () => {
   it("resizes the setup PTY when its container box changes", () => {
     useStore.setState({
       provisioning: new Map([
-        ["corral/weeding", { output: [104], running: true, exit_code: null }],
+        [
+          "corral/weeding",
+          { output: bytes(104), running: true, exit_code: null },
+        ],
       ]),
     });
     const triggerResize = captureResizeObserver();
@@ -381,7 +386,10 @@ describe("ProvisionPanel terminal refit", () => {
   it("refits and resizes the setup PTY when the terminal font changes", () => {
     useStore.setState({
       provisioning: new Map([
-        ["corral/weeding", { output: [104], running: true, exit_code: null }],
+        [
+          "corral/weeding",
+          { output: bytes(104), running: true, exit_code: null },
+        ],
       ]),
     });
     captureResizeObserver();
@@ -413,7 +421,10 @@ describe("ProvisionPanel terminal refit", () => {
   it("does not resize the setup PTY while the panel measures zero", () => {
     useStore.setState({
       provisioning: new Map([
-        ["corral/weeding", { output: [104], running: true, exit_code: null }],
+        [
+          "corral/weeding",
+          { output: bytes(104), running: true, exit_code: null },
+        ],
       ]),
     });
     const triggerResize = captureResizeObserver();

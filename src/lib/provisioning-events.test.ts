@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import { initProvisioning } from "./provisioning-events";
 
+const bytes = (...values: number[]) => Uint8Array.from(values);
+
 const listeners = new Map<string, (event: { payload: unknown }) => void>();
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -27,7 +29,7 @@ describe("initProvisioning", () => {
     });
 
     const state = useStore.getState().provisioning.get("corral/weeding");
-    expect(state?.output).toEqual([104, 105, 33]);
+    expect(Array.from(state?.output ?? [])).toEqual([104, 105, 33]);
     expect(state?.running).toBe(true);
     expect(state?.exit_code).toBeNull();
   });
@@ -42,7 +44,7 @@ describe("initProvisioning", () => {
     });
 
     const state = useStore.getState().provisioning.get("corral/weeding");
-    expect(state?.output).toEqual([104]);
+    expect(Array.from(state?.output ?? [])).toEqual([104]);
     expect(state?.running).toBe(false);
     expect(state?.exit_code).toBe(0);
   });
@@ -51,7 +53,7 @@ describe("initProvisioning", () => {
     await initProvisioning();
     useStore.setState({
       provisioning: new Map([
-        ["corral/weeding", { output: [104], running: true, exit_code: 1 }],
+        ["corral/weeding", { output: bytes(104), running: true, exit_code: 1 }],
       ]),
     });
     listeners.get("provision-output")?.({
@@ -59,7 +61,7 @@ describe("initProvisioning", () => {
     });
 
     const state = useStore.getState().provisioning.get("corral/weeding");
-    expect(state?.output).toEqual([104, 33]);
+    expect(Array.from(state?.output ?? [])).toEqual([104, 33]);
     expect(state?.running).toBe(true);
     expect(state?.exit_code).toBeNull();
   });
@@ -79,6 +81,6 @@ describe("initProvisioning", () => {
     expect(state?.output.length).toBe(cap);
     expect(state?.dropped).toBe(2);
     // The oldest bytes were trimmed, so the tail is the most recent chunk.
-    expect(state?.output.slice(-2)).toEqual([2, 3]);
+    expect(Array.from(state?.output ?? []).slice(-2)).toEqual([2, 3]);
   });
 });

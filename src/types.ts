@@ -456,7 +456,10 @@ export interface ProjectSettings {
 }
 
 export interface ProvisionState {
-  output: number[];
+  /** The retained window of the PTY stream, in read order. A `Uint8Array`
+   * rather than a `number[]` so an append is a bulk copy instead of a
+   * per-byte widening — see `lib/output-buffer.ts`. */
+  output: Uint8Array;
   /** Bytes trimmed from the front of `output` once it hit its cap — see
    * `lib/output-buffer.ts`. Absent on backend snapshots (nothing was trimmed
    * there), which reads as 0. */
@@ -471,7 +474,8 @@ export interface ProvisionState {
 }
 
 export interface RunState {
-  output: number[];
+  /** See `ProvisionState.output`. */
+  output: Uint8Array;
   /** See `ProvisionState.dropped`. */
   dropped?: number;
   running: boolean;

@@ -4,6 +4,7 @@ import type { ProvisionState } from "../types";
 import { decodeBase64 } from "./base64";
 import {
   appendBoundedOutput,
+  EMPTY_OUTPUT,
   MAX_PROVISION_OUTPUT_BYTES,
 } from "./output-buffer";
 
@@ -20,7 +21,7 @@ interface ExitEvent {
 
 function appendOutput(
   prev: ProvisionState | undefined,
-  data: number[],
+  data: Uint8Array,
 ): ProvisionState {
   return {
     ...appendBoundedOutput(prev, data, MAX_PROVISION_OUTPUT_BYTES),
@@ -42,7 +43,7 @@ export async function initProvisioning(): Promise<void> {
     const provisioning = new Map(useStore.getState().provisioning);
     provisioning.set(
       key,
-      appendOutput(provisioning.get(key), Array.from(decodeBase64(data))),
+      appendOutput(provisioning.get(key), decodeBase64(data)),
     );
     useStore.setState({ provisioning });
   });
@@ -52,7 +53,7 @@ export async function initProvisioning(): Promise<void> {
     const provisioning = new Map(useStore.getState().provisioning);
     const prev = provisioning.get(key);
     provisioning.set(key, {
-      output: prev?.output ?? [],
+      output: prev?.output ?? EMPTY_OUTPUT,
       dropped: prev?.dropped ?? 0,
       running: false,
       exit_code: code,
