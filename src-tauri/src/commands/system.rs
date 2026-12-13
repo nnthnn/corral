@@ -105,6 +105,71 @@ pub fn send_notification(
     Ok(())
 }
 
+/// Sets the application icon's badge (the red counter dot next to the Dock
+/// tile on macOS) to `label`, or clears it when `label` is `None`/empty.
+///
+/// This is a Cocoa call (`NSApp.dockTile.badgeLabel`), so macOS takes it
+/// directly — worth doing by hand rather than going through
+/// `tauri-plugin-notification`'s bundled `setBadgeCount` (which does the same
+/// thing) so corral keeps its own notification surface in one place.
+///
+/// Every other platform does nothing: Windows has no badge on its taskbar
+/// button, and Linux's badge (a Unity launcher count) is toolkit-specific
+/// rather than an API — and wouldn't show on this system's Hyprland setup
+/// anyway. Doing nothing is correct there, so the frontend can call this
+/// unconditionally on every change without branching per platform.
+///
+/// Must stay an ordinary command body: unlike the `getter!`-based browser
+/// calls, `dockTile`/`setBadgeLabel` are plain setters, so they don't park
+/// waiting on the main loop.
+#[tauri::command]
+pub fn set_dock_badge(label: Option<String>) {
+    #[cfg(target_os = "macos")]
+    set_macos_dock_badge(label);
+    #[cfg(not(target_os = "macos"))]
+    let _ = label;
+}
+
+#[cfg(target_os = "macos")]
+fn set_macos_dock_badge(label: Option<String>) {
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::{MainThreadMarker, NSString};
+
+    // Tauri commands are dispatched on the main thread, which is the thread
+    // `sharedApplication` requires.
+    let Some(mtm) = MainThreadMarker::new() else {
+        tracing::warn!("set_dock_badge: not on the main thread");
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let label = label.filter(|l| !l.is_empty());
+    let ns_label = label.as_deref().map(NSString::from_str);
+    app.dockTile().setBadgeLabel(ns_label.as_deref());
+
+    // A process with no Dock tile (accessory activation policy, e.g. an
+    // `LSUIElement` helper) accepts the label and draws nothing, so read it
+    // back and say so rather than leaving a silently-ineffective call.
+    let shown = app.dockTile().badgeLabel().map(|l| l.to_string());
+    if shown.as_deref() != label.as_deref() {
+        tracing::warn!(
+            "set_dock_badge: asked for {label:?} but the Dock tile holds {shown:?} \
+             (activation policy {})",
+            activation_policy(app.activationPolicy()),
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn activation_policy(policy: objc2_app_kit::NSApplicationActivationPolicy) -> &'static str {
+    use objc2_app_kit::NSApplicationActivationPolicy as Policy;
+    match policy {
+        Policy::Regular => "regular",
+        Policy::Accessory => "accessory (no Dock tile)",
+        Policy::Prohibited => "prohibited",
+        _ => "unknown",
+    }
+}
+
 /// Raise and focus the main window (best-effort; a Wayland compositor may
 /// ignore a focus request that isn't backed by an xdg-activation token).
 fn focus_main_window(app: &tauri::AppHandle) {

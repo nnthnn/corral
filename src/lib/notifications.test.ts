@@ -8,12 +8,14 @@ import type { SessionInfo } from "../session";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import {
+  clearNotificationBadge,
   initNotifications,
   maybeNotifyWaiting,
   notify,
   notifyExit,
   playSound,
   resetAudioContextForTests,
+  resetDockBadgeForTests,
 } from "./notifications";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -75,7 +77,7 @@ describe("notify", () => {
     useStore.setState((s) => ({
       settings: { ...s.settings, notifications_enabled: true },
     }));
-    notify("title", "body");
+    notify("corral/hulling", "title", "body");
     expect(invoke).toHaveBeenCalledWith("send_notification", {
       title: "title",
       body: "body",
@@ -87,7 +89,7 @@ describe("notify", () => {
     useStore.setState((s) => ({
       settings: { ...s.settings, notifications_enabled: false },
     }));
-    notify("title", "body");
+    notify("corral/hulling", "title", "body");
     expect(invoke).not.toHaveBeenCalled();
   });
 });
@@ -213,5 +215,81 @@ describe("playSound", () => {
       settings: { ...s.settings, sound_enabled: true },
     }));
     expect(() => playSound()).not.toThrow();
+  });
+});
+
+describe("the app-icon badge", () => {
+  beforeEach(() => resetDockBadgeForTests());
+
+  /** The label of the last `set_dock_badge` call. */
+  const lastBadge = (): string | null | undefined => {
+    const calls = vi
+      .mocked(invoke)
+      .mock.calls.filter(([cmd]) => cmd === "set_dock_badge");
+    const call = calls[calls.length - 1];
+    return call && (call[1] as { label: string | null }).label;
+  };
+
+  it("badges when a notification goes out", () => {
+    notify("corral/a", "title", "body");
+    expect(lastBadge()).toBe("1");
+  });
+
+  it("badges on a session-exit notification too", () => {
+    notifyExit("corral/a", "corral", "a", 0, false);
+    expect(lastBadge()).toBe("1");
+  });
+
+  it("clears once that worktree is selected", () => {
+    notify("corral/a", "title", "body");
+    clearNotificationBadge("corral/a");
+    expect(lastBadge()).toBeNull();
+  });
+
+  it("leaves another worktree's badge alone", () => {
+    notify("corral/a", "title", "body");
+    clearNotificationBadge("corral/b");
+    expect(lastBadge()).toBe("1");
+  });
+
+  it("doesn't resend for a second notification in the same worktree", () => {
+    const sent: (string | null)[] = [];
+    vi.mocked(invoke).mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "set_dock_badge")
+        sent.push((args as { label: string | null }).label);
+      return Promise.resolve(undefined);
+    });
+    notify("corral/a", "title", "body");
+    notify("corral/a", "title", "body");
+    expect(sent).toEqual(["1"]);
+  });
+
+  it("badges even when the popup is switched off (they're separate settings)", () => {
+    useStore.setState((s) => ({
+      settings: { ...s.settings, notifications_enabled: false },
+    }));
+    notify("corral/a", "title", "body");
+    expect(lastBadge()).toBe("1");
+    // ...but the popup itself is suppressed.
+    expect(invoke).not.toHaveBeenCalledWith(
+      "send_notification",
+      expect.anything(),
+    );
+  });
+
+  it("does nothing when the badge setting is off", () => {
+    useStore.setState((s) => ({
+      settings: { ...s.settings, dock_badge_enabled: false },
+    }));
+    notify("corral/a", "title", "body");
+    expect(lastBadge()).toBeUndefined();
+  });
+
+  it("doesn't depend on the worktree being selected", () => {
+    // The regression that made the badge never appear: it must not be
+    // suppressed by any visibility rule.
+    useStore.setState({ selectedId: "corral/a" });
+    notify("corral/a", "title", "body");
+    expect(lastBadge()).toBe("1");
   });
 });

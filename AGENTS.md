@@ -577,6 +577,21 @@ see: matching was a plain substring, so killing session `abc` also killed
   from a loose binary makes macOS hand the notification's click to the
   *installed* copy, so unbundled builds use Terminal, the same attribution
   tauri-plugin-notification uses in dev.
+- **The macOS Dock badge tracks *notifications*, not session state.** It is set
+  in `notify()` (`lib/notifications.ts`), so anything that sends a notification
+  badges the icon, and it clears when you select that worktree
+  (`selectWorktree`). Don't "improve" it by recomputing a count from
+  `sessions`/`worktrees`: that version existed first and could never light up
+  with a single worktree, because the only predicate available
+  (`wantsAttention`) excludes the selected one — the app always shows the
+  selected worktree, so the count was always 0. The backend call is a plain
+  Cocoa `NSApp.dockTile.setBadgeLabel` (`commands/system.rs`); it logs a warning
+  if macOS refuses the label (which happens only for an accessory-policy
+  process, i.e. no Dock tile at all).
+- **`hook_listener`'s stale-socket cleanup was a no-op until it was fixed** —
+  it removed the socket path *before* computing it, so a leftover file from a
+  crashed process failed `bind` and silently disabled every status hook. If
+  hooks ever stop arriving while Claude runs, check that log line first.
 - **macOS app icons have to be opaque full-bleed art.** macOS 26 Tahoe
   composites any icon with transparency onto its own light glass tile — that's
   why Buck showed up inside a white-ish cube in the Dock, Launchpad, and the

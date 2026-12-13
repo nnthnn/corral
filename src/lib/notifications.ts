@@ -24,7 +24,63 @@ export async function initNotifications(): Promise<void> {
   }
 }
 
-export function notify(title: string, body: string): void {
+/** The worktree whose notification the app icon is badging, if any.
+ *
+ * One slot, not a set: the badge means "a notification went out that you
+ * haven't acted on". It's one dot, not a counter, because there is one
+ * notification outstanding at a time in practice, and the badge's job is just
+ * to make you look. A newer notification replaces the older one's badge. */
+let badgedWorktree: string | null = null;
+
+/** Push `label` to the app icon (macOS: the Dock tile's red badge). */
+function setBadge(label: string | null): void {
+  try {
+    const sent = invoke("set_dock_badge", { label });
+    void sent.then(undefined, () => {
+      /* the next notification (or selection) will try again */
+    });
+  } catch {
+    /* backend unavailable (dev tooling, tests) */
+  }
+}
+
+/**
+ * Badge the app icon because a notification went out for `worktreeId`.
+ *
+ * **A badge tracks notifications, not session state.** Whatever caused the
+ * ping, if one went out the badge says so; nothing recomputes it from
+ * `sessions` or `worktrees`, so no visibility rule (selected worktree,
+ * acknowledgement cue, attention filter) can suppress it. It clears when you
+ * select that worktree, which is the same action as reading the notification.
+ */
+function markNotified(worktreeId: string): void {
+  if (!useStore.getState().settings.dock_badge_enabled) return;
+  if (badgedWorktree === worktreeId) return;
+  badgedWorktree = worktreeId;
+  setBadge("1");
+}
+
+/** Clear the badge for `worktreeId` — its notification has been acted on (its
+ * worktree was selected). A no-op for any other worktree, so a badge for a
+ * different agent survives. */
+export function clearNotificationBadge(worktreeId: string): void {
+  if (badgedWorktree !== worktreeId) return;
+  badgedWorktree = null;
+  setBadge(null);
+}
+
+/** Test-only: forget the badged worktree. */
+export function resetDockBadgeForTests(): void {
+  badgedWorktree = null;
+}
+
+/** Send an OS notification about `worktreeId` and badge the app icon for it,
+ * so the badge is exactly "a notification went out and hasn't been acted on".
+ * The popup can be switched off (`notifications_enabled`) while the badge
+ * stays on (its own `dock_badge_enabled`), which is why the badge is recorded
+ * even when the popup isn't sent. */
+export function notify(worktreeId: string, title: string, body: string): void {
+  markNotified(worktreeId);
   if (!useStore.getState().settings.notifications_enabled) return;
   try {
     void invoke("send_notification", {
@@ -224,7 +280,7 @@ export function maybeNotifyWaiting(id: string): void {
   const notifiedWaiting = new Set(s.notifiedWaiting);
   notifiedWaiting.add(id);
   useStore.setState({ notifiedWaiting });
-  notify(holler(), notificationSubject(sess.project, sess.feature));
+  notify(id, holler(), notificationSubject(sess.project, sess.feature));
   playSound();
 }
 
@@ -245,6 +301,6 @@ export function notifyExit(
     : code === 0
       ? "Done. Moving on."
       : "Went down hard. Check the logs.";
-  notify(title, notificationSubject(project, feature));
+  notify(id, title, notificationSubject(project, feature));
   playSound();
 }

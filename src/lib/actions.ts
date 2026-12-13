@@ -3,6 +3,7 @@ import type { Worktree } from "../types";
 import { adjacentWorktreeId, insertWorktree, wtId } from "../utils";
 import { loadChanges } from "./changes";
 import { refreshGithubCapability } from "./github";
+import { clearNotificationBadge } from "./notifications";
 import { forgetPrState, movePrState } from "./pr";
 import { refreshReviewFindings } from "./review";
 import { invoke } from "./tauri";
@@ -44,6 +45,10 @@ export function selectWorktree(id: string): void {
   unreadOutput.delete(id);
   const acknowledgedWaiting = new Set(s.acknowledgedWaiting);
   if (sessionStatus(s, id)?.cls === "waiting") acknowledgedWaiting.add(id);
+  // Looking at the worktree is acting on its notification: clear the app
+  // icon's badge. Scoped to this worktree, so selecting something else
+  // leaves a badge for a worktree this didn't cover alone.
+  clearNotificationBadge(id);
 
   // Re-selecting the already-selected worktree (e.g. clicking its own sidebar
   // row) should only clear its attention cues — not discard the user's open

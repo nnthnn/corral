@@ -246,6 +246,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::system::notify_icon,
             commands::system::send_notification,
+            commands::system::set_dock_badge,
             commands::system::home_dir,
             commands::system::window_chrome,
             commands::system::platform_defaults,

@@ -209,6 +209,11 @@ interface CommandMap {
     args: { title: string; body: string; icon: string | null };
     result: undefined;
   };
+  /** The macOS Dock tile's red badge label (`null` clears it); other platforms
+   * ignore it. Sent only by `lib/notifications.ts` when a notification goes
+   * out, and cleared when you select that worktree. */
+  set_dock_badge: { args: { label: string | null }; result: undefined };
+
   home_dir: { args: undefined; result: string | null };
   /** Which close affordance the platform provides — `"none"` (real
    * decorations), `"macos"` (overlay title bar, real traffic lights) or

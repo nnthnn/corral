@@ -47,6 +47,7 @@ export const DEFAULT_SETTINGS: Settings = {
   opencode2_executable_path: "",
   pi_executable_path: "",
   browser_enabled: true,
+  dock_badge_enabled: true,
   linear_api_key: "",
   linear_api_key_set: false,
 };

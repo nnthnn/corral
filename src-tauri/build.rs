@@ -48,6 +48,7 @@ fn main() {
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&[
             "notify_icon",
             "send_notification",
+            "set_dock_badge",
             "home_dir",
             "window_chrome",
             "platform_defaults",
