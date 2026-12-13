@@ -3,6 +3,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { checksBlockedNote } from "../lib/checks";
 import { statusOnlyRead } from "../lib/pr";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
@@ -1143,8 +1144,19 @@ describe("ChangesPane PR button", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0].className).toContain("changes-action-buttons");
     expect(rows[1].className).toContain("changes-action-note");
-    // The note is read in full on its own line, not truncated between buttons.
-    expect(rows[1].textContent).toBe("Waiting on checks…");
+    // The note is read in full on its own line, not truncated between
+    // buttons. Expected text comes from the note's own function, so a wording
+    // change there doesn't fail a test about header layout.
+    expect(rows[1].textContent).toBe(
+      checksBlockedNote([
+        {
+          name: "build",
+          workflow: "ci.yml",
+          bucket: "pending",
+          url: "https://x/1",
+        },
+      ]),
+    );
     // The PR's links moved down to the summary row.
     expect(header?.textContent).not.toContain("PR #7");
     const summary = document.querySelector(".changes-summary");

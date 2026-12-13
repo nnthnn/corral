@@ -137,7 +137,17 @@ export function groupLabel(group: ChangeGroup, hasRemote: boolean): string {
       return hasRemote ? "Not pushed" : "Committed";
     case "pushed":
       return hasRemote ? "Pushed" : "In base";
+    default:
+      // Compile error, not `undefined` in a heading: a new ChangeGroup has to
+      // come with a label (and a `GROUP_ORDER` entry) instead of silently
+      // rendering an unnamed section.
+      return assertNever(group);
   }
+}
+
+/** Compile-time exhaustiveness check for a `switch` over a closed union. */
+function assertNever(value: never): never {
+  throw new Error(`Unhandled case: ${String(value)}`);
 }
 
 /** Each heading leads with an icon in its tone, so a group reads as a
