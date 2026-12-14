@@ -23,6 +23,11 @@ use super::{CappedBuffer, StrErr};
 /// before `list_sessions` sweeps it up. Generous — this only guards against
 /// unbounded growth from sessions nobody ever dismisses, not a UX affordance,
 /// so it shouldn't fire while someone's still looking at the exited output.
+///
+/// Do not hang anything user-visible off this window. It used to be the only
+/// thing that closed an exited session's browser window, which meant a window
+/// stayed open for a day after the agent finished; `spawn_reader` now tears
+/// the host down on the exit edge itself (DEV-105).
 const STALE_EXITED_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 
 struct Inner {
@@ -79,6 +84,12 @@ pub struct Session {
     /// was never attached to a PTY. Reusing the same field type as `child`
     /// also means `kill()` below can treat both uniformly.
     opencode_server: Option<Mutex<Box<dyn Child + Send + Sync>>>,
+    /// The embedded browser host this session spawned (`browser_enabled` on
+    /// Opencode v2 only), held so teardown closes *this* session's window
+    /// rather than looking up whatever host currently owns the registry key.
+    /// Set once right after `browser_host::spawn` (which runs after the
+    /// `Arc<Session>` is built), hence the interior mutability.
+    browser_host: Mutex<Option<Arc<crate::browser_host::Host>>>,
     /// Unique marker (`CORRAL_OC2_TOKEN=<token>`) passed via the environment
     /// to a spawned `opencode` TUI, so the detached `serve
     /// --stdio` child that TUI re-parents can be found and killed via /proc
@@ -193,6 +204,17 @@ impl Session {
     /// quitting the TUI, losing its connection to `serve`, ...) the server
     /// would otherwise never get killed by this method at all, leaking it
     /// indefinitely from the most common real-world exit path.
+    /// Tear down *this* session's embedded browser host, if it has one. Queues
+    /// the window teardown on the main thread. Uses the handle captured at
+    /// spawn, so a session that was already replaced under the same registry
+    /// key can't close the replacement's window.
+    fn teardown_browser_host(&self) {
+        let host = self.browser_host.lock().take();
+        if let Some(host) = host {
+            host.teardown();
+        }
+    }
+
     fn kill(&self) -> std::io::Result<()> {
         self.kill_opencode_server();
         let result = {
@@ -219,16 +241,19 @@ impl Session {
 
 impl Drop for Session {
     /// Defense in depth for [`Session::kill_opencode_server`] (and, for
-    /// Opencode2 sessions, the marker sweep): catches any path that drops
-    /// the last `Arc<Session>` without having gone through `kill()` or
-    /// `spawn_reader`'s natural-exit handling first — currently
-    /// `close_session` (which just removes the registry entry with no kill
-    /// call of its own) and `prune_stale_exited_sessions`. Both of those
-    /// already-safe paths only run once the primary `child` is confirmed
-    /// exited, so this is a backstop, not the primary mechanism.
+    /// Opencode2 sessions, the marker sweep), and for the embedded browser
+    /// host: catches any path that drops the last `Arc<Session>` without
+    /// having gone through `kill()`, `spawn_reader`'s natural-exit handling,
+    /// `kill_session_best_effort` or `close_session` first — e.g. the stale
+    /// prune. Those already-safe paths only run once the primary `child` is
+    /// confirmed exited, so this is a backstop, not the primary mechanism.
+    /// `teardown_browser_host` is idempotent (it takes the handle, and
+    /// `Host::shutdown` is guarded by `closed`), so calling it here never
+    /// double-closes a window.
     fn drop(&mut self) {
         self.kill_opencode_server();
         self.sweep_opencode2_markers();
+        self.teardown_browser_host();
     }
 }
 
@@ -461,6 +486,11 @@ fn marked_process_pids(needle: &str) -> Vec<u32> {
 /// happens to be on the wrong side of that line. The snapshot is split into
 /// [`pids_from_ps_snapshot`] so the parsing half can be tested without needing
 /// a real process this one is allowed to see.
+///
+/// `sysinfo::Process::environ()` is *not* a way out of that skip: it reads
+/// `KERN_PROCARGS2`, which is gated the same way (verified 2026-12-13 — it
+/// returns nothing for a child spawned by a test binary, with or without
+/// `setsid`). See AGENTS.md.
 #[cfg(target_os = "macos")]
 fn marked_process_pids(needle: &str) -> Vec<u32> {
     let Ok(output) = std::process::Command::new("ps")
@@ -1255,6 +1285,7 @@ pub async fn start_session(
         // returns, success or not — becomes a no-op instead of killing the
         // process we just successfully handed off.
         opencode_server: opencode_server_guard.take().map(Mutex::new),
+        browser_host: Mutex::new(None),
         opencode2_token,
         inner: Mutex::new(Inner {
             buffer: CappedBuffer::new(scrollback_bytes(settings.scrollback_kb)),
@@ -1303,7 +1334,7 @@ pub async fn start_session(
                 if settings.browser_enabled
                     && let Some(password) = opencode_password
                 {
-                    crate::browser_host::spawn(
+                    let host = crate::browser_host::spawn(
                         app.clone(),
                         id.clone(),
                         session.project.clone(),
@@ -1315,6 +1346,7 @@ pub async fn start_session(
                             password,
                         },
                     );
+                    *session.browser_host.lock() = Some(host);
                 }
             }
             None => tracing::warn!(
@@ -1523,6 +1555,19 @@ fn spawn_reader(app: AppHandle, session: Arc<Session>, mut reader: Box<dyn Read 
             (inner.killed, resume_failed)
         };
         sync_caffeinate(&app);
+        // The browser window belongs to this session, so it must not outlive
+        // it. This is the edge that actually fires when an agent finishes or
+        // the user quits their TUI — the most common way a session ends — and
+        // nothing else closes the window on it: the host's own threads only
+        // shut down once the paired `opencode serve` is confirmed gone (its
+        // SSE stream can stay open indefinitely), and the stale-session prune
+        // that would otherwise catch it waits `STALE_EXITED_RETENTION` (24h).
+        // Without this the window sits open until the app quits.
+        //
+        // Tears down this session's own host (not by key), so it can't close
+        // a replacement session's window; `teardown_browser_host` queues it
+        // on the main thread because closing webviews is a window operation.
+        session.teardown_browser_host();
         tracing::info!(
             "session {}/{} exited (code={:?}, killed={}, resume_failed={})",
             session.project,
@@ -1610,10 +1655,19 @@ pub fn kill_session(registry: State<SessionRegistry>, id: String) -> Result<(), 
 /// RPC returns, and a browser window (remote page content) must never outlive
 /// the session it belongs to.
 pub(crate) fn kill_session_best_effort(app: &AppHandle, registry: &SessionRegistry, id: &str) {
-    kill_session_best_effort_session(registry, id);
-    // Runs from an async command's `spawn_blocking` body too, so it can't use
-    // the `&AppHandle` overload: closing the browser window is a window
-    // operation, which the backend requires on the main thread.
+    let removed = kill_session_best_effort_session(registry, id);
+    // Tear down the browser host of the session we just removed, not whatever
+    // is registered under `id` now: a teardown queued from a blocking thread
+    // could otherwise land after a new session took over the same key.
+    if let Some(session) = removed {
+        session.teardown_browser_host();
+        return;
+    }
+    // No registered session carried a host (e.g. it was pruned already, or
+    // never had one) — fall back to a by-key teardown so a host that was
+    // registered without a session can't linger. Runs from an async command's
+    // `spawn_blocking` body too, so it hops to the main thread (closing the
+    // browser window is a window operation).
     if let Err(e) = app.run_on_main_thread({
         let app = app.clone();
         let id = id.to_string();
@@ -1624,25 +1678,52 @@ pub(crate) fn kill_session_best_effort(app: &AppHandle, registry: &SessionRegist
 }
 
 /// The registry/process half of [`kill_session_best_effort`], split out so the
-/// unit tests can drive it without an `AppHandle`.
-fn kill_session_best_effort_session(registry: &SessionRegistry, id: &str) {
+/// unit tests can drive it without an `AppHandle`. Returns the removed session
+/// so the caller can tear down its browser host.
+fn kill_session_best_effort_session(registry: &SessionRegistry, id: &str) -> Option<Arc<Session>> {
     let session = registry.0.sessions.lock().remove(id);
-    if let Some(s) = session
+    if let Some(s) = &session
         && let Err(e) = s.kill()
     {
         tracing::warn!("kill_session_best_effort: failed to kill session {id}: {e}");
     }
+    session
 }
 
 /// Drop an exited session from the registry (e.g. after the user dismisses it).
+///
+/// `async` + `spawn_blocking` for the registry write, and the browser teardown
+/// hops to the main thread: closing webviews is a window operation, while a
+/// non-`async` command body runs inline on the GTK main thread.
+/// `kill_session_best_effort` hits the same constraint the same way.
 #[tauri::command]
-pub fn close_session(
+pub async fn close_session(
     app: AppHandle,
-    registry: State<SessionRegistry>,
+    registry: State<'_, SessionRegistry>,
     id: String,
 ) -> Result<(), String> {
-    registry.0.sessions.lock().remove(&id);
-    crate::browser_host::shutdown(&app, &id);
+    {
+        let registry = registry.inner().clone();
+        let key = id.clone();
+        let removed =
+            tauri::async_runtime::spawn_blocking(move || registry.0.sessions.lock().remove(&key))
+                .await
+                .map_err(|e| e.to_string())?;
+        if let Some(session) = removed {
+            session.teardown_browser_host();
+            return Ok(());
+        }
+    }
+    // No registered session to pull a host handle from; fall back to a
+    // by-key teardown so a host whose session already left the registry
+    // still gets its window closed.
+    if let Err(e) = app.run_on_main_thread({
+        let app = app.clone();
+        let id = id.to_string();
+        move || crate::browser_host::shutdown(&app, &id)
+    }) {
+        tracing::warn!("close_session: failed to queue browser teardown for {id}: {e}");
+    }
     Ok(())
 }
 
@@ -1710,6 +1791,7 @@ mod tests {
             writer: Mutex::new(writer),
             child: Mutex::new(child),
             opencode_server,
+            browser_host: Mutex::new(None),
             opencode2_token: None,
             inner: Mutex::new(Inner {
                 buffer: CappedBuffer::new(1024),

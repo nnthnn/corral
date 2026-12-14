@@ -73,7 +73,7 @@ impl BrowserHosts {
     }
 }
 
-struct Host {
+pub struct Host {
     app: AppHandle,
     /// Corral's registry key (`<project>/<feature>`).
     id: String,
@@ -112,6 +112,12 @@ struct PreviewEvent {
 /// Start the browser host for one opencode v2 session. Best-effort: failures
 /// are logged, never surfaced as a session-start error — a missing host only
 /// means the `browser.*` tools stay unavailable.
+///
+/// Returns the host's handle so the session can tear down *this* host later
+/// (`Host::teardown`) rather than looking one up by id. A by-id teardown fired
+/// after a session was replaced under the same `<project>/<feature>` key
+/// would close the *replacement's* window — see the note on
+/// [`Host::shutdown`].
 pub fn spawn(
     app: AppHandle,
     id: String,
@@ -119,7 +125,7 @@ pub fn spawn(
     feature: String,
     worktree: PathBuf,
     session: OpenCodeSession,
-) {
+) -> Arc<Host> {
     let window = BrowserWindow::new(app.clone(), id.clone());
     let host = Arc::new(Host {
         app: app.clone(),
@@ -151,7 +157,9 @@ pub fn spawn(
     std::thread::spawn(move || event_loop(events, ready_tx, command_tx));
     let worker = host.clone();
     std::thread::spawn(move || command_worker(worker, command_rx));
+    let handle = host.clone();
     std::thread::spawn(move || attach_loop(host, ready_rx));
+    handle
 }
 
 /// The opencode server coordinates needed to attach this host.
@@ -168,6 +176,12 @@ pub struct OpenCodeSession {
 /// ends, but a session can be stopped while those threads are mid-call (a
 /// `browser.evaluate` polls for up to 30s), so teardown must not depend on
 /// them noticing. Idempotent; safe to call for an id that has no host.
+///
+/// Looks the host up by key, so it always tears down whatever is registered
+/// for `id` *now*. A path that owns a specific host (a `Session`) should use
+/// [`Host::teardown`] instead: a teardown queued for a session that has since
+/// been replaced under the same `<project>/<feature>` key would otherwise
+/// close the replacement's window.
 pub fn shutdown(app: &AppHandle, id: &str) {
     if let Some(hosts) = app.try_state::<BrowserHosts>()
         && let Some(host) = hosts.remove(id)
@@ -190,6 +204,23 @@ pub fn shutdown_all(app: &AppHandle) {
 }
 
 impl Host {
+    /// Tear down *this* host, closing its browser window, from any thread:
+    /// closing webviews is a window operation, so it is queued on the main
+    /// thread. Use this when the caller has the specific host it started (a
+    /// `Session` holds one) — unlike [`shutdown`], it can't hit a replacement
+    /// host that has since taken over the same registry key.
+    pub fn teardown(self: &Arc<Self>) {
+        if let Err(e) = self.app.run_on_main_thread({
+            let host = self.clone();
+            move || host.shutdown()
+        }) {
+            tracing::warn!(
+                "browser_host: failed to queue teardown for {}: {e}",
+                self.id
+            );
+        }
+    }
+
     /// Tear this host down: close its browser window and drop it from the
     /// registry. Idempotent and safe to call from any thread — several exits
     /// race on a normal session stop (the SSE stream ends, the attach call
