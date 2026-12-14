@@ -23,6 +23,11 @@ use super::{CappedBuffer, StrErr};
 /// before `list_sessions` sweeps it up. Generous — this only guards against
 /// unbounded growth from sessions nobody ever dismisses, not a UX affordance,
 /// so it shouldn't fire while someone's still looking at the exited output.
+///
+/// Do not hang anything user-visible off this window. It used to be the only
+/// thing that closed an exited session's browser window, which meant a window
+/// stayed open for a day after the agent finished; `spawn_reader` now tears
+/// the host down on the exit edge itself (DEV-105).
 const STALE_EXITED_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 
 struct Inner {
@@ -1528,6 +1533,28 @@ fn spawn_reader(app: AppHandle, session: Arc<Session>, mut reader: Box<dyn Read 
             (inner.killed, resume_failed)
         };
         sync_caffeinate(&app);
+        // The browser window belongs to this session, so it must not outlive
+        // it. This is the edge that actually fires when an agent finishes or
+        // the user quits their TUI — the most common way a session ends — and
+        // nothing else closes the window on it: the host's own threads only
+        // shut down once the paired `opencode serve` is confirmed gone (its
+        // SSE stream can stay open indefinitely), and the stale-session prune
+        // that would otherwise catch it waits `STALE_EXITED_RETENTION` (24h).
+        // Without this the window sits open until the app quits.
+        //
+        // Queued on the main thread: closing webviews is a window operation,
+        // and this runs on the session's reader thread.
+        if let Err(e) = app.run_on_main_thread({
+            let app = app.clone();
+            let id = session.id.clone();
+            move || crate::browser_host::shutdown(&app, &id)
+        }) {
+            tracing::warn!(
+                "session {}/{}: failed to queue browser teardown on exit: {e}",
+                session.project,
+                session.feature
+            );
+        }
         tracing::info!(
             "session {}/{} exited (code={:?}, killed={}, resume_failed={})",
             session.project,
@@ -1640,14 +1667,31 @@ fn kill_session_best_effort_session(registry: &SessionRegistry, id: &str) {
 }
 
 /// Drop an exited session from the registry (e.g. after the user dismisses it).
+///
+/// `async` + `spawn_blocking` for the registry write, and the browser teardown
+/// hops to the main thread: closing webviews is a window operation, while a
+/// non-`async` command body runs inline on the GTK main thread.
+/// `kill_session_best_effort` hits the same constraint the same way.
 #[tauri::command]
-pub fn close_session(
+pub async fn close_session(
     app: AppHandle,
-    registry: State<SessionRegistry>,
+    registry: State<'_, SessionRegistry>,
     id: String,
 ) -> Result<(), String> {
-    registry.0.sessions.lock().remove(&id);
-    crate::browser_host::shutdown(&app, &id);
+    {
+        let registry = registry.inner().clone();
+        let key = id.clone();
+        tauri::async_runtime::spawn_blocking(move || registry.0.sessions.lock().remove(&key))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    if let Err(e) = app.run_on_main_thread({
+        let app = app.clone();
+        let id = id.to_string();
+        move || crate::browser_host::shutdown(&app, &id)
+    }) {
+        tracing::warn!("close_session: failed to queue browser teardown for {id}: {e}");
+    }
     Ok(())
 }
 
