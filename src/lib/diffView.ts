@@ -206,3 +206,54 @@ export function changedSpan(
   if (changed > Math.max(before.length, after.length) * maxChanged) return null;
   return { prefix, beforeEnd, afterEnd };
 }
+
+/** Wraps characters `from`..`to` of `html`'s *text* in `open`/`close`, where
+ * `html` is highlight.js output: escaped text interleaved with `<span>` tags.
+ * Offsets count text characters (an entity like `&amp;` is one), so a range
+ * found on the raw line lands on the same characters after highlighting.
+ * Where the range crosses a tag, the wrapper is closed before it and opened
+ * again after, so the result stays properly nested and the token colours on
+ * either side of the boundary are the ones the whole-line highlight gave. */
+export function wrapTextRange(
+  html: string,
+  from: number,
+  to: number,
+  open: string,
+  close: string,
+): string {
+  if (from >= to) return html;
+  let out = "";
+  let pos = 0;
+  let inside = false;
+  let i = 0;
+  while (i < html.length) {
+    if (html[i] === "<") {
+      const end = html.indexOf(">", i);
+      const tag = end === -1 ? html.slice(i) : html.slice(i, end + 1);
+      if (inside) out += close;
+      out += tag;
+      if (inside) out += open;
+      i += tag.length;
+      continue;
+    }
+    let len = 1;
+    if (html[i] === "&") {
+      const semi = html.indexOf(";", i);
+      if (semi !== -1 && semi - i <= 10) len = semi - i + 1;
+    }
+    if (pos === from && !inside) {
+      out += open;
+      inside = true;
+    }
+    out += html.slice(i, i + len);
+    i += len;
+    pos++;
+    if (pos === to && inside) {
+      out += close;
+      inside = false;
+    }
+  }
+  if (inside) out += close;
+  // Drop empty wrappers left where the range met a tag boundary.
+  return out.split(`${open}${close}`).join("");
+}

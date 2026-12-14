@@ -28,6 +28,7 @@ import {
   parseHunkHeader,
   splitDiff,
   summarizeDiff,
+  wrapTextRange,
 } from "../lib/diffView";
 import { openFile } from "../lib/files";
 import { selectionQuery, splitByMatches } from "../lib/find";
@@ -250,10 +251,10 @@ export function FileViewer() {
     let oldNo = 0;
     for (const line of splitDiff(diffContent ?? "")) {
       if (line.kind === "hunk") {
-        const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line.text);
-        if (m) {
-          oldNo = Number(m[1]);
-          newNo = Number(m[2]);
+        const header = parseHunkHeader(line.text);
+        if (header) {
+          oldNo = header.oldStart;
+          newNo = header.newStart;
         }
         continue;
       }
@@ -361,9 +362,10 @@ export function FileViewer() {
       while (i < lines.length && lines[i].kind === "del") i++;
       const addStart = i;
       while (i < lines.length && lines[i].kind === "add") i++;
-      const dels = addStart - delStart;
-      if (dels !== i - addStart) continue;
-      for (let k = 0; k < dels; k++) {
+      // Uneven runs (3 lines replaced by 2) still pair up line by line as
+      // far as they go; the leftovers are plain additions or deletions.
+      const pairs = Math.min(addStart - delStart, i - addStart);
+      for (let k = 0; k < pairs; k++) {
         const before = lines[delStart + k].text.slice(1);
         const after = lines[addStart + k].text.slice(1);
         const span = changedSpan(before, after);
@@ -372,10 +374,21 @@ export function FileViewer() {
         spans.set(addStart + k, { from: span.prefix, to: span.afterEnd });
       }
     }
-    const codeHtml = (code: string, span?: { from: number; to: number }) =>
-      span
-        ? `${highlightCode(code.slice(0, span.from), language)}<span class="diff-word">${highlightCode(code.slice(span.from, span.to), language)}</span>${highlightCode(code.slice(span.to), language)}`
-        : highlightCode(code, language);
+    // Highlight the whole line once and mark the changed span inside the
+    // result: highlighting the pieces separately would tear a token (a
+    // string, an identifier) that straddles the span's edge.
+    const codeHtml = (code: string, span?: { from: number; to: number }) => {
+      const html = highlightCode(code, language);
+      return span
+        ? wrapTextRange(
+            html,
+            span.from,
+            span.to,
+            '<span class="diff-word">',
+            "</span>",
+          )
+        : html;
+    };
 
     const out: Row[] = [];
     // Old/new counters from each hunk header: context lines take both,
@@ -412,8 +425,10 @@ export function FileViewer() {
           newNo = header.newStart;
           hunkIndex++;
           row.hunk = { index: hunkIndex, header };
+          out.push(row);
         }
-        out.push(row);
+        // An `@@` line that doesn't parse isn't a change git would write;
+        // drop it rather than number a band nothing can jump to.
         return;
       }
       if (l.kind === "meta") {
@@ -439,7 +454,12 @@ export function FileViewer() {
     });
     return out;
   }, [diffLines, hideUnchanged, language, largeDiff, forceHighlight, path]);
-  const hunkCount = summary?.hunks ?? 0;
+  // Counted from the rows themselves, so it agrees with the `data-hunk`
+  // bands `jumpHunk` looks for.
+  const hunkCount = useMemo(
+    () => (rows ?? []).filter((r) => r.hunk).length,
+    [rows],
+  );
   // Whether the body draws diff lines (not a preview, an error, a binary
   // file or an empty diff): the line tools only make sense then.
   const showsLines =
@@ -454,7 +474,7 @@ export function FileViewer() {
   // has reached the top of the body. `n`/`p` and the header arrows move to
   // the next/previous band from there.
   const [currentHunk, setCurrentHunk] = useState(1);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `rows` changing means a new diff (or a fold/unfold): start back at its first change.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new diff, or showing or hiding unchanged lines, starts back at the first change; turning colours on doesn't.
   useEffect(() => {
     const body = bodyRef.current;
     if (!body || hunkCount === 0) return;
@@ -470,6 +490,11 @@ export function FileViewer() {
             current = Number(el.dataset.hunk);
           }
         }
+        // A last change shorter than the view can't scroll its band to the
+        // top: once the body is scrolled to the end, that's where you are.
+        if (body.scrollTop + body.clientHeight >= body.scrollHeight - 2) {
+          current = hunkCount;
+        }
         setCurrentHunk(current);
       });
     }
@@ -479,7 +504,7 @@ export function FileViewer() {
       cancelAnimationFrame(frame);
       body.removeEventListener("scroll", onScroll);
     };
-  }, [hunkCount, rows]);
+  }, [hunkCount, diffContent, hideUnchanged]);
 
   function jumpHunk(delta: -1 | 1) {
     if (hunkCount === 0) return;
@@ -502,8 +527,10 @@ export function FileViewer() {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "j") jumpTo(1);
       else if (e.key === "k") jumpTo(-1);
-      else if (e.key === "n" && !preview) jumpHunk(1);
-      else if (e.key === "p" && !preview) jumpHunk(-1);
+      // n/p only claim the key when there's more than one change to move
+      // between.
+      else if (e.key === "n" && showsLines && hunkCount > 1) jumpHunk(1);
+      else if (e.key === "p" && showsLines && hunkCount > 1) jumpHunk(-1);
       else return;
       e.preventDefault();
     }
@@ -1125,13 +1152,8 @@ function Separator() {
 /** The count of review comments on the open file, beside its tools. */
 function FileCommentCount({ count }: { count: number }) {
   if (count === 0) return null;
-  const label = `${count} review comment${count === 1 ? "" : "s"}`;
   return (
-    <span
-      className="diff-file-comments"
-      role="img"
-      aria-label={`${label} on this file`}
-    >
+    <span className="diff-file-comments">
       <MessageSquare size={14} aria-hidden />
       {count} comment{count === 1 ? "" : "s"}
     </span>

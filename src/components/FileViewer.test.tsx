@@ -137,12 +137,56 @@ describe("FileViewer", () => {
     expect(ctx?.querySelector(".diff-lineno.old")).toHaveTextContent("42");
     expect(ctx?.querySelector("button.diff-lineno")).toHaveTextContent("42");
     // Only the rewritten part is marked, on both lines.
-    expect(del?.querySelector(".diff-word")?.textContent).toBe(
-      "run.get(id).running",
+    // The mark can be split around syntax tokens; together it's the change.
+    const marked = (el: Element | null) =>
+      [...(el?.querySelectorAll(".diff-word") ?? [])]
+        .map((w) => w.textContent)
+        .join("");
+    expect(marked(del)).toBe("run.get(id).running");
+    expect(marked(add)).toBe("is_running(run.get(id))");
+  });
+
+  it("pairs an uneven rewrite as far as it goes", () => {
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      diffContent: [
+        "@@ -1,3 +1,2 @@",
+        "-let a = old_a();",
+        "-let b = old_b();",
+        "-let c = 3;",
+        "+let a = new_a();",
+        "+let b = new_b();",
+      ].join("\n"),
+    });
+    const { container } = render(<FileViewer />);
+    const words = [...container.querySelectorAll(".diff-word")].map(
+      (w) => w.textContent,
     );
-    expect(add?.querySelector(".diff-word")?.textContent).toBe(
-      "is_running(run.get(id))",
-    );
+    expect(words).toEqual(["old", "old", "new", "new"]);
+  });
+
+  it("says when a large diff has its colours off, and turns them on", () => {
+    const big = ["@@ -1,3001 +1,3001 @@"];
+    for (let i = 0; i < 3001; i++) big.push(` const x${i} = ${i};`);
+    useStore.setState({
+      fileTab: { path: "src/main.ts" },
+      diffContent: big.join("\n"),
+    });
+    const { container } = render(<FileViewer />);
+    expect(screen.getByText(/Large diff: 3,002 lines/)).toBeInTheDocument();
+    expect(container.querySelector(".hljs-keyword")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Turn colours on" }));
+    expect(screen.queryByText(/Large diff/)).not.toBeInTheDocument();
+    expect(container.querySelector(".hljs-keyword")).not.toBeNull();
+  });
+
+  it("says an empty diff has no changes left, without line tools", () => {
+    useStore.setState({ fileTab: { path: "src/main.rs" }, diffContent: "" });
+    render(<FileViewer />);
+    expect(screen.getByText("No changes left")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Changed lines only" }),
+    ).not.toBeInTheDocument();
   });
 
   it("says a binary file changed instead of showing an empty diff", () => {
@@ -207,9 +251,7 @@ describe("FileViewer", () => {
     });
     render(<FileViewer />);
     // Two on this file (both on line 1), not the third from another file.
-    expect(
-      screen.getByLabelText("2 review comments on this file"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("2 comments")).toBeInTheDocument();
   });
 
   it("shows no comment badge when the file has no findings", () => {
@@ -220,7 +262,7 @@ describe("FileViewer", () => {
       reviewFindings: new Map([["corral/hulling", []]]),
     });
     render(<FileViewer />);
-    expect(screen.queryByLabelText(/review comment/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^\d+ comments?$/)).not.toBeInTheDocument();
   });
 
   it("hides a dismissed finding and drops the jump controls with it", () => {
@@ -256,7 +298,7 @@ describe("FileViewer", () => {
       reviewFindings: new Map([["corral/hulling", []]]),
     });
     render(<FileViewer />);
-    expect(screen.queryByLabelText(/review comment/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^\d+ comments?$/)).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Show diff with review comments" }),
     ).not.toBeInTheDocument();
@@ -291,9 +333,7 @@ describe("FileViewer", () => {
       (async () => "--- a/README.md\n+++ b/README.md\n") as never,
     );
     render(<FileViewer />);
-    expect(
-      screen.getByLabelText("1 review comment on this file"),
-    ).toBeVisible();
+    expect(screen.getByText("1 comment")).toBeVisible();
     expect(
       screen.queryByRole("button", { name: "Next comment" }),
     ).not.toBeInTheDocument();

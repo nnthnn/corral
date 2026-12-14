@@ -7,6 +7,7 @@ import {
   parseHunkHeader,
   splitDiff,
   summarizeDiff,
+  wrapTextRange,
 } from "./diffView";
 
 describe("classifyDiffLine", () => {
@@ -142,5 +143,32 @@ describe("changedSpan", () => {
   it("gives up when most of the line changed, or nothing did", () => {
     expect(changedSpan("alpha", "omega zulu")).toBeNull();
     expect(changedSpan("same", "same")).toBeNull();
+  });
+});
+
+describe("wrapTextRange", () => {
+  const W = (html: string, from: number, to: number) =>
+    wrapTextRange(html, from, to, "[", "]");
+  it("wraps plain text by character offset", () => {
+    expect(W("let x = 1;", 4, 5)).toBe("let [x] = 1;");
+  });
+  it("counts an entity as one character", () => {
+    expect(W("a &amp;&amp; b", 2, 4)).toBe("a [&amp;&amp;] b");
+  });
+  it("closes and reopens around tags, keeping the whole-line tokens", () => {
+    // The span starts inside a string token and runs past its end.
+    expect(W('x = <s>"ab"</s>;', 6, 9)).toBe('x = <s>"a[b"]</s>[;]');
+  });
+  it("leaves the html alone for an empty range", () => {
+    expect(W("<s>a</s>", 1, 1)).toBe("<s>a</s>");
+  });
+});
+
+describe("changedSpan threshold", () => {
+  it("marks a change up to the limit and gives up just past it", () => {
+    // 10 characters, 6 changed: exactly 60%.
+    expect(changedSpan("abXXXXXXcd", "abYYYYYYcd")).not.toBeNull();
+    // 7 of 10 changed: past it.
+    expect(changedSpan("aXXXXXXXcd", "aYYYYYYYcd")).toBeNull();
   });
 });

@@ -447,8 +447,10 @@
     @apply text-danger;
   }
   /* The part of a changed line that changed, against the line it replaced. */
+  /* Square-cornered: the mark is split around syntax tokens (see
+   * `wrapTextRange`), and rounded pieces would show seams between them. */
   .diff-word {
-    border-radius: 2px;
+    border-radius: 0;
   }
   .diff-line.add .diff-word {
     background: color-mix(in srgb, var(--color-success) 30%, transparent);
