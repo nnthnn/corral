@@ -68,6 +68,12 @@ pub struct ProjectSettings {
     /// `#`-comments, and lines without a `=` are ignored at injection time
     /// (see [`ProjectSettings::env_vars`]). Empty = no extra env.
     pub env: Vec<String>,
+    /// Project-specific review checklist appended to the code-review
+    /// instructions whenever Corral asks an agent to review a branch (the
+    /// Changes pane's Review button). Empty = no-op. The shared review brief
+    /// stays Corral's; this is where a project adds its own standing checks
+    /// ("run X", "look at Y first", an invariant to verify).
+    pub review_instructions: String,
 }
 
 impl Default for ProjectSettings {
@@ -80,6 +86,7 @@ impl Default for ProjectSettings {
             run_command: String::new(),
             project_prompt: String::new(),
             env: Vec::new(),
+            review_instructions: String::new(),
         }
     }
 }
@@ -262,6 +269,7 @@ mod tests {
                 run_command: "pnpm dev".into(),
                 project_prompt: "use pnpm, not npm".into(),
                 env: vec!["API_KEY=abc".into(), "DEBUG=true".into()],
+                review_instructions: "Run the extra lint first.".into(),
             },
         );
         save_to(&path, &store).unwrap();
@@ -281,6 +289,16 @@ mod tests {
             corral.env,
             vec!["API_KEY=abc".to_string(), "DEBUG=true".to_string()]
         );
+        assert_eq!(corral.review_instructions, "Run the extra lint first.");
+    }
+
+    /// Entries saved before `review_instructions` existed must load with an
+    /// empty field (no review appendix), not fail to deserialize.
+    #[test]
+    fn review_instructions_defaults_to_empty_for_entries_saved_without_it() {
+        let s: ProjectSettings =
+            serde_json::from_str(r#"{"setup_command":"pnpm install"}"#).unwrap();
+        assert!(s.review_instructions.is_empty());
     }
 
     #[test]

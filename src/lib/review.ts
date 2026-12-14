@@ -128,10 +128,17 @@ just acknowledge this request without a report.`;
  * nothing about spawning anything. The sub-agent hand-off is described in
  * the parent prompt (`reviewPromptMarkdown`) instead — see
  * `subagentInstructions` for why. Pure, so its shape can be unit-tested
- * without a terminal or a backend. */
+ * without a terminal or a backend.
+ *
+ * `projectInstructions` is the project's own standing review checklist
+ * (`ProjectSettings.review_instructions`). When non-empty it becomes its own
+ * section after the shared review sections, so the reviewer sees the
+ * project's asks as separate from Corral's generic brief; blank leaves the
+ * text identical to the shared brief. */
 export function reviewInstructionsMarkdown(
   wt: Worktree,
   scope: ReviewScope,
+  projectInstructions = "",
 ): string {
   const files = scope.files;
   const added = files.reduce((n, f) => n + f.added, 0);
@@ -204,6 +211,10 @@ misses the one broken invariant in the middle. Work in three stages:
 Skipping a file is not the same as passing it: list What was reviewed and
 What was skipped separately, and never let the verdict imply unreviewed code
 is fine.`;
+
+  const projectSection = projectInstructions.trim()
+    ? `\n\n## Project review instructions\n\nThe project has its own standing review checklist. Check it as part of the review — a miss against it is a finding like any other, and say plainly if you couldn't run or verify something it asks for.\n\n${projectInstructions.trim()}`
+    : "";
 
   return `# Code review \`${wt.branch}\`
 
@@ -304,7 +315,7 @@ function of size — the Shape section above says which way to go.
   branch is trying to do — a stray edit, debug output, or an accidental
   dependency bump is a finding.
 - If the diff is larger than you can honestly review in depth, say what you
-  skipped and recommend a follow-up pass on that part, rather than guessing.
+  skipped and recommend a follow-up pass on that part, rather than guessing.${projectSection}
 
 ## Report
 
@@ -590,12 +601,23 @@ export async function askAgentToReview(wt: Worktree): Promise<void> {
   reviewingIds.add(id);
   useStore.setState({ reviewingIds });
   try {
-    const scope = await invoke("review_scope", {
-      project: wt.project,
-      feature: wt.feature,
-    });
+    // The project's own review checklist rides alongside the scope fetch.
+    // Best-effort: a settings read that fails must not block a review — the
+    // agent still gets Corral's shared brief (same as a project that never
+    // set one).
+    const [scope, projectSettings] = await Promise.all([
+      invoke("review_scope", {
+        project: wt.project,
+        feature: wt.feature,
+      }),
+      invoke("get_project_settings", { project: wt.project }).catch(() => null),
+    ]);
     const path: string | null = await invoke("save_text_attachment", {
-      text: reviewInstructionsMarkdown(wt, scope),
+      text: reviewInstructionsMarkdown(
+        wt,
+        scope,
+        projectSettings?.review_instructions ?? "",
+      ),
     }).catch(() => null);
 
     // Nothing running yet: launch one. `start_session` resolves once the PTY
