@@ -506,10 +506,6 @@
   .diff-line.meta {
     @apply text-muted;
   }
-  .diff-line.err {
-    @apply text-danger;
-    padding: 16px;
-  }
 
   /* Inline code-review annotations, rendered under the line they're about.
    * The body text (not the diff) uses the UI font and normal wrapping, so a

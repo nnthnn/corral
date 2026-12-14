@@ -1,24 +1,9 @@
 import { useEffect } from "react";
 import { closeTab, selectWorktree } from "../lib/actions";
+import { DEFAULT_DIFF_FONT_SIZE, zoomDiffFont } from "../lib/diffFont";
 import { findOwnsEscape } from "../lib/find";
 import { toggleSetting } from "../lib/settings";
 import { useStore, visibleWorktreeIds, worktreeTabIds } from "../store";
-
-const MIN_DIFF_FONT_SIZE = 8;
-const MAX_DIFF_FONT_SIZE = 32;
-const DEFAULT_DIFF_FONT_SIZE = 16;
-
-/** Steps the diff/file text size, within bounds. Shared by the shortcuts and
- * the File tab's size buttons. */
-export function zoomDiffFont(delta: number): void {
-  const s = useStore.getState();
-  const clamped = Math.min(
-    MAX_DIFF_FONT_SIZE,
-    Math.max(MIN_DIFF_FONT_SIZE, s.settings.diff_font_size + delta),
-  );
-  if (clamped === s.settings.diff_font_size) return;
-  toggleSetting("diff_font_size", clamped);
-}
 
 /**
  * Ctrl/⌘ + 1–9 jumps to the Nth worktree in the sidebar; Ctrl/⌘ + [ / ]

@@ -172,3 +172,12 @@ describe("changedSpan threshold", () => {
     expect(changedSpan("aXXXXXXXcd", "aYYYYYYYcd")).toBeNull();
   });
 });
+
+describe("changedSpan and surrogate pairs", () => {
+  it("never splits an emoji between its halves", () => {
+    // 😀 and 😃 share their high surrogate; the mark must cover both halves.
+    const span = changedSpan("say 😀 now", "say 😃 now");
+    expect(span).not.toBeNull();
+    expect("say 😀 now".slice(span?.prefix, span?.beforeEnd)).toBe("😀");
+  });
+});

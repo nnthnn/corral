@@ -199,6 +199,20 @@ export function changedSpan(
   ) {
     suffix++;
   }
+  // Never split a surrogate pair (an emoji, say): back a boundary off a
+  // high surrogate so the mark covers the whole character.
+  const high = (s: string, i: number) => {
+    const c = s.charCodeAt(i);
+    return c >= 0xd800 && c <= 0xdbff;
+  };
+  if (prefix > 0 && high(before, prefix - 1)) prefix--;
+  while (
+    suffix > 0 &&
+    (high(before, before.length - suffix - 1) ||
+      high(after, after.length - suffix - 1))
+  ) {
+    suffix--;
+  }
   const beforeEnd = before.length - suffix;
   const afterEnd = after.length - suffix;
   if (beforeEnd === prefix && afterEnd === prefix) return null;
@@ -254,6 +268,8 @@ export function wrapTextRange(
     }
   }
   if (inside) out += close;
-  // Drop empty wrappers left where the range met a tag boundary.
+  // Drop empty wrappers left where the range met a tag boundary. Safe because
+  // `open`/`close` are a fixed marker pair this function alone inserts; text
+  // can't contain them (highlight.js escapes `<`).
   return out.split(`${open}${close}`).join("");
 }

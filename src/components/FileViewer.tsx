@@ -16,8 +16,8 @@ import {
   Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { zoomDiffFont } from "../hooks/useGlobalShortcuts";
 import { openDiff } from "../lib/diff";
+import { zoomDiffFont } from "../lib/diffFont";
 import {
   changedSpan,
   type DiffFileStatus,
@@ -362,16 +362,21 @@ export function FileViewer() {
       while (i < lines.length && lines[i].kind === "del") i++;
       const addStart = i;
       while (i < lines.length && lines[i].kind === "add") i++;
-      // Uneven runs (3 lines replaced by 2) still pair up line by line as
-      // far as they go; the leftovers are plain additions or deletions.
-      const pairs = Math.min(addStart - delStart, i - addStart);
-      for (let k = 0; k < pairs; k++) {
-        const before = lines[delStart + k].text.slice(1);
-        const after = lines[addStart + k].text.slice(1);
-        const span = changedSpan(before, after);
-        if (!span) continue;
-        spans.set(delStart + k, { from: span.prefix, to: span.beforeEnd });
-        spans.set(addStart + k, { from: span.prefix, to: span.afterEnd });
+      // Pair each deleted line with the next added line that's similar
+      // enough to be the same line rewritten (`changedSpan` says so), in
+      // order. A line inserted or dropped mid-block then doesn't shift every
+      // pair after it onto the wrong partner.
+      let next = addStart;
+      for (let d = delStart; d < addStart; d++) {
+        const before = lines[d].text.slice(1);
+        for (let a = next; a < i; a++) {
+          const span = changedSpan(before, lines[a].text.slice(1));
+          if (!span) continue;
+          spans.set(d, { from: span.prefix, to: span.beforeEnd });
+          spans.set(a, { from: span.prefix, to: span.afterEnd });
+          next = a + 1;
+          break;
+        }
       }
     }
     // Highlight the whole line once and mark the changed span inside the
@@ -482,20 +487,7 @@ export function FileViewer() {
     function onScroll() {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        if (!body) return;
-        const top = body.getBoundingClientRect().top;
-        let current = 1;
-        for (const el of body.querySelectorAll<HTMLElement>("[data-hunk]")) {
-          if (el.getBoundingClientRect().top - top <= 8) {
-            current = Number(el.dataset.hunk);
-          }
-        }
-        // A last change shorter than the view can't scroll its band to the
-        // top: once the body is scrolled to the end, that's where you are.
-        if (body.scrollTop + body.clientHeight >= body.scrollHeight - 2) {
-          current = hunkCount;
-        }
-        setCurrentHunk(current);
+        if (body) setCurrentHunk(hunkAtTop(body, hunkCount));
       });
     }
     setCurrentHunk(1);
@@ -507,8 +499,13 @@ export function FileViewer() {
   }, [hunkCount, diffContent, hideUnchanged]);
 
   function jumpHunk(delta: -1 | 1) {
-    if (hunkCount === 0) return;
-    const target = Math.min(hunkCount, Math.max(1, currentHunk + delta));
+    const body = bodyRef.current;
+    if (hunkCount === 0 || !body) return;
+    // Read where the body is now rather than `currentHunk`, which trails a
+    // scroll by a frame: a click right after scrolling (or a quick double
+    // click) moves from where you are, not from where you were.
+    const from = hunkAtTop(body, hunkCount);
+    const target = Math.min(hunkCount, Math.max(1, from + delta));
     bodyRef.current
       ?.querySelector(`[data-hunk="${target}"]`)
       ?.scrollIntoView({ block: "start" });
@@ -1119,6 +1116,27 @@ function DiffGutter({
       {copy}
     </>
   );
+}
+
+/** The change whose band has reached the top of `body`, counting from 1. A
+ * last change shorter than the view can't scroll its band to the top, so once
+ * the body is scrolled to its end, the last change is the current one. */
+function hunkAtTop(body: HTMLElement, hunkCount: number): number {
+  const top = body.getBoundingClientRect().top;
+  let current = 1;
+  for (const el of body.querySelectorAll<HTMLElement>("[data-hunk]")) {
+    if (el.getBoundingClientRect().top - top <= 8) {
+      current = Number(el.dataset.hunk);
+    }
+  }
+  const scrollable = body.scrollHeight > body.clientHeight + 2;
+  if (
+    scrollable &&
+    body.scrollTop + body.clientHeight >= body.scrollHeight - 2
+  ) {
+    current = hunkCount;
+  }
+  return current;
 }
 
 /** What the body shows instead of a diff: binary, no changes, an error. */

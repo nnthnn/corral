@@ -165,6 +165,29 @@ describe("FileViewer", () => {
     expect(words).toEqual(["old", "old", "new", "new"]);
   });
 
+  it("pairs rewritten lines by likeness, not position", () => {
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      diffContent: [
+        "@@ -1,2 +1,3 @@",
+        "-let alpha = old_alpha();",
+        "-let beta = old_beta();",
+        "+// a brand new comment line",
+        "+let alpha = new_alpha();",
+        "+let beta = new_beta();",
+      ].join("\n"),
+    });
+    const { container } = render(<FileViewer />);
+    const adds = [...container.querySelectorAll(".diff-line.add")];
+    // The inserted comment has no partner, so nothing on it is marked; the
+    // two rewritten lines pair with their own old versions.
+    expect(adds[0].querySelector(".diff-word")).toBeNull();
+    const marked = (el: Element) =>
+      [...el.querySelectorAll(".diff-word")].map((w) => w.textContent).join("");
+    expect(marked(adds[1])).toBe("new");
+    expect(marked(adds[2])).toBe("new");
+  });
+
   it("says when a large diff has its colours off, and turns them on", () => {
     const big = ["@@ -1,3001 +1,3001 @@"];
     for (let i = 0; i < 3001; i++) big.push(` const x${i} = ${i};`);
