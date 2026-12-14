@@ -16,6 +16,8 @@ export interface GitStatus {
    * branch -d` checks before deleting (see `branchDeletable`). Optional for
    * fixtures; absent reads as none. */
   has_upstream?: boolean;
+  /** The upstream ref (`origin/feat/x`), empty or absent without one. */
+  upstream?: string;
   last_commit_message: string;
   last_commit_time: number;
   base_added: number;

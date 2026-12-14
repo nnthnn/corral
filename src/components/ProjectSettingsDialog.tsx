@@ -229,12 +229,13 @@ export function ProjectSettingsDialog() {
 }
 
 /** One group of project settings: its title in a left column, its fields on
- * the right, ruled off from the next group. */
+ * the right, ruled off from the next group. In a narrow window the title
+ * stacks above the fields instead of squeezing them. */
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section
       aria-label={title}
-      className="grid grid-cols-[150px_1fr] gap-5 border-border border-b pb-4 last:border-b-0 last:pb-0"
+      className="grid grid-cols-1 gap-3 sm:grid-cols-[150px_1fr] sm:gap-5 border-border border-b pb-4 last:border-b-0 last:pb-0"
     >
       <h3 className="m-0 pt-0.5 text-sub font-semibold text-text">{title}</h3>
       <div className="flex min-w-0 flex-col gap-3.5">{children}</div>

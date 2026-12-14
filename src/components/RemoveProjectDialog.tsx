@@ -5,6 +5,7 @@ import { loadAll } from "../lib/data";
 import { invoke } from "../lib/tauri";
 import { showError, showSuccess } from "../lib/toasts";
 import { useStore } from "../store";
+import { plural } from "../utils";
 import { Button } from "./Button";
 import { DialogFrame, Fact, FactGroup } from "./DialogParts";
 
@@ -71,12 +72,12 @@ export function RemoveProjectDialog() {
           <Fact Icon={PanelLeft} tone="muted">
             {project} leaves the sidebar
             {worktreeCount > 0 &&
-              `, with its ${worktreeCount} worktree${worktreeCount === 1 ? "" : "s"}`}
+              `, with its ${plural(worktreeCount, "worktree")}`}
           </Fact>
           {runningCount > 0 && (
             <Fact Icon={Bot} tone="warning">
-              {runningCount} running agent{runningCount === 1 ? " is" : "s are"}{" "}
-              stopped first
+              {plural(runningCount, "running agent")}{" "}
+              {runningCount === 1 ? "is" : "are"} stopped first
             </Fact>
           )}
         </FactGroup>

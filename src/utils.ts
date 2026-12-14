@@ -133,15 +133,35 @@ export function isUnregistered(wt: {
   return !wt.status && !!wt.status_error;
 }
 
-/** Whether removing this worktree with "delete branch" will actually delete
- * it. Removal runs `git branch -d`, which refuses a branch it can't see
- * merged: into its upstream when it has one (so nothing unpushed), else into
- * the repo's checked-out branch, approximated by the base. Corral only
- * deletes the branch on origin after that local delete succeeds. */
-export function branchDeletable(status: GitStatus): boolean {
-  return status.has_upstream
-    ? status.ahead === 0
-    : status.commits_ahead_of_base === 0 || status.merged_into_base;
+/** Whether removing this worktree with "delete branch" will delete it.
+ * Removal runs `git branch -d`, which checks the branch is merged into its
+ * upstream when it has one, else into the repo's checked-out branch, and
+ * refuses otherwise (Corral then skips the origin delete too).
+ *
+ * With an upstream the answer is exact: nothing unpushed (`ahead == 0`)
+ * means yes. Without one it depends on what the main checkout has checked
+ * out, which nothing here knows, so it's `"maybe"` rather than a guess
+ * stated as fact. Status absent: no branch to speak of. */
+export function branchDeletable(status: GitStatus): "yes" | "no" | "maybe" {
+  if (!status.has_upstream) return "maybe";
+  return status.ahead === 0 ? "yes" : "no";
+}
+
+/** Whether the branch's upstream is on `origin`, the remote Corral deletes
+ * a removed branch on. */
+export function tracksOrigin(status: GitStatus): boolean {
+  return !!status.has_upstream && (status.upstream ?? "").startsWith("origin/");
+}
+
+/** "1 commit", "2 commits". */
+export function plural(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+/** "a", "a and b", "a, b and c". */
+export function listJoin(items: string[]): string {
+  if (items.length <= 1) return items.join("");
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }
 
 /** True once there's nothing left to do on this branch but remove it — see

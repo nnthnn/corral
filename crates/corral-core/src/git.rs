@@ -273,6 +273,14 @@ pub struct GitStatus {
     /// counts as none, as it does for git.
     #[serde(default)]
     pub has_upstream: bool,
+    /// The upstream ref as git names it (`origin/feat/x`), empty when the
+    /// branch has none. Separate from `has_upstream`, which says whether git
+    /// can compare against it: this says *where* it is, so a caller can tell
+    /// a branch tracked on `origin` (the remote Corral pushes and deletes on)
+    /// from one tracked elsewhere. A ref git still has locally can outlive
+    /// the remote branch until the next pruning fetch.
+    #[serde(default)]
+    pub upstream: String,
     /// Subject line of `HEAD`'s most recent commit, empty if there is no
     /// commit yet (a brand-new repo).
     pub last_commit_message: String,
@@ -1173,6 +1181,8 @@ fn parse_status_porcelain_v2(out: &str) -> GitStatus {
     for line in out.lines() {
         if let Some(rest) = line.strip_prefix("# branch.head ") {
             st.branch = rest.to_string();
+        } else if let Some(rest) = line.strip_prefix("# branch.upstream ") {
+            st.upstream = rest.to_string();
         } else if let Some(rest) = line.strip_prefix("# branch.ab ") {
             // Format: "+<ahead> -<behind>"; "+? -?" when the upstream's ref
             // is gone, which leaves `has_upstream` false.
@@ -1512,9 +1522,10 @@ pub mod tests {
 
     #[test]
     fn parse_status_porcelain_v2_branch_header() {
-        let out = "# branch.head main\n# branch.ab +2 -3\n";
+        let out = "# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -3\n";
         let st = parse_status_porcelain_v2(out);
         assert_eq!(st.branch, "main");
+        assert_eq!(st.upstream, "origin/main");
         assert_eq!(st.ahead, 2);
         assert_eq!(st.behind, 3);
         assert!(st.has_upstream);
@@ -1524,6 +1535,7 @@ pub mod tests {
     fn parse_status_porcelain_v2_no_upstream() {
         let st = parse_status_porcelain_v2("# branch.head feat\n");
         assert!(!st.has_upstream);
+        assert_eq!(st.upstream, "");
     }
 
     #[test]

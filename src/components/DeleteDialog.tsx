@@ -16,7 +16,10 @@ import type { Worktree } from "../types";
 import {
   branchDeletable,
   isUnregistered,
+  listJoin,
+  plural,
   shortenPath,
+  tracksOrigin,
   worktreeTitle,
   wtId,
 } from "../utils";
@@ -77,7 +80,7 @@ export function DeleteDialog() {
     }
     // `deleteBranch` alone would ask git for a delete it's known to refuse.
     const branchGoes =
-      deleteBranch && !!wt.status && branchDeletable(wt.status);
+      deleteBranch && !!wt.status && branchDeletable(wt.status) !== "no";
     void removeWorktree(wt, branchGoes).catch((err) =>
       showError(`Couldn't clear it out: ${err}`),
     );
@@ -90,12 +93,14 @@ export function DeleteDialog() {
   const pr = prInfo;
   const merged = pr?.state === "merged" || !!st?.merged_into_base;
   // `git branch -d` refuses a branch it can't see merged, and Corral then
-  // skips the origin delete too. Ask only when the delete will go through,
-  // and otherwise say the branch stays and why: a checkbox that quietly does
-  // nothing is worse than none.
+  // skips the origin delete too. Ask only when the delete can go through,
+  // and when it can't, say the branch stays and why: a checkbox that quietly
+  // does nothing is worse than none. See `branchDeletable` for when the
+  // answer is only "maybe".
   const branch = st && wt.branch ? wt.branch : null;
-  const deletable = !!st && !!branch && branchDeletable(st);
-  const goesToo = deletable && deleteBranch;
+  const deletable = st && branch ? branchDeletable(st) : "no";
+  const offered = !!branch && deletable !== "no";
+  const ticked = offered && deleteBranch;
   const cleared = [
     wt.note.trim() && "notes",
     wt.title?.trim() && "title",
@@ -104,19 +109,20 @@ export function DeleteDialog() {
   ].filter((x): x is string => !!x);
 
   const kept: ReactNode[] = [];
-  if (branch && !goesToo) {
+  if (branch && !ticked) {
     kept.push(
       <Fact
         key="branch"
         Icon={GitBranch}
         tone="text"
         note={
-          deletable ? undefined : (
+          offered ? undefined : (
             <>
+              {/* Only reached with an upstream: without one the answer is
+               * "maybe", and the branch is offered. */}
               <span className="text-warning">
-                {st?.has_upstream
-                  ? `${plural(st.ahead, "commit")} on it ${st.ahead === 1 ? "isn't" : "aren't"} pushed, so git keeps it.`
-                  : "It isn't merged, so git keeps it."}
+                {plural(st?.ahead ?? 0, "commit")} on it{" "}
+                {st?.ahead === 1 ? "isn't" : "aren't"} pushed, so git keeps it.
               </span>{" "}
               Delete it yourself if you're sure.
             </>
@@ -127,8 +133,9 @@ export function DeleteDialog() {
       </Fact>,
     );
   }
-  // Only a branch with an upstream is known to be on origin.
-  const onOrigin = !!st?.has_upstream && !goesToo;
+  // What's on origin comes from the branch's upstream being there; a branch
+  // tracked on another remote, or not pushed, claims nothing.
+  const onOrigin = !!st && tracksOrigin(st) && !ticked;
   if (pr) {
     kept.push(
       <Fact key="pr" Icon={Cloud} tone="success">
@@ -192,7 +199,7 @@ export function DeleteDialog() {
               Its running agent, which is stopped first
             </Fact>
           )}
-          {deletable && (
+          {offered && (
             <li className="fact flex items-start gap-2.5 text-body leading-snug">
               <label className="checkbox-row text-body">
                 <input
@@ -202,9 +209,11 @@ export function DeleteDialog() {
                 />
                 <span>
                   The branch <code>{branch}</code>
-                  {st?.has_remote && ", here and on origin"}
+                  {st && tracksOrigin(st) && ", here and on origin"}
                   <span className="mt-0.5 block text-sub text-muted">
-                    {merged ? (
+                    {deletable === "maybe" ? (
+                      "Only if git sees it merged into the branch your main checkout is on. If not, git keeps it."
+                    ) : merged ? (
                       "Merged."
                     ) : (
                       <span className="text-warning">
@@ -228,14 +237,4 @@ export function DeleteDialog() {
       </DialogFrame>
     </dialog>
   );
-}
-
-function plural(n: number, noun: string): string {
-  return `${n} ${noun}${n === 1 ? "" : "s"}`;
-}
-
-/** "a", "a and b", "a, b and c". */
-function listJoin(items: string[]): string {
-  if (items.length <= 1) return items.join("");
-  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }

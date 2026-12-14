@@ -73,11 +73,14 @@ describe("DeleteDialog", () => {
     expect(screen.getByText("hulling")).toBeInTheDocument();
     expect(screen.getByText("/path/hulling")).toBeInTheDocument();
     expect(screen.getByText(/2 uncommitted changes in it/)).toBeInTheDocument();
-    // No upstream and nothing ahead of base: `git branch -d` will take it,
-    // but it isn't merged, so its commits go with it.
+    // No upstream (including a status from a backend that predates the
+    // field): whether `git branch -d` takes it depends on the main checkout,
+    // so the dialog offers it and says so, instead of guessing.
+    expect(screen.getByRole("checkbox")).toBeInTheDocument();
     expect(
-      screen.getByText(/Not merged yet, so its commits go with it/),
+      screen.getByText(/Only if git sees it merged into the branch your main/),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/so git keeps it\./)).not.toBeInTheDocument();
   });
 
   it("warns that a running agent will be stopped", () => {
@@ -276,6 +279,7 @@ describe("DeleteDialog", () => {
       status: {
         ...(wt.status as NonNullable<Worktree["status"]>),
         has_upstream: true,
+        upstream: "origin/feat/hulling",
         has_remote: true,
         ahead: 0,
         merged_into_base: true,
@@ -303,6 +307,23 @@ describe("DeleteDialog", () => {
     expect(screen.getByRole("region", { name: "Kept" })).toHaveTextContent(
       "The branch on origin",
     );
+  });
+
+  it("claims nothing on origin for a branch tracked on another remote", () => {
+    const fork: Worktree = {
+      ...wt,
+      status: {
+        ...(wt.status as NonNullable<Worktree["status"]>),
+        has_upstream: true,
+        upstream: "fork/feat/hulling",
+        has_remote: true,
+        ahead: 0,
+      },
+    };
+    useStore.setState({ deleteTarget: fork });
+    render(<DeleteDialog />);
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(screen.queryByText(/on origin/)).not.toBeInTheDocument();
   });
 
   it("cancels without calling remove_worktree", () => {
