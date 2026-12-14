@@ -219,13 +219,16 @@ pub async fn read_worktree_file(
 /// calls when git metadata changes, and the Files tree's
 /// tracked/untracked/ignored split is derived from exactly that.
 ///
-/// The invalidate is order-independent. `FilesIndexCache` keeps a per-key
-/// generation that `invalidate` bumps, and a `list_worktree_dir` expand only
-/// caches the index it built if that generation hasn't moved meanwhile (see
+/// The invalidate is order-independent for any scan whose git read *starts*
+/// after the change is visible. `FilesIndexCache` keeps a per-key generation
+/// that `invalidate` bumps, and a `list_worktree_dir` expand only caches the
+/// index it built if that generation hasn't moved meanwhile (see
 /// `files_cache`). So an expand already in flight can't re-insert an index
 /// read from the pre-commit tree, whatever order this call and that scan run
 /// in — and the scan no longer holds the cache lock, so an invalidate can't
-/// park behind it.
+/// park behind it. (A scan whose git child processes already read the old
+/// tree before the change landed is inherently undetectable; the generation
+/// only orders the *cache write* against the invalidate.)
 #[tauri::command]
 pub async fn refresh_worktree_status(
     cache: tauri::State<'_, crate::files_cache::FilesIndexCache>,

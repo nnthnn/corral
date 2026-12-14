@@ -241,16 +241,19 @@ impl Session {
 
 impl Drop for Session {
     /// Defense in depth for [`Session::kill_opencode_server`] (and, for
-    /// Opencode2 sessions, the marker sweep): catches any path that drops
-    /// the last `Arc<Session>` without having gone through `kill()` or
-    /// `spawn_reader`'s natural-exit handling first — currently
-    /// `close_session` (which just removes the registry entry with no kill
-    /// call of its own) and `prune_stale_exited_sessions`. Both of those
-    /// already-safe paths only run once the primary `child` is confirmed
-    /// exited, so this is a backstop, not the primary mechanism.
+    /// Opencode2 sessions, the marker sweep), and for the embedded browser
+    /// host: catches any path that drops the last `Arc<Session>` without
+    /// having gone through `kill()`, `spawn_reader`'s natural-exit handling,
+    /// `kill_session_best_effort` or `close_session` first — e.g. the stale
+    /// prune. Those already-safe paths only run once the primary `child` is
+    /// confirmed exited, so this is a backstop, not the primary mechanism.
+    /// `teardown_browser_host` is idempotent (it takes the handle, and
+    /// `Host::shutdown` is guarded by `closed`), so calling it here never
+    /// double-closes a window.
     fn drop(&mut self) {
         self.kill_opencode_server();
         self.sweep_opencode2_markers();
+        self.teardown_browser_host();
     }
 }
 
