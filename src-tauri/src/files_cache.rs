@@ -70,6 +70,10 @@ impl FilesIndexCache {
     /// Forget one worktree's index — called when git metadata or the working
     /// tree itself may have changed. Any build already in progress for `key`
     /// will notice the generation moved and decline to cache its result.
+    ///
+    /// Recorded generations start at 1 (`or_insert(0) + 1`), never 0, so the
+    /// absent-key default that `generation`/`publish` read as 0 can't collide
+    /// with a real generation.
     pub fn invalidate(&self, key: &str) {
         let mut generations = self
             .0
@@ -86,6 +90,10 @@ impl FilesIndexCache {
             .remove(key);
     }
 
+    /// The generation `key` is currently at. A key with no recorded
+    /// generation is at `0` — a value [`invalidate`] can never produce
+    /// (`or_insert(0) + 1` is always ≥ 1), so "never invalidated" can't be
+    /// confused with "invalidated once".
     fn generation(&self, key: &str) -> u64 {
         self.0
             .generations
@@ -116,6 +124,9 @@ impl FilesIndexCache {
             .generations
             .lock()
             .expect("files index generations poisoned");
+        // Missing key reads as 0, same as `generation()`: a build that began
+        // before any invalidate holds 0 and still matches here, while every
+        // recorded generation is ≥ 1 so a real invalidate always differs.
         if generations.get(key).copied().unwrap_or(0) != generation {
             return index;
         }
@@ -182,6 +193,24 @@ mod tests {
         cache.invalidate("p/w");
         assert!(cache.cached("p/w", root.path()).is_none());
         assert_eq!(cache.generation("p/w"), 1);
+    }
+
+    /// The absent-key default (0) must never collide with a generation an
+    /// `invalidate` can produce — otherwise a build that began before the
+    /// first invalidate would look current after it, and get cached stale.
+    #[test]
+    fn an_absent_generation_never_matches_an_invalidated_one() {
+        let cache = FilesIndexCache::default();
+        let root = dir();
+
+        let before_any_invalidate = cache.generation("p/w");
+        assert_eq!(before_any_invalidate, 0);
+        cache.invalidate("p/w");
+        assert_ne!(cache.generation("p/w"), before_any_invalidate);
+
+        let stale = Arc::new(FilesIndex::load(root.path()));
+        cache.publish("p/w", before_any_invalidate, stale);
+        assert!(cache.cached("p/w", root.path()).is_none());
     }
 
     /// A reused `<project>/<feature>` key (remove, then create again) must
