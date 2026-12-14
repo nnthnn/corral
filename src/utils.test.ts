@@ -12,10 +12,12 @@ import {
   isFullyMerged,
   isMergeComplete,
   isUnregistered,
+  listJoin,
   matchesWorktreeFilter,
   moveProject,
   orderedWorktreeIds,
   orderProjects,
+  plural,
   relativeTime,
   reorderProjects,
   rowDiff,
@@ -962,5 +964,15 @@ describe("formatBytes", () => {
 
   it("formats sub-kilobyte values in bytes", () => {
     expect(formatBytes(512)).toBe("512 B");
+  });
+});
+
+describe("plural and listJoin", () => {
+  it("count nouns and join lists", () => {
+    expect(plural(1, "commit")).toBe("1 commit");
+    expect(plural(2, "commit")).toBe("2 commits");
+    expect(listJoin(["a"])).toBe("a");
+    expect(listJoin(["a", "b"])).toBe("a and b");
+    expect(listJoin(["a", "b", "c"])).toBe("a, b and c");
   });
 });

@@ -7,6 +7,7 @@ import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { worktreeTitle } from "../utils";
 import { Button } from "./Button";
+import { DialogFrame, Field } from "./DialogParts";
 
 function close(): void {
   useStore.setState({ renameTarget: null });
@@ -62,33 +63,48 @@ export function RenameDialog() {
 
   return (
     <dialog ref={ref} onClose={close}>
-      <form onSubmit={handleSubmit}>
-        <h2>Rename worktree</h2>
-        <label>
-          Name
-          <input
-            ref={inputRef}
-            name="name"
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </label>
-        <p className="hint">
-          Corral turns this into a kebab-case branch name (currently{" "}
-          <code>{wt.branch}</code>) — the worktree's folder and any running
-          session don't even notice.
-        </p>
-        {error && <p className="error">{error}</p>}
-        <menu>
-          <Button variant="ghost" onClick={close}>
-            Cancel
-          </Button>
-          <Button type="submit" variant="primary">
-            Rename
-          </Button>
-        </menu>
-      </form>
+      <DialogFrame
+        title="Rename worktree"
+        subject={
+          <>
+            <span className="truncate text-text">{worktreeTitle(wt)}</span>
+            <span>{wt.project}</span>
+          </>
+        }
+        onSubmit={handleSubmit}
+        error={error}
+        actions={
+          <>
+            <Button variant="ghost" onClick={close}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary">
+              Rename
+            </Button>
+          </>
+        }
+      >
+        <Field
+          label="Name"
+          help={
+            <>
+              The branch is renamed to match (now <code>{wt.branch}</code>). The
+              folder and any running agent stay as they are.
+            </>
+          }
+        >
+          {(control) => (
+            <input
+              {...control}
+              ref={inputRef}
+              name="name"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          )}
+        </Field>
+      </DialogFrame>
     </dialog>
   );
 }

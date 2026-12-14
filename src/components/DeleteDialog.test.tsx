@@ -70,13 +70,14 @@ describe("DeleteDialog", () => {
   it("shows the target's identity, path, and dirty/ahead warnings", () => {
     useStore.setState({ deleteTarget: wt });
     render(<DeleteDialog />);
-    expect(screen.getByText("corral/hulling")).toBeInTheDocument();
+    expect(screen.getByText("hulling")).toBeInTheDocument();
     expect(screen.getByText("/path/hulling")).toBeInTheDocument();
+    expect(screen.getByText(/2 uncommitted changes in it/)).toBeInTheDocument();
+    // `git branch -d` decides whether the branch goes; the dialog says so
+    // rather than predicting it.
+    expect(screen.getByRole("checkbox")).toBeInTheDocument();
     expect(
-      screen.getByText(/2 uncommitted changes will be lost/),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/2 commits not merged upstream/),
+      screen.getByText(/Git deletes it only if it's fully merged/),
     ).toBeInTheDocument();
   });
 
@@ -87,14 +88,14 @@ describe("DeleteDialog", () => {
     });
     render(<DeleteDialog />);
     expect(
-      screen.getByText(/Its agent is running and will be stopped/),
+      screen.getByText(/Its running agent, which is stopped first/),
     ).toBeInTheDocument();
   });
 
   it("says nothing about an agent when none is running", () => {
     useStore.setState({ deleteTarget: wt });
     render(<DeleteDialog />);
-    expect(screen.queryByText(/will be stopped/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/stopped first/)).not.toBeInTheDocument();
   });
 
   it("drops the warning when the agent stops while the dialog is open", () => {
@@ -103,11 +104,11 @@ describe("DeleteDialog", () => {
       sessions: new Map([["corral/hulling", liveSession()]]),
     });
     render(<DeleteDialog />);
-    expect(screen.getByText(/will be stopped/)).toBeInTheDocument();
+    expect(screen.getByText(/stopped first/)).toBeInTheDocument();
     act(() => {
       useStore.setState({ sessions: new Map() });
     });
-    expect(screen.queryByText(/will be stopped/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/stopped first/)).not.toBeInTheDocument();
   });
 
   // The other direction: the agent starting after the dialog opened must bring
@@ -117,13 +118,13 @@ describe("DeleteDialog", () => {
   it("adds the warning when the agent starts while the dialog is open", () => {
     useStore.setState({ deleteTarget: wt });
     render(<DeleteDialog />);
-    expect(screen.queryByText(/will be stopped/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/stopped first/)).not.toBeInTheDocument();
     act(() => {
       useStore.setState({
         sessions: new Map([["corral/hulling", liveSession()]]),
       });
     });
-    expect(screen.getByText(/will be stopped/)).toBeInTheDocument();
+    expect(screen.getByText(/stopped first/)).toBeInTheDocument();
   });
 
   it("says a leftover directory is not a worktree, with no branch to delete", () => {
@@ -135,15 +136,13 @@ describe("DeleteDialog", () => {
     useStore.setState({ deleteTarget: leftover });
     render(<DeleteDialog />);
     expect(
-      screen.getByText(
-        /Not a git worktree — its folder has no git registration/,
-      ),
+      screen.getByText(/so this only deletes the folder/),
     ).toBeInTheDocument();
     // Nothing to show: there is no branch for this folder, and no AHEAD /
     // uncommitted warnings to give.
-    expect(screen.queryByText("Also delete branch")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     expect(screen.queryByText("feat/hulling")).not.toBeInTheDocument();
-    expect(screen.queryByText(/not merged upstream/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/uncommitted/)).not.toBeInTheDocument();
   });
 
   it("closes immediately on submit, while the backend is still deleting", () => {
@@ -227,6 +226,71 @@ describe("DeleteDialog", () => {
     render(<DeleteDialog />);
     expect(screen.getByRole("checkbox")).toBeChecked();
     fireEvent.click(screen.getByText("Remove"));
+    expect(invoke).toHaveBeenCalledWith("remove_worktree", {
+      project: "corral",
+      feature: "hulling",
+      deleteBranch: true,
+    });
+  });
+
+  it("says a deleted branch goes on origin too, closing an open PR, and lists what else is cleared", () => {
+    const pushed: Worktree = {
+      ...wt,
+      title: "Hulling Grain",
+      note: "check the sieve",
+      has_resumable_session: true,
+      pr_state: {
+        number: 71,
+        url: "u",
+        state: "open",
+        is_draft: false,
+        version: null,
+        review_decision: "",
+      } as never,
+      status: {
+        ...(wt.status as NonNullable<Worktree["status"]>),
+        has_remote: true,
+      },
+    };
+    useStore.setState({
+      deleteTarget: pushed,
+      settings: {
+        ...useStore.getState().settings,
+        pinned_worktrees: ["corral/hulling"],
+      },
+    });
+    render(<DeleteDialog />);
+    const removed = screen.getByRole("region", { name: "Removed" });
+    expect(removed).toHaveTextContent(
+      "Corral deletes it on origin only if git deleted it here.",
+    );
+    expect(removed).toHaveTextContent("That closes PR #71.");
+    expect(removed).toHaveTextContent(
+      "Its notes, title, pin and saved agent session",
+    );
+    expect(screen.getByRole("region", { name: "Kept" })).toHaveTextContent(
+      "PR #71 on GitHub",
+    );
+  });
+
+  it("asks a leftover folder's removal with the default branch setting, as before", () => {
+    const leftover: Worktree = {
+      ...wt,
+      status: null,
+      status_error: "git failed: fatal: not a git repository",
+    };
+    useStore.setState({
+      deleteTarget: leftover,
+      worktrees: [leftover],
+      settings: {
+        ...useStore.getState().settings,
+        delete_branch_default: true,
+      },
+    });
+    vi.mocked(invoke).mockImplementationOnce(() => new Promise(() => {}));
+    render(<DeleteDialog />);
+    fireEvent.click(screen.getByText("Remove"));
+    // The backend only drops an orphaned branch it proves nothing uses.
     expect(invoke).toHaveBeenCalledWith("remove_worktree", {
       project: "corral",
       feature: "hulling",

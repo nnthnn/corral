@@ -859,6 +859,20 @@ body.suspend-hover * {
   dialog form {
     @apply p-5 flex flex-col gap-4;
   }
+  /* `DialogFrame`: the head, body and error carry their own padding, and the
+   * footer is a bar of its own, so the form itself is a bare column. */
+  dialog form.dialog-frame {
+    @apply p-0 gap-0;
+  }
+  /* Sticky, so a dialog taller than the window (project settings) keeps
+   * Save in reach while its body scrolls. */
+  dialog form.dialog-frame menu {
+    @apply sticky bottom-0 items-center border-t border-border bg-bg px-5 py-3;
+  }
+  .field-help {
+    @apply m-0 text-muted text-sub;
+    line-height: 1.45;
+  }
   #settings-pane form {
     @apply flex flex-col;
   }
@@ -960,7 +974,9 @@ body.suspend-hover * {
    * and a little side padding, and let it ride the text baseline. */
   .hint code,
   .warn code,
-  .error code {
+  .error code,
+  .field-help code,
+  .fact code {
     display: inline;
     padding: 0 0.2em;
     border: 0;
@@ -998,8 +1014,8 @@ body.suspend-hover * {
   .warn {
     @apply m-0 rounded-md text-danger text-sub;
     padding: 8px 12px;
-    background: rgba(217, 105, 79, 0.12);
-    border: 1px solid rgba(217, 105, 79, 0.35);
+    background: color-mix(in srgb, var(--color-danger) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--color-danger) 35%, transparent);
   }
   dialog .checkbox-row,
   #settings-pane .checkbox-row {
@@ -1008,6 +1024,7 @@ body.suspend-hover * {
   dialog .checkbox-row input,
   #settings-pane .checkbox-row input {
     @apply w-auto shrink-0 mt-1;
+    accent-color: var(--color-primary);
   }
   dialog menu {
     @apply flex justify-end gap-2 m-0 p-0;

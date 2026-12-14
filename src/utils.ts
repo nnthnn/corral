@@ -133,6 +133,17 @@ export function isUnregistered(wt: {
   return !wt.status && !!wt.status_error;
 }
 
+/** "1 commit", "2 commits". */
+export function plural(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+/** "a", "a and b", "a, b and c". */
+export function listJoin(items: string[]): string {
+  if (items.length <= 1) return items.join("");
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
 /** True once there's nothing left to do on this branch but remove it — see
  * `deriveLifecycleState` for the full precedence rules (dirty vetoes,
  * GitHub PR state takes priority over local git ancestry when known). */

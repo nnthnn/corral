@@ -8,6 +8,7 @@ import { createWorktree } from "../lib/worktrees";
 import { useStore } from "../store";
 import { wtId } from "../utils";
 import { Button } from "./Button";
+import { DialogFrame, Field } from "./DialogParts";
 
 function close(): void {
   useStore.setState({ newProjectOpen: false });
@@ -84,69 +85,95 @@ export function NewProjectDialog() {
     }
   }
 
+  // Only an absolute or home-relative location is named in full: a relative
+  // one is resolved by the backend, so the preview could name the wrong
+  // directory.
+  const loc = parent.trim();
+  const where =
+    !loc || loc.startsWith("/") || loc.startsWith("~/") || loc === "~"
+      ? `${(loc || "~/source").replace(/\/+$/, "")}/${name.trim() || "my-app"}`
+      : null;
   return (
     <dialog ref={ref} onClose={close}>
-      <form onSubmit={handleSubmit}>
-        <h2>New project</h2>
-        <label>
-          Name
-          <input
-            ref={nameRef}
-            name="name"
-            required
-            value={name}
-            placeholder="my-app"
-            onChange={(e) => setName(e.target.value)}
-          />
-        </label>
-        <label>
-          Location
-          <div className="flex gap-2">
-            <input
-              name="parent"
-              value={parent}
-              placeholder="~/source (default)"
-              onChange={(e) => setParent(e.target.value)}
-            />
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => void pickParent()}
-            >
-              Choose…
+      <DialogFrame
+        title="New project"
+        onSubmit={handleSubmit}
+        error={error}
+        actions={
+          <>
+            <Button variant="ghost" onClick={close}>
+              Cancel
             </Button>
-          </div>
-        </label>
-        <label>
-          What are you building? (optional — pasted into the first agent's
-          input, not sent)
-          <textarea
-            name="brief"
-            rows={4}
-            value={brief}
-            placeholder="e.g. A local-first notes app with a Tauri shell and a Rust core"
-            onChange={(e) => setBrief(e.target.value)}
-          />
-        </label>
-        <p className="hint">
-          Corral creates the folder and initializes it as a git repo with one
-          empty commit, then opens its first worktree so an agent can scaffold
-          the project there.
-        </p>
-        {error && <p className="error">{error}</p>}
-        <menu>
-          <Button variant="ghost" onClick={close}>
-            Cancel
-          </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={submitting || !name.trim()}
-          >
-            {submitting ? "Creating…" : "Create"}
-          </Button>
-        </menu>
-      </form>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={submitting || !name.trim()}
+            >
+              {submitting ? "Creating…" : "Create"}
+            </Button>
+          </>
+        }
+      >
+        <Field
+          label="Name"
+          help={
+            <>
+              Creates {where ? <code>{where}</code> : "it in that location"} as
+              a git repo with one empty commit, then opens its first worktree so
+              an agent can scaffold it there.
+            </>
+          }
+        >
+          {(control) => (
+            <input
+              {...control}
+              ref={nameRef}
+              name="name"
+              required
+              value={name}
+              placeholder="my-app"
+              onChange={(e) => setName(e.target.value)}
+            />
+          )}
+        </Field>
+        <Field label="Location">
+          {(control) => (
+            <div className="flex gap-2">
+              <input
+                {...control}
+                className="min-w-0 flex-1"
+                name="parent"
+                value={parent}
+                placeholder="~/source (default)"
+                onChange={(e) => setParent(e.target.value)}
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => void pickParent()}
+              >
+                Choose…
+              </Button>
+            </div>
+          )}
+        </Field>
+        <Field
+          label="What are you building?"
+          optional
+          help="Put in the first agent's input for you to review. Nothing is sent until you press Enter."
+        >
+          {(control) => (
+            <textarea
+              {...control}
+              name="brief"
+              rows={3}
+              value={brief}
+              placeholder="e.g. A local-first notes app with a Tauri shell and a Rust core"
+              onChange={(e) => setBrief(e.target.value)}
+            />
+          )}
+        </Field>
+      </DialogFrame>
     </dialog>
   );
 }

@@ -1,10 +1,13 @@
+import { Bot, Check, PanelLeft } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { useDialogRef } from "../hooks/useDialogRef";
 import { loadAll } from "../lib/data";
 import { invoke } from "../lib/tauri";
 import { showError, showSuccess } from "../lib/toasts";
 import { useStore } from "../store";
+import { plural } from "../utils";
 import { Button } from "./Button";
+import { DialogFrame, Fact, FactGroup } from "./DialogParts";
 
 function close(): void {
   useStore.setState({ removeProjectTarget: null });
@@ -13,6 +16,7 @@ function close(): void {
 export function RemoveProjectDialog() {
   const project = useStore((s) => s.removeProjectTarget);
   const sessions = useStore((s) => s.sessions);
+  const worktrees = useStore((s) => s.worktrees);
   const open = project !== null;
   const ref = useDialogRef(open);
   const [submitting, setSubmitting] = useState(false);
@@ -45,31 +49,48 @@ export function RemoveProjectDialog() {
   const runningCount = [...sessions.values()].filter(
     (s) => s.project === project && s.running,
   ).length;
+  const worktreeCount = worktrees.filter((w) => w.project === project).length;
 
   return (
     <dialog ref={ref} onClose={close}>
-      <form onSubmit={handleSubmit}>
-        <h2>Remove project?</h2>
-        <p className="hint">
-          <code>{project}</code> disappears from corral. Nothing on disk is
-          touched — the repo and its worktrees stay exactly where they are. Add
-          it back anytime from Projects.
-        </p>
-        {runningCount > 0 && (
-          <p className="warn">
-            {runningCount} running session{runningCount === 1 ? "" : "s"} will
-            be stopped.
-          </p>
-        )}
-        <menu>
-          <Button variant="ghost" onClick={close}>
-            Cancel
-          </Button>
-          <Button type="submit" variant="danger" disabled={submitting}>
-            Remove
-          </Button>
-        </menu>
-      </form>
+      <DialogFrame
+        title="Remove project"
+        subject={<span className="truncate text-text">{project}</span>}
+        onSubmit={handleSubmit}
+        actions={
+          <>
+            <Button variant="ghost" onClick={close}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="danger" disabled={submitting}>
+              Remove
+            </Button>
+          </>
+        }
+      >
+        <FactGroup label="Removed">
+          <Fact Icon={PanelLeft} tone="muted">
+            {project} leaves the sidebar
+            {worktreeCount > 0 &&
+              `, with its ${plural(worktreeCount, "worktree")}`}
+          </Fact>
+          {runningCount > 0 && (
+            <Fact Icon={Bot} tone="warning">
+              {plural(runningCount, "running agent")}{" "}
+              {runningCount === 1 ? "is" : "are"} stopped first
+            </Fact>
+          )}
+        </FactGroup>
+        <FactGroup label="Kept">
+          <Fact
+            Icon={Check}
+            tone="success"
+            note="Add the project back any time to see them again."
+          >
+            The repo, its worktrees and their branches, all on disk
+          </Fact>
+        </FactGroup>
+      </DialogFrame>
     </dialog>
   );
 }

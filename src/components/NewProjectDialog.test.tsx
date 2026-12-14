@@ -34,6 +34,24 @@ beforeEach(() => {
 });
 
 describe("NewProjectDialog", () => {
+  it("names the new folder only when the location is unambiguous", () => {
+    useStore.setState({ newProjectOpen: true });
+    render(<NewProjectDialog />);
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "notes" },
+    });
+    expect(screen.getByText("~/source/notes")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Location"), {
+      target: { value: "/tmp/work/" },
+    });
+    expect(screen.getByText("/tmp/work/notes")).toBeInTheDocument();
+    // Relative: the backend resolves it, so the preview doesn't guess.
+    fireEvent.change(screen.getByLabelText("Location"), {
+      target: { value: "work" },
+    });
+    expect(screen.getByText(/Creates it in that location/)).toBeInTheDocument();
+  });
+
   it("creates the project, builds its first pen, and closes", async () => {
     useStore.setState({ newProjectOpen: true });
     vi.mocked(invoke).mockResolvedValueOnce("my-app");

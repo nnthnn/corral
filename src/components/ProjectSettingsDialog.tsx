@@ -1,10 +1,17 @@
 import { Trash2 } from "lucide-react";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useDialogRef } from "../hooks/useDialogRef";
 import { openRemoveProjectDialog } from "../lib/projects";
 import { invoke } from "../lib/tauri";
 import { useStore } from "../store";
 import { Button } from "./Button";
+import { DialogFrame, Field } from "./DialogParts";
 
 function close(): void {
   useStore.setState({ projectSettingsTarget: null });
@@ -86,96 +93,152 @@ export function ProjectSettingsDialog() {
 
   return (
     <dialog id="project-settings-dialog" ref={ref} onClose={close}>
-      <form onSubmit={handleSubmit}>
-        <h2>Provisioning for {project}</h2>
+      <DialogFrame
+        title="Project settings"
+        subject={<span className="truncate text-text">{project}</span>}
+        onSubmit={handleSubmit}
+        error={error}
+        secondary={
+          <Button
+            variant="ghost-danger"
+            className="gap-1.5"
+            onClick={() => handleRemove(project)}
+          >
+            <Trash2 size={14} /> Remove project…
+          </Button>
+        }
+        actions={
+          <>
+            <Button variant="ghost" onClick={close}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={loading}>
+              Save
+            </Button>
+          </>
+        }
+      >
         {loading ? (
           <p className="hint">Loading…</p>
         ) : (
           <>
-            <label>
-              Files to copy into new worktrees (one glob/path per line)
-              <textarea
-                ref={firstInputRef}
-                rows={4}
-                value={globsText}
-                placeholder={"e.g. CLAUDE.md\ndocs/*.md"}
-                onChange={(e) => setGlobsText(e.target.value)}
-              />
-            </label>
-            <label>
-              Setup command (runs in the new worktree after files are copied —
-              also a good place for `ln -s` commands if you'd rather symlink
-              something than copy it)
-              <textarea
-                rows={6}
-                value={setupCommand}
-                placeholder="e.g. pnpm install && cargo fetch"
-                onChange={(e) => setSetupCommand(e.target.value)}
-              />
-            </label>
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={autoSetup}
-                onChange={(e) => setAutoSetup(e.target.checked)}
-              />
-              Run the setup command automatically on worktree creation
-            </label>
-            <p className="hint">
-              Uncheck to leave setup manual: nothing runs when a worktree is
-              created, and the Setup tab's Re-run button starts it whenever
-              you're ready.
-            </p>
-            <label>
-              Run command (used to prefill the Run tab — leave blank to
-              auto-detect from package.json/Cargo.toml/pyproject.toml; can span
-              several lines)
-              <textarea
-                rows={3}
-                value={runCommand}
-                placeholder={"e.g. pnpm dev\n(or several lines)"}
-                onChange={(e) => setRunCommand(e.target.value)}
-              />
-            </label>
-            <label>
-              Agent intro prompt (project-specific context appended to every new
-              session)
-              <textarea
-                rows={6}
-                value={projectPrompt}
-                placeholder="e.g. This repo's project-specific context for the agent"
-                onChange={(e) => setProjectPrompt(e.target.value)}
-              />
-            </label>
-            <label>
-              Environment variables (one KEY=VALUE per line, injected into every
-              agent session for this project)
-              <textarea
-                rows={4}
-                value={envText}
-                placeholder={"e.g. API_KEY=sk-...\nFEATURE_FLAGS=beta"}
-                onChange={(e) => setEnvText(e.target.value)}
-              />
-            </label>
+            <Section title="New worktrees">
+              <Field
+                label="Files to copy"
+                help="One path or glob per line, copied from the repo into each new worktree."
+              >
+                {(control) => (
+                  <textarea
+                    {...control}
+                    ref={firstInputRef}
+                    className="font-mono"
+                    rows={3}
+                    value={globsText}
+                    placeholder={"e.g. CLAUDE.md\ndocs/*.md"}
+                    onChange={(e) => setGlobsText(e.target.value)}
+                  />
+                )}
+              </Field>
+              <Field
+                label="Setup command"
+                help={
+                  <>
+                    Runs in the new worktree after the copy. To link a file
+                    instead of copying it, put an <code>ln -s</code> here.
+                  </>
+                }
+              >
+                {(control) => (
+                  <textarea
+                    {...control}
+                    className="font-mono"
+                    rows={4}
+                    value={setupCommand}
+                    placeholder="e.g. pnpm install && cargo fetch"
+                    onChange={(e) => setSetupCommand(e.target.value)}
+                  />
+                )}
+              </Field>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={autoSetup}
+                  onChange={(e) => setAutoSetup(e.target.checked)}
+                />
+                <span>
+                  Run setup when a worktree is created
+                  <span className="mt-0.5 block text-muted">
+                    Off: start it from the Setup tab when you're ready.
+                  </span>
+                </span>
+              </label>
+            </Section>
+            <Section title="Run tab">
+              <Field
+                label="Run command"
+                help="Leave blank to detect it from package.json, Cargo.toml or pyproject.toml. Can span several lines."
+              >
+                {(control) => (
+                  <textarea
+                    {...control}
+                    className="font-mono"
+                    rows={2}
+                    value={runCommand}
+                    placeholder={"e.g. pnpm dev\n(or several lines)"}
+                    onChange={(e) => setRunCommand(e.target.value)}
+                  />
+                )}
+              </Field>
+            </Section>
+            <Section title="Agent">
+              <Field
+                label="Intro prompt"
+                help="Project-specific context, added to every new session's intro."
+              >
+                {(control) => (
+                  <textarea
+                    {...control}
+                    rows={5}
+                    value={projectPrompt}
+                    placeholder="e.g. This repo's project-specific context for the agent"
+                    onChange={(e) => setProjectPrompt(e.target.value)}
+                  />
+                )}
+              </Field>
+              <Field
+                label="Environment variables"
+                help="One KEY=VALUE per line, set in every agent session for this project."
+              >
+                {(control) => (
+                  <textarea
+                    {...control}
+                    className="font-mono"
+                    rows={3}
+                    value={envText}
+                    placeholder={"e.g. API_KEY=sk-...\nFEATURE_FLAGS=beta"}
+                    onChange={(e) => setEnvText(e.target.value)}
+                  />
+                )}
+              </Field>
+            </Section>
           </>
         )}
-        {error && <p className="error">Error: {error}</p>}
-        <menu>
-          <Button
-            variant="ghost-danger"
-            className="mr-auto gap-1.5"
-            onClick={() => handleRemove(project)}
-          >
-            <Trash2 size={14} /> Remove project
-          </Button>
-          <Button variant="ghost" onClick={close}>
-            Cancel
-          </Button>
-          <Button type="submit" variant="primary" disabled={loading}>
-            Save
-          </Button>
-        </menu>
-      </form>
+      </DialogFrame>
     </dialog>
+  );
+}
+
+/** One group of project settings: its title in a left column, its fields on
+ * the right, ruled off from the next group. In a narrow window the title
+ * stacks above the fields instead of squeezing them. */
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section
+      aria-label={title}
+      className="grid grid-cols-1 gap-3 sm:grid-cols-[150px_1fr] sm:gap-5 border-border border-b pb-4 last:border-b-0 last:pb-0"
+    >
+      <h3 className="m-0 pt-0.5 text-sub font-semibold text-text">{title}</h3>
+      <div className="flex min-w-0 flex-col gap-3.5">{children}</div>
+    </section>
   );
 }
