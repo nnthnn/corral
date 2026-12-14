@@ -1,9 +1,35 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import clsx from "clsx";
-import { ArrowDown, ArrowUp, EyeOff, MessageSquare, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  CircleX,
+  FileImage,
+  FoldVertical,
+  MessageSquare,
+  Minus,
+  Plus,
+  X,
+  Zap,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { zoomDiffFont } from "../hooks/useGlobalShortcuts";
 import { openDiff } from "../lib/diff";
-import { type DiffLineKind, languageForPath, splitDiff } from "../lib/diffView";
+import {
+  changedSpan,
+  type DiffFileStatus,
+  type DiffLineKind,
+  type HunkHeader,
+  isFileHeaderLine,
+  languageForPath,
+  parseHunkHeader,
+  splitDiff,
+  summarizeDiff,
+} from "../lib/diffView";
+import { openFile } from "../lib/files";
 import { selectionQuery, splitByMatches } from "../lib/find";
 import { highlightCode } from "../lib/highlight";
 import {
@@ -14,7 +40,7 @@ import {
 import { showError } from "../lib/toasts";
 import { useStore } from "../store";
 import type { ReviewFinding, Worktree } from "../types";
-import { wtId } from "../utils";
+import { shortcutLabel, wtId } from "../utils";
 import { Button } from "./Button";
 import {
   FilePreview,
@@ -29,6 +55,13 @@ import { Tooltip } from "./Tooltip";
  * (lines still get their add/del/ctx coloring) so opening a huge diff doesn't
  * spend hundreds of ms tokenizing. */
 const MAX_HIGHLIGHT_LINES = 3000;
+
+const STATUS_LABEL: Record<Exclude<DiffFileStatus, "binary">, string> = {
+  modified: "Modified",
+  added: "New file",
+  deleted: "Deleted",
+  renamed: "Renamed",
+};
 
 /** Whether a `keydown`'s target is an input-like element that should keep the
  * keystroke to itself (e.g. the sidebar filter) rather than drive file nav. */
@@ -56,6 +89,10 @@ type Row = {
   html: string;
   oldNo?: number;
   newNo?: number;
+  /** A hunk row: its position among the file's changes, and its header. */
+  hunk?: { index: number; header: HunkHeader };
+  /** A fold row: how many unchanged lines the diff leaves out here. */
+  fold?: number;
 };
 
 /** A finding together with the id it was given (see `findingIds`), so the
@@ -86,24 +123,6 @@ function totalFindings(byLine: Map<number, Identified[]>): number {
   let n = 0;
   for (const bucket of byLine.values()) n += bucket.length;
   return n;
-}
-
-/** A small `💬 N` chip next to the open file's name, so a file with review
- * comments is obvious without scrolling the diff to find them. Muted chip
- * style with the count; nothing renders at zero. */
-function FileCommentBadge({ count }: { count: number }) {
-  if (count === 0) return null;
-  return (
-    <span
-      className="diff-file-comments"
-      role="img"
-      aria-label={`${count} review comment${count === 1 ? "" : "s"} on this file`}
-      title={`${count} review comment${count === 1 ? "" : "s"}`}
-    >
-      <MessageSquare size={13} />
-      {count}
-    </span>
-  );
 }
 
 /** One inline annotation row shown under a flagged diff line, with the
@@ -199,6 +218,9 @@ export function FileViewer() {
   // back in Preview with no reset effect to get wrong.
   const [sourceFor, setSourceFor] = useState<string | null>(null);
   const path = fileTab?.path ?? "";
+  const slash = path.lastIndexOf("/");
+  const dir = slash >= 0 ? path.slice(0, slash + 1) : "";
+  const name = path.slice(slash + 1);
   // Findings the agent published for this worktree, bucketed for the open
   // file. Subscribed as the map (stable between writes) and queried here, so
   // an unrelated store write doesn't re-derive this on every render.
@@ -304,18 +326,72 @@ export function FileViewer() {
 
   const language = useMemo(() => languageForPath(path), [path]);
 
+  // git's file header lines (`diff --git`, `index`, `---`/`+++`, mode and
+  // rename lines) are summarized in the header above instead of drawn.
+  const diffLines = useMemo(
+    () =>
+      diffContent === null
+        ? null
+        : splitDiff(diffContent).filter((l) => !isFileHeaderLine(l)),
+    [diffContent],
+  );
+  const summary = useMemo(
+    () => (diffContent === null ? null : summarizeDiff(splitDiff(diffContent))),
+    [diffContent],
+  );
+  // Past MAX_HIGHLIGHT_LINES colours are off unless asked for; reset per file.
+  const [forceHighlight, setForceHighlight] = useState<string | null>(null);
+  const largeDiff =
+    diffLines !== null && diffLines.length > MAX_HIGHLIGHT_LINES;
+
   const rows = useMemo<Row[] | null>(() => {
-    if (diffContent === null) return null;
-    const lines = splitDiff(diffContent);
-    const visible = hideUnchanged
-      ? lines.filter((l) => l.kind !== "ctx")
-      : lines;
-    const highlight = lines.length <= MAX_HIGHLIGHT_LINES;
-    // Old/new counters from each `@@ -a,b +c,d @@` header: context lines take
-    // both, additions only the new side, deletions only the old.
+    if (diffLines === null) return null;
+    const lines = diffLines;
+    const highlight = !largeDiff || forceHighlight === path;
+    // Which part of each changed line changed, against the line it replaced:
+    // a run of deletions followed by as many additions is read as the same
+    // lines rewritten, pairwise. Keyed by index into `lines`.
+    const spans = new Map<number, { from: number; to: number }>();
+    for (let i = 0; i < lines.length; ) {
+      if (lines[i].kind !== "del") {
+        i++;
+        continue;
+      }
+      const delStart = i;
+      while (i < lines.length && lines[i].kind === "del") i++;
+      const addStart = i;
+      while (i < lines.length && lines[i].kind === "add") i++;
+      const dels = addStart - delStart;
+      if (dels !== i - addStart) continue;
+      for (let k = 0; k < dels; k++) {
+        const before = lines[delStart + k].text.slice(1);
+        const after = lines[addStart + k].text.slice(1);
+        const span = changedSpan(before, after);
+        if (!span) continue;
+        spans.set(delStart + k, { from: span.prefix, to: span.beforeEnd });
+        spans.set(addStart + k, { from: span.prefix, to: span.afterEnd });
+      }
+    }
+    const codeHtml = (code: string, span?: { from: number; to: number }) =>
+      span
+        ? `${highlightCode(code.slice(0, span.from), language)}<span class="diff-word">${highlightCode(code.slice(span.from, span.to), language)}</span>${highlightCode(code.slice(span.to), language)}`
+        : highlightCode(code, language);
+
+    const out: Row[] = [];
+    // Old/new counters from each hunk header: context lines take both,
+    // additions only the new side, deletions only the old.
     let oldNo = 0;
     let newNo = 0;
-    return visible.map((l) => {
+    // Where the previous hunk ended on the old side, for the fold count.
+    let oldEnd = 1;
+    let hunkIndex = 0;
+    lines.forEach((l, i) => {
+      if (hideUnchanged && l.kind === "ctx") {
+        // Still counted, so the numbers on the lines shown stay right.
+        oldNo++;
+        newNo++;
+        return;
+      }
       const row: Row = {
         kind: "plain",
         cls: l.kind,
@@ -324,29 +400,95 @@ export function FileViewer() {
         html: "",
       };
       if (l.kind === "hunk") {
-        const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l.text);
-        if (m) {
-          oldNo = Number(m[1]);
-          newNo = Number(m[2]);
+        const header = parseHunkHeader(l.text);
+        if (header) {
+          // A new file's hunk starts at old line 0: nothing was left out.
+          const skipped = header.oldStart - oldEnd;
+          if (header.oldStart > 0 && skipped > 0) {
+            out.push({ ...row, cls: "meta", text: "", fold: skipped });
+          }
+          oldEnd = header.oldStart + header.oldLen;
+          oldNo = header.oldStart;
+          newNo = header.newStart;
+          hunkIndex++;
+          row.hunk = { index: hunkIndex, header };
         }
-        return row;
+        out.push(row);
+        return;
       }
-      if (l.kind === "meta") return row;
+      if (l.kind === "meta") {
+        out.push(row);
+        return;
+      }
       if (l.kind === "del") row.oldNo = oldNo++;
       else if (l.kind === "add") row.newNo = newNo++;
       else {
         row.oldNo = oldNo++;
         row.newNo = newNo++;
       }
-      if (!highlight) return row;
-      return {
+      if (!highlight) {
+        out.push(row);
+        return;
+      }
+      out.push({
         ...row,
         kind: "code",
         prefix: l.text[0] ?? " ",
-        html: highlightCode(l.text.slice(1), language),
-      };
+        html: codeHtml(l.text.slice(1), spans.get(i)),
+      });
     });
-  }, [diffContent, hideUnchanged, language]);
+    return out;
+  }, [diffLines, hideUnchanged, language, largeDiff, forceHighlight, path]);
+  const hunkCount = summary?.hunks ?? 0;
+  // Whether the body draws diff lines (not a preview, an error, a binary
+  // file or an empty diff): the line tools only make sense then.
+  const showsLines =
+    !preview &&
+    !diffError &&
+    diffContent !== null &&
+    !!diffContent.trim() &&
+    summary?.status !== "binary";
+
+  // ----- Change navigation -----
+  // "Change 2 of 5" follows the scroll position: the last hunk whose band
+  // has reached the top of the body. `n`/`p` and the header arrows move to
+  // the next/previous band from there.
+  const [currentHunk, setCurrentHunk] = useState(1);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `rows` changing means a new diff (or a fold/unfold): start back at its first change.
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!body || hunkCount === 0) return;
+    let frame = 0;
+    function onScroll() {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (!body) return;
+        const top = body.getBoundingClientRect().top;
+        let current = 1;
+        for (const el of body.querySelectorAll<HTMLElement>("[data-hunk]")) {
+          if (el.getBoundingClientRect().top - top <= 8) {
+            current = Number(el.dataset.hunk);
+          }
+        }
+        setCurrentHunk(current);
+      });
+    }
+    setCurrentHunk(1);
+    body.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      body.removeEventListener("scroll", onScroll);
+    };
+  }, [hunkCount, rows]);
+
+  function jumpHunk(delta: -1 | 1) {
+    if (hunkCount === 0) return;
+    const target = Math.min(hunkCount, Math.max(1, currentHunk + delta));
+    bodyRef.current
+      ?.querySelector(`[data-hunk="${target}"]`)
+      ?.scrollIntoView({ block: "start" });
+    setCurrentHunk(target);
+  }
 
   // `j`/`k` step through this file's comments — the buttons live behind the
   // badge; the keys are the fast path. The arrow keys are deliberately left
@@ -357,8 +499,11 @@ export function FileViewer() {
     function onKeyDown(e: KeyboardEvent) {
       if (useStore.getState().activeTab !== "file") return;
       if (isEditableTarget(e)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "j") jumpTo(1);
       else if (e.key === "k") jumpTo(-1);
+      else if (e.key === "n" && !preview) jumpHunk(1);
+      else if (e.key === "p" && !preview) jumpHunk(-1);
       else return;
       e.preventDefault();
     }
@@ -506,60 +651,119 @@ export function FileViewer() {
       ref={scrollerRef}
       className="file-viewer relative flex flex-1 flex-col min-h-0"
     >
-      <div className="diff-head flex items-center gap-1 border-b border-border bg-surface">
-        <p className="diff-path flex-1 m-0 py-3 pl-4 pr-2 font-mono text-sub whitespace-nowrap overflow-hidden text-ellipsis">
-          {path}
-        </p>
-        <FileCommentBadge count={shownFindingCount} />
-        {previewHasFindings ? (
-          <Tooltip label="Show the diff with review comments">
-            <Button
-              variant="ghost"
-              className="mr-1 px-2 py-1 text-label"
-              aria-label="Show diff with review comments"
-              onClick={() => wt && openDiff(wt, path)}
-            >
-              Show diff
-            </Button>
-          </Tooltip>
-        ) : (
-          shownFindingCount > 0 && (
+      <div className="diff-head flex items-center gap-3 border-b border-border bg-surface py-2 pr-2 pl-4">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <p className="diff-path m-0 flex min-w-0 items-baseline font-mono text-sub whitespace-nowrap">
+            {dir && <span className="min-w-0 truncate text-muted">{dir}</span>}
+            <span className="shrink-0 font-semibold text-text">{name}</span>
+          </p>
+          {!preview && summary && summary.status !== "binary" && (
+            <p className="m-0 flex items-baseline gap-2 text-label text-muted">
+              <span>{STATUS_LABEL[summary.status]}</span>
+              {summary.added > 0 && (
+                <span className="text-success">+{summary.added}</span>
+              )}
+              {summary.removed > 0 && (
+                <span className="text-danger">−{summary.removed}</span>
+              )}
+            </p>
+          )}
+        </div>
+        <div className="diff-tools flex shrink-0 items-center gap-1">
+          <FileCommentCount count={shownFindingCount} />
+          {previewHasFindings ? (
+            <Tooltip label="Show the diff with review comments">
+              <Button
+                variant="ghost"
+                className="px-2 py-1 text-label"
+                aria-label="Show diff with review comments"
+                onClick={() => wt && openDiff(wt, path)}
+              >
+                Show diff
+              </Button>
+            </Tooltip>
+          ) : (
+            shownFindingCount > 0 && (
+              <>
+                <Tooltip label="Previous comment (k)">
+                  <Button
+                    variant="ghost"
+                    square
+                    aria-label="Previous comment"
+                    onClick={() => jumpTo(-1)}
+                  >
+                    <ArrowUp size={13} />
+                  </Button>
+                </Tooltip>
+                <Tooltip label="Next comment (j)">
+                  <Button
+                    variant="ghost"
+                    square
+                    aria-label="Next comment"
+                    onClick={() => jumpTo(1)}
+                  >
+                    <ArrowDown size={13} />
+                  </Button>
+                </Tooltip>
+              </>
+            )
+          )}
+          {showsLines && hunkCount > 1 && (
             <>
-              <Tooltip label="Previous comment">
+              {shownFindingCount > 0 && <Separator />}
+              <Tooltip label="Previous change (p)">
                 <Button
                   variant="ghost"
                   square
-                  aria-label="Previous comment"
-                  onClick={() => jumpTo(-1)}
+                  aria-label="Previous change"
+                  disabled={currentHunk <= 1}
+                  onClick={() => jumpHunk(-1)}
                 >
-                  <ArrowUp size={13} />
+                  <ChevronUp size={14} />
                 </Button>
               </Tooltip>
-              <Tooltip label="Next comment">
+              <span
+                className="min-w-[6.5em] text-center text-label text-muted tabular-nums"
+                aria-live="polite"
+              >
+                Change {currentHunk} of {hunkCount}
+              </span>
+              <Tooltip label="Next change (n)">
                 <Button
                   variant="ghost"
                   square
-                  aria-label="Next comment"
-                  onClick={() => jumpTo(1)}
+                  aria-label="Next change"
+                  disabled={currentHunk >= hunkCount}
+                  onClick={() => jumpHunk(1)}
                 >
-                  <ArrowDown size={13} />
+                  <ChevronDown size={14} />
                 </Button>
               </Tooltip>
             </>
-          )
-        )}
-        <div className="diff-tools flex items-center gap-1 pr-2">
-          {!preview && (
-            <Button
-              variant="ghost"
-              square
-              active={hideUnchanged}
-              aria-pressed={hideUnchanged}
-              aria-label="Toggle unchanged lines"
-              onClick={() => setHideUnchanged((v) => !v)}
-            >
-              <EyeOff size={14} />
-            </Button>
+          )}
+          {showsLines && (
+            <>
+              {(shownFindingCount > 0 || hunkCount > 1) && <Separator />}
+              {summary?.status === "added" && wt && (
+                <Button
+                  variant="ghost"
+                  className="px-2 py-1 text-label"
+                  onClick={() => void openFile(wt, path, "preview")}
+                >
+                  Show as file
+                </Button>
+              )}
+              <Button
+                variant="ghost"
+                className="gap-1.5 px-2 py-1 text-label"
+                active={hideUnchanged}
+                aria-pressed={hideUnchanged}
+                onClick={() => setHideUnchanged((v) => !v)}
+              >
+                <FoldVertical size={14} />
+                Changed lines only
+              </Button>
+            </>
           )}
           {preview && renderKind !== null && fileContent?.kind === "text" && (
             <ViewToggle
@@ -567,6 +771,32 @@ export function FileViewer() {
               onChange={(source) => setSourceFor(source ? path : null)}
             />
           )}
+          {(showsLines || preview || shownFindingCount > 0) && <Separator />}
+          <Tooltip
+            label={`Text size (${shortcutLabel("+")} / ${shortcutLabel("−")})`}
+          >
+            <span className="flex items-center">
+              <Button
+                variant="ghost"
+                square
+                aria-label="Smaller text"
+                onClick={() => zoomDiffFont(-1)}
+              >
+                <Minus size={13} />
+              </Button>
+              <span className="min-w-[2ch] text-center font-mono text-label text-muted tabular-nums">
+                {diffFontSize}
+              </span>
+              <Button
+                variant="ghost"
+                square
+                aria-label="Larger text"
+                onClick={() => zoomDiffFont(1)}
+              >
+                <Plus size={13} />
+              </Button>
+            </span>
+          </Tooltip>
         </div>
       </div>
       {findOpen && (
@@ -606,17 +836,61 @@ export function FileViewer() {
           style={{ fontSize: diffFontSize }}
         >
           {diffError ? (
-            <span className="diff-line err">{diffError}</span>
+            <DiffState
+              Icon={CircleX}
+              title="Couldn't load the diff"
+              action={
+                wt && (
+                  <Button onClick={() => void openDiff(wt, path)}>
+                    Try again
+                  </Button>
+                )
+              }
+            >
+              {diffError}
+            </DiffState>
           ) : diffContent === null ? (
             <span className="diff-loading">Loading…</span>
+          ) : summary?.status === "binary" ? (
+            <DiffState
+              Icon={FileImage}
+              title="Binary file changed"
+              action={
+                wt && (
+                  <Button onClick={() => void openFile(wt, path, "preview")}>
+                    Open file
+                  </Button>
+                )
+              }
+            >
+              Git can't show what changed inside it. Open it to see the current
+              version.
+            </DiffState>
           ) : !diffContent.trim() ? (
-            <span className="diff-loading">
-              No textual diff (binary or unchanged).
-            </span>
+            <DiffState Icon={Check} title="No changes left">
+              This file matches its base again. It drops off the Changes list on
+              the next refresh.
+            </DiffState>
           ) : rows && rows.length === 0 ? (
             <span className="diff-loading">No changed lines to show.</span>
           ) : (
             <>
+              {largeDiff && forceHighlight !== path && (
+                <span className="diff-large">
+                  <Zap size={14} aria-hidden />
+                  <span>
+                    Large diff: {diffLines?.length.toLocaleString()} lines.
+                    Syntax colours are off to keep scrolling smooth.
+                  </span>
+                  <Button
+                    variant="ghost"
+                    className="ml-auto px-2 py-0.5 text-label"
+                    onClick={() => setForceHighlight(path)}
+                  >
+                    Turn colours on
+                  </Button>
+                </span>
+              )}
               {/* File-level findings (no line) and findings on a line the
                   diff doesn't render lead, so they're never silently lost. */}
               {(() => {
@@ -661,6 +935,52 @@ export function FileViewer() {
                 );
               })()}
               {rows?.map((row, i) => {
+                if (row.fold !== undefined) {
+                  return (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: whole list is replaced wholesale on every new diff load, never reordered.
+                    <span key={i} className="diff-fold" data-find-line={i}>
+                      <FoldVertical size={13} aria-hidden />
+                      {row.fold.toLocaleString()} unchanged line
+                      {row.fold === 1 ? "" : "s"}
+                    </span>
+                  );
+                }
+                if (row.hunk) {
+                  const { header, index } = row.hunk;
+                  // The new side's range, or the old side's for a deletion.
+                  const [start, len] =
+                    header.newLen > 0
+                      ? [header.newStart, header.newLen]
+                      : [header.oldStart, header.oldLen];
+                  return (
+                    <span
+                      // biome-ignore lint/suspicious/noArrayIndexKey: see above.
+                      key={i}
+                      className={clsx(
+                        "diff-hunk",
+                        index === currentHunk && hunkCount > 1 && "current",
+                      )}
+                      data-hunk={index}
+                      data-find-line={i}
+                    >
+                      <span className="diff-hunk-range">
+                        {len <= 1
+                          ? `Line ${start}`
+                          : `Lines ${start}–${start + len - 1}`}
+                      </span>
+                      {header.section && (
+                        <span className="diff-hunk-section">
+                          {header.section}
+                        </span>
+                      )}
+                      {hunkCount > 1 && (
+                        <span className="diff-hunk-pos">
+                          Change {index} of {hunkCount}
+                        </span>
+                      )}
+                    </span>
+                  );
+                }
                 const line = row.newNo ?? row.oldNo;
                 const inline =
                   row.cls !== "hunk" && line !== undefined
@@ -672,6 +992,8 @@ export function FileViewer() {
                 // segments so it sits before the first `<mark>`, exactly as
                 // it does in the highlighted path.
                 const marks = marked(row.text);
+                const sign =
+                  row.cls === "add" ? "+" : row.cls === "del" ? "−" : " ";
                 return (
                   <span
                     // biome-ignore lint/suspicious/noArrayIndexKey: whole list is replaced wholesale on every new diff load, never reordered.
@@ -683,22 +1005,27 @@ export function FileViewer() {
                     data-find-line={i}
                   >
                     <span className={clsx("diff-line", row.cls)}>
-                      <DiffLineNo row={row} path={path} onCopy={copyLineRef} />
+                      <DiffGutter row={row} path={path} onCopy={copyLineRef} />
+                      {row.cls !== "meta" && (
+                        <span className="diff-sign" aria-hidden>
+                          {sign}
+                        </span>
+                      )}
                       {marks ? (
-                        <>
-                          {row.kind === "code" && row.prefix}
-                          {marks}
-                        </>
+                        marked(
+                          row.cls === "meta" ? row.text : row.text.slice(1),
+                        )
                       ) : row.kind === "plain" ? (
-                        row.text
+                        row.cls === "meta" ? (
+                          row.text
+                        ) : (
+                          row.text.slice(1)
+                        )
                       ) : (
-                        <>
-                          {row.prefix}
-                          <span
-                            // biome-ignore lint/security/noDangerouslySetInnerHtml: hljs output is fully HTML-escaped (see highlight.ts).
-                            dangerouslySetInnerHTML={{ __html: row.html }}
-                          />
-                        </>
+                        <span
+                          // biome-ignore lint/security/noDangerouslySetInnerHtml: hljs output is fully HTML-escaped (see highlight.ts), and the only markup added is a fixed `diff-word` span.
+                          dangerouslySetInnerHTML={{ __html: row.html }}
+                        />
                       )}
                     </span>
                     {inline?.map(({ finding, id }) => (
@@ -722,9 +1049,11 @@ export function FileViewer() {
   );
 }
 
-/** The click-to-copy gutter for one diff row: shows the new-side line number
- * (or the old-side one for a deletion), and copies `path:line` on click. */
-function DiffLineNo({
+/** The two line-number columns for one diff row: old on the left, new on
+ * the right, each blank where the line doesn't exist on that side. The
+ * number a reference would use (new, or old for a deletion) is a button that
+ * copies `path:line`. */
+function DiffGutter({
   row,
   path,
   onCopy,
@@ -734,7 +1063,7 @@ function DiffLineNo({
   onCopy: (row: Row) => void;
 }) {
   const line = row.newNo ?? row.oldNo;
-  return (
+  const copy = (
     <button
       type="button"
       className="diff-lineno"
@@ -745,5 +1074,66 @@ function DiffLineNo({
     >
       {line ?? ""}
     </button>
+  );
+  const old = (
+    <span className="diff-lineno old" aria-hidden>
+      {row.cls === "del" ? "" : (row.oldNo ?? "")}
+    </span>
+  );
+  // A deletion's copyable number is its old one, so it takes the left slot.
+  return row.cls === "del" ? (
+    <>
+      {copy}
+      <span className="diff-lineno old" aria-hidden />
+    </>
+  ) : (
+    <>
+      {old}
+      {copy}
+    </>
+  );
+}
+
+/** What the body shows instead of a diff: binary, no changes, an error. */
+function DiffState({
+  Icon,
+  title,
+  action,
+  children,
+}: {
+  Icon: typeof Check;
+  title: string;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <span className="diff-state">
+      <Icon size={18} className="mt-0.5 shrink-0 text-muted" aria-hidden />
+      <span className="flex min-w-0 flex-col gap-1">
+        <span className="font-semibold text-text">{title}</span>
+        <span className="text-muted">{children}</span>
+        {action && <span className="mt-2 flex">{action}</span>}
+      </span>
+    </span>
+  );
+}
+
+function Separator() {
+  return <span className="mx-1 h-4.5 w-px bg-border" aria-hidden />;
+}
+
+/** The count of review comments on the open file, beside its tools. */
+function FileCommentCount({ count }: { count: number }) {
+  if (count === 0) return null;
+  const label = `${count} review comment${count === 1 ? "" : "s"}`;
+  return (
+    <span
+      className="diff-file-comments"
+      role="img"
+      aria-label={`${label} on this file`}
+    >
+      <MessageSquare size={14} aria-hidden />
+      {count} comment{count === 1 ? "" : "s"}
+    </span>
   );
 }

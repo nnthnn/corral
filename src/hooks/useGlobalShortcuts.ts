@@ -8,7 +8,9 @@ const MIN_DIFF_FONT_SIZE = 8;
 const MAX_DIFF_FONT_SIZE = 32;
 const DEFAULT_DIFF_FONT_SIZE = 16;
 
-function zoomDiffFont(delta: number): void {
+/** Steps the diff/file text size, within bounds. Shared by the shortcuts and
+ * the File tab's size buttons. */
+export function zoomDiffFont(delta: number): void {
   const s = useStore.getState();
   const clamped = Math.min(
     MAX_DIFF_FONT_SIZE,

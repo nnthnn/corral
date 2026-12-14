@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { classifyDiffLine, languageForPath, splitDiff } from "./diffView";
+import {
+  changedSpan,
+  classifyDiffLine,
+  isFileHeaderLine,
+  languageForPath,
+  parseHunkHeader,
+  splitDiff,
+  summarizeDiff,
+} from "./diffView";
 
 describe("classifyDiffLine", () => {
   it("classifies the diff header and meta lines", () => {
@@ -61,5 +69,78 @@ describe("languageForPath", () => {
     expect(languageForPath("LICENSE")).toBeNull();
     expect(languageForPath("src/unknown.zzz")).toBeNull();
     expect(languageForPath("trailing-dot.")).toBeNull();
+  });
+});
+
+describe("parseHunkHeader", () => {
+  it("reads ranges, a missing length as 1, and the section", () => {
+    expect(parseHunkHeader("@@ -42,9 +42,12 @@ export function Row({")).toEqual(
+      {
+        oldStart: 42,
+        oldLen: 9,
+        newStart: 42,
+        newLen: 12,
+        section: "export function Row({",
+      },
+    );
+    expect(parseHunkHeader("@@ -3 +3 @@")).toEqual({
+      oldStart: 3,
+      oldLen: 1,
+      newStart: 3,
+      newLen: 1,
+      section: "",
+    });
+    expect(parseHunkHeader("not a hunk")).toBeNull();
+  });
+});
+
+describe("summarizeDiff", () => {
+  const sum = (text: string) => summarizeDiff(splitDiff(text));
+  it("counts lines and hunks of a modified file", () => {
+    expect(sum("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n+c")).toEqual({
+      status: "modified",
+      added: 2,
+      removed: 1,
+      hunks: 1,
+    });
+  });
+  it("reads new, deleted, renamed and binary files", () => {
+    expect(sum("new file mode 100644\n--- /dev/null\n+++ b/x").status).toBe(
+      "added",
+    );
+    expect(sum("deleted file mode 100644\n--- a/x\n+++ /dev/null").status).toBe(
+      "deleted",
+    );
+    expect(sum("similarity index 90%\nrename from a\nrename to b").status).toBe(
+      "renamed",
+    );
+    expect(sum("index 1..2\nBinary files a/x and b/x differ").status).toBe(
+      "binary",
+    );
+  });
+});
+
+describe("isFileHeaderLine", () => {
+  it("drops git's file header but keeps the no-newline marker", () => {
+    const lines = splitDiff(
+      "diff --git a/x b/x\nindex 1..2\nnew file mode 100644\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n+a\n\\ No newline at end of file",
+    );
+    expect(
+      lines.filter((l) => !isFileHeaderLine(l)).map((l) => l.text),
+    ).toEqual(["@@ -1 +1 @@", "+a", "\\ No newline at end of file"]);
+  });
+});
+
+describe("changedSpan", () => {
+  it("trims the common prefix and suffix", () => {
+    expect(changedSpan("let x = a.b;", "let x = c(a.b);")).toEqual({
+      prefix: 8,
+      beforeEnd: 11,
+      afterEnd: 14,
+    });
+  });
+  it("gives up when most of the line changed, or nothing did", () => {
+    expect(changedSpan("alpha", "omega zulu")).toBeNull();
+    expect(changedSpan("same", "same")).toBeNull();
   });
 });
