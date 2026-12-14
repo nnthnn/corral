@@ -18,6 +18,7 @@ import {
 import {
   type KeyboardEvent,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -330,6 +331,8 @@ export function CommandPalette() {
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const optionId = (i: number) => `${listId}-option-${i}`;
 
   const q = query.trim().toLowerCase();
 
@@ -503,6 +506,16 @@ export function CommandPalette() {
             type="text"
             placeholder="Jump to a worktree or run a command"
             aria-label="Jump to a worktree or run a command"
+            // The combobox pattern: focus stays here while arrows move the
+            // highlight, and `aria-activedescendant` tells a screen reader
+            // which option that is, as if focus had moved to it.
+            role="combobox"
+            aria-expanded="true"
+            aria-controls={listId}
+            aria-autocomplete="list"
+            aria-activedescendant={
+              items.length > 0 ? optionId(activeIndex) : undefined
+            }
             autoComplete="off"
             spellCheck={false}
             className="w-full bg-transparent py-1 text-body text-text placeholder:text-muted focus:outline-none"
@@ -516,64 +529,81 @@ export function CommandPalette() {
             onKeyDown={onKeyDown}
           />
         </div>
-        <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-1.5">
+        <div
+          ref={listRef}
+          id={listId}
+          role="listbox"
+          aria-label="Results"
+          className="min-h-0 flex-1 overflow-y-auto p-1.5"
+        >
           {items.length === 0 && (
             <p className="m-0 px-2 py-2 text-sub text-muted">No matches.</p>
           )}
           {sections.map((sec, secIndex) => (
-            <section key={sec.key} aria-labelledby={`palette-${sec.key}`}>
-              <h3 className="m-0 flex items-baseline gap-2 px-2 pt-2 pb-1 text-label font-semibold uppercase tracking-wide text-muted">
-                {/* The section is named by its label alone: the worktree
+            // biome-ignore lint/a11y/useSemanticElements: a listbox's sections are `role="group"` by the ARIA listbox pattern; a <fieldset> is a form-control grouping and isn't allowed inside one.
+            <div
+              key={sec.key}
+              role="group"
+              aria-labelledby={`${listId}-${sec.key}`}
+            >
+              <div
+                role="presentation"
+                className="flex items-baseline gap-2 px-2 pt-2 pb-1 text-label font-semibold uppercase tracking-wide text-muted"
+              >
+                {/* The group is named by its label alone: the worktree
                  * name beside it is a reminder, not part of the name. */}
-                <span id={`palette-${sec.key}`}>{sec.label}</span>
+                <span id={`${listId}-${sec.key}`}>{sec.label}</span>
                 {sec.detail && (
                   <span className="min-w-0 truncate font-normal normal-case tracking-normal">
                     {sec.detail}
                   </span>
                 )}
-              </h3>
-              <ul className="m-0 list-none p-0">
-                {sec.items.map((item, n) => {
-                  const i = sectionStarts[secIndex] + n;
-                  const isActive = i === activeIndex;
-                  return (
-                    <li
-                      key={item.kind === "worktree" ? wtId(item.wt) : item.key}
-                      data-active={isActive}
-                    >
-                      <button
-                        type="button"
-                        className={clsx(
-                          "flex w-full cursor-pointer items-center gap-2.5 rounded-sm px-2 py-1.5 text-left",
-                          isActive ? "bg-surface-2" : "bg-transparent",
-                        )}
-                        onMouseEnter={() => setActiveIndex(i)}
-                        onClick={() => select(item)}
-                      >
-                        {item.kind === "worktree" ? (
-                          <PaletteWorktreeRow
-                            wt={item.wt}
-                            needle={q}
-                            pinned={pinnedOrder.includes(wtId(item.wt))}
-                            shortcut={shortcuts.get(wtId(item.wt))}
-                          />
-                        ) : (
-                          <>
-                            <span className="inline-flex size-5.5 shrink-0 items-center justify-center text-muted">
-                              <item.Icon size={14} />
-                            </span>
-                            <span className="min-w-0 flex-1 truncate text-body">
-                              <Highlight text={item.label} needle={q} />
-                            </span>
-                            {item.keys && <Keys keys={item.keys} />}
-                          </>
-                        )}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
+              </div>
+              {sec.items.map((item, n) => {
+                const i = sectionStarts[secIndex] + n;
+                const isActive = i === activeIndex;
+                return (
+                  // biome-ignore lint/a11y/useKeyWithClickEvents: keyboard use goes through the combobox input (arrows, Enter), which keeps focus; options are never focused, so a key handler here would never fire.
+                  <div
+                    key={item.kind === "worktree" ? wtId(item.wt) : item.key}
+                    id={optionId(i)}
+                    role="option"
+                    // Reachable by `aria-activedescendant` from the input,
+                    // never by Tab: -1 makes it focusable, not tabbable.
+                    tabIndex={-1}
+                    aria-selected={isActive}
+                    data-active={isActive}
+                    className={clsx(
+                      "flex w-full cursor-pointer items-center gap-2.5 rounded-sm px-2 py-1.5 text-left",
+                      isActive ? "bg-surface-2" : "bg-transparent",
+                    )}
+                    // Keep focus in the input, where the keyboard works.
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseEnter={() => setActiveIndex(i)}
+                    onClick={() => select(item)}
+                  >
+                    {item.kind === "worktree" ? (
+                      <PaletteWorktreeRow
+                        wt={item.wt}
+                        needle={q}
+                        pinned={pinnedOrder.includes(wtId(item.wt))}
+                        shortcut={shortcuts.get(wtId(item.wt))}
+                      />
+                    ) : (
+                      <>
+                        <span className="inline-flex size-5.5 shrink-0 items-center justify-center text-muted">
+                          <item.Icon size={14} aria-hidden />
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-body">
+                          <Highlight text={item.label} needle={q} />
+                        </span>
+                        {item.keys && <Keys keys={item.keys} />}
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           ))}
         </div>
         <div className="flex items-center gap-3.5 border-t border-border px-3 py-1.5 text-label text-muted">

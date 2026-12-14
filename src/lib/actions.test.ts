@@ -301,6 +301,22 @@ describe("removeWorktree", () => {
     }
   });
 
+  it("says when git kept the branch it was asked to delete", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce("feat/hulling");
+    useStore.setState({ worktrees: [wt] });
+    vi.useFakeTimers();
+    try {
+      const promise = removeWorktree(wt, true);
+      await vi.advanceTimersByTimeAsync(200);
+      await promise;
+      expect(useStore.getState().toasts.map((t) => t.message)).toEqual([
+        "Cleared out. Kept the branch feat/hulling: git says it isn't fully merged.",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("ignores a second call for a row that is already being removed", async () => {
     // Both calls would otherwise plan the same worktree on the backend; the
     // second's `prepare_removal` fails with "not found" and its row would be

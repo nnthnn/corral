@@ -321,6 +321,9 @@ pub async fn create_worktree(
 /// (`Mutated::finish`), so removals don't queue behind each other's network
 /// round-trips. A removal that fails puts its slug alias back and reports its
 /// error without touching anything else.
+///
+/// Returns the branch the user asked to delete that git kept (unmerged, so
+/// `git branch -d` refused), or `None`.
 #[tauri::command]
 pub async fn remove_worktree(
     app: tauri::AppHandle,
@@ -330,7 +333,7 @@ pub async fn remove_worktree(
     project: String,
     feature: String,
     delete_branch: bool,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let key = corral_core::agent_session::key(&project, &feature);
     crate::commands::session::kill_session_best_effort(&app, &session_registry, &key);
     // A future worktree can reuse this key; its Files tree must not inherit
@@ -373,8 +376,11 @@ pub async fn remove_worktree(
         match result {
             Ok(()) => {
                 drop(claim);
+                // Read before `finish` consumes the plan: the branch the user
+                // asked to delete that git kept, for the frontend to report.
+                let kept = removal.kept_branch().map(str::to_owned);
                 removal.finish();
-                Ok(())
+                Ok(kept)
             }
             Err(e) => {
                 drop(claim);

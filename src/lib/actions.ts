@@ -181,14 +181,15 @@ export async function removeWorktree(
   removingIds.add(id);
   useStore.setState({ removingIds });
 
-  // `{ error }` on failure, `null` on success.
+  // `{ error }` on failure, `{ kept }` on success: the branch the user asked
+  // to delete that git refused (unmerged), or null.
   const backend = invoke("remove_worktree", {
     project: wt.project,
     feature: wt.feature,
     deleteBranch,
   }).then(
-    () => null,
-    (error: unknown) => ({ error }),
+    (kept) => ({ ok: true as const, kept: kept ?? null }),
+    (error: unknown) => ({ ok: false as const, error }),
   );
 
   // Drop the row as soon as its collapse has played — *not* when the backend
@@ -199,15 +200,24 @@ export async function removeWorktree(
   await new Promise<void>((resolve) => setTimeout(resolve, ROW_EXIT_MS));
   finishRowExit(id, false);
 
-  const failure = await backend;
-  if (failure !== null) {
+  const outcome = await backend;
+  if (!outcome.ok) {
     restoreRemovedRow(wt, focusMovedTo);
-    throw failure.error;
+    throw outcome.error;
   }
   // The backend unpins in `settings.json` too, but the webview's copy is the
   // one that gets saved next, so it has to forget the pin itself.
   unpinWorktrees([id]);
-  showSuccess("Cleared out.");
+  if (outcome.kept) {
+    // The dialog said git might keep it; say that it did, and for long
+    // enough to read the name.
+    showSuccess(
+      `Cleared out. Kept the branch ${outcome.kept}: git says it isn't fully merged.`,
+      { sticky: true },
+    );
+  } else {
+    showSuccess("Cleared out.");
+  }
 }
 
 /** Puts a failed removal's row back into the sidebar, and returns the focus to

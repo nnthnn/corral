@@ -67,10 +67,10 @@ describe("CommandPalette", () => {
     // <mark> that `Highlight` wraps around the matched substring) — unlike
     // `getByText`, which only sees direct text nodes.
     expect(
-      screen.getByRole("button", { name: /Weed the garden/ }),
+      screen.getByRole("option", { name: /Weed the garden/ }),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: /Hull the deck/ }),
+      screen.queryByRole("option", { name: /Hull the deck/ }),
     ).not.toBeInTheDocument();
   });
 
@@ -263,8 +263,8 @@ describe("CommandPalette", () => {
         useStore.setState({ paletteOpen: true });
       });
       fireEvent.change(input(), { target: { value: "" } });
-      const rows = within(screen.getByRole("region", { name: "Worktrees" }))
-        .getAllByRole("listitem")
+      const rows = within(screen.getByRole("group", { name: "Worktrees" }))
+        .getAllByRole("option")
         .map((el) => el.textContent ?? "");
       expect(rows[0]).toContain("Bravo");
       expect(rows[1]).toContain("Alpha");
@@ -280,20 +280,46 @@ describe("CommandPalette", () => {
       });
       render(<CommandPalette />);
       const sections = () =>
-        screen
-          .getAllByRole("region")
-          .map((r) => r.getAttribute("aria-labelledby"));
-      expect(sections()).toEqual([
-        "palette-this",
-        "palette-worktrees",
-        "palette-app",
-      ]);
+        screen.getAllByRole("group").map((r) => {
+          const label = r.getAttribute("aria-labelledby") ?? "";
+          return document.getElementById(label)?.textContent;
+        });
+      expect(sections()).toEqual(["This worktree", "Worktrees", "App"]);
       // Named by its label; the worktree's name sits beside it.
       expect(
-        screen.getByRole("region", { name: "This worktree" }),
+        screen.getByRole("group", { name: "This worktree" }),
       ).toHaveTextContent("Bravo");
       fireEvent.change(input(), { target: { value: "a" } });
-      expect(sections()[0]).toBe("palette-worktrees");
+      expect(sections()[0]).toBe("Worktrees");
+    });
+
+    it("points the combobox at the highlighted option as you arrow", () => {
+      useStore.setState({
+        paletteOpen: true,
+        projects: ["corral"],
+        worktrees: [wt("a", "Alpha"), wt("b", "Bravo")],
+      });
+      render(<CommandPalette />);
+      const box = screen.getByRole("combobox");
+      const active = () =>
+        document.getElementById(
+          box.getAttribute("aria-activedescendant") ?? "",
+        );
+      expect(active()).toHaveAttribute("role", "option");
+      expect(active()).toHaveAttribute("aria-selected", "true");
+      expect(active()).toHaveTextContent("Alpha");
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      expect(active()).toHaveTextContent("Bravo");
+      // Exactly one option is selected at a time.
+      expect(
+        screen
+          .getAllByRole("option")
+          .filter((o) => o.getAttribute("aria-selected") === "true"),
+      ).toHaveLength(1);
+      expect(box).toHaveAttribute(
+        "aria-controls",
+        screen.getByRole("listbox").id,
+      );
     });
 
     it("Tab jumps to the next section's first row", () => {
@@ -352,7 +378,7 @@ describe("CommandPalette", () => {
         selectedId: "corral/b",
       });
       render(<CommandPalette />);
-      const own = within(screen.getByRole("region", { name: "This worktree" }));
+      const own = within(screen.getByRole("group", { name: "This worktree" }));
       expect(own.queryByText(/Start agent|Rename/)).toBeNull();
       expect(own.getByText("Pin worktree")).toBeInTheDocument();
       expect(own.getByText("Remove worktree…")).toBeInTheDocument();
@@ -367,8 +393,8 @@ describe("CommandPalette", () => {
         filterText: "bravo",
       });
       render(<CommandPalette />);
-      const rows = within(screen.getByRole("region", { name: "Worktrees" }))
-        .getAllByRole("listitem")
+      const rows = within(screen.getByRole("group", { name: "Worktrees" }))
+        .getAllByRole("option")
         .map((el) => el.textContent ?? "");
       expect(rows[0]).not.toMatch(/\d$/);
       expect(rows[1]).toMatch(/Ctrl\+1$/);
@@ -377,10 +403,10 @@ describe("CommandPalette", () => {
     it("shows Settings' shortcut on its row", () => {
       useStore.setState({ paletteOpen: true });
       render(<CommandPalette />);
-      const app = within(screen.getByRole("region", { name: "App" }));
-      expect(app.getByText("Settings").closest("button")).toHaveTextContent(
-        /Settings(Ctrl\+|⌘),$/,
-      );
+      const app = within(screen.getByRole("group", { name: "App" }));
+      expect(
+        app.getByText("Settings").closest("[role=option]"),
+      ).toHaveTextContent(/Settings(Ctrl\+|⌘),$/);
     });
 
     it("offers nothing to run with no worktree selected", () => {

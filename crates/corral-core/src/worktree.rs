@@ -981,9 +981,21 @@ pub struct Removal {
     /// `git worktree remove`; restored by [`Mutated::abort`] so a failed
     /// removal leaves no trace of the attempt.
     removed_alias: Option<PathBuf>,
+    /// The branch the user asked to delete that git refused (`git branch -d`
+    /// on an unmerged branch), set by [`mutate`](Self::mutate). Reported so
+    /// the UI can say the branch was kept, instead of the user finding it
+    /// later; its remote copy is untouched too.
+    kept_branch: Option<String>,
 }
 
 impl Removal {
+    /// The branch the user asked to delete that git kept, once
+    /// [`mutate`](Self::mutate) has run. `None` when nothing was asked or the
+    /// delete went through.
+    pub fn kept_branch(&self) -> Option<&str> {
+        self.kept_branch.as_deref()
+    }
+
     /// Everything that mutates the repo: drop the slug alias, delete the
     /// harness's persisted sessions for the directory, run
     /// `git worktree remove`, and delete the local branch. Serialized by the
@@ -1089,6 +1101,7 @@ impl Removal {
                         tracing::debug!(
                             "remove: git branch -d {branch} failed (likely unmerged): {e}"
                         );
+                        self.kept_branch = Some(branch.clone());
                         false
                     }
                 }
@@ -1323,6 +1336,7 @@ fn removal_under(
         branch,
         delete_branch,
         removed_alias: None,
+        kept_branch: None,
     })
 }
 
@@ -2451,6 +2465,60 @@ mod tests {
     /// removal in a queue waits on), while `finish` is the only part doing
     /// the slow cleanup — so a second removal can start the moment the first
     /// one's directory is gone, not when its network push is.
+    #[test]
+    fn removal_reports_a_branch_git_refused_to_delete() {
+        let source_root = tempfile::tempdir().unwrap();
+        let worktrees_root = tempfile::tempdir().unwrap();
+        let repo = init_repo(source_root.path(), "corral");
+        let wt = create_under(
+            &repo,
+            worktrees_root.path(),
+            "corral",
+            "weeding",
+            &crate::project_settings::ProjectSettings::default(),
+        )
+        .unwrap();
+        std::fs::write(wt.path.join("work.txt"), "unmerged").unwrap();
+        run_git(&wt.path, &["add", "work.txt"]);
+        run_git(&wt.path, &["commit", "--quiet", "-m", "work"]);
+
+        let mut removal =
+            removal_under(&repo, worktrees_root.path(), "corral", "weeding", true).unwrap();
+        removal.mutate().unwrap();
+        assert_eq!(removal.kept_branch(), Some(wt.branch.as_str()));
+        removal.finish();
+        // Still there: `-d` refused it, and nothing forced it.
+        run_git(&repo, &["rev-parse", "--verify", "--quiet", &wt.branch]);
+    }
+
+    #[test]
+    fn removal_reports_nothing_kept_for_a_merged_branch_or_when_not_asked() {
+        let source_root = tempfile::tempdir().unwrap();
+        let worktrees_root = tempfile::tempdir().unwrap();
+        let repo = init_repo(source_root.path(), "corral");
+        let settings = crate::project_settings::ProjectSettings::default();
+        create_under(&repo, worktrees_root.path(), "corral", "merged", &settings).unwrap();
+        let unmerged =
+            create_under(&repo, worktrees_root.path(), "corral", "kept", &settings).unwrap();
+        std::fs::write(unmerged.path.join("work.txt"), "unmerged").unwrap();
+        run_git(&unmerged.path, &["add", "work.txt"]);
+        run_git(&unmerged.path, &["commit", "--quiet", "-m", "work"]);
+
+        // Nothing on the branch beyond main: `-d` takes it.
+        let mut removal =
+            removal_under(&repo, worktrees_root.path(), "corral", "merged", true).unwrap();
+        removal.mutate().unwrap();
+        assert_eq!(removal.kept_branch(), None);
+        removal.finish();
+
+        // Not asked to delete it: nothing was refused.
+        let mut removal =
+            removal_under(&repo, worktrees_root.path(), "corral", "kept", false).unwrap();
+        removal.mutate().unwrap();
+        assert_eq!(removal.kept_branch(), None);
+        removal.finish();
+    }
+
     #[test]
     fn removal_mutate_deletes_the_worktree_before_finish_runs() {
         let source_root = tempfile::tempdir().unwrap();
