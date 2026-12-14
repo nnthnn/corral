@@ -425,6 +425,19 @@ that works. Splitting it also caught a real macOS bug the old test could never
 see: matching was a plain substring, so killing session `abc` also killed
 `abcdef` and `abc-other-user`.
 
+**Swapping `ps -E` for `sysinfo::Process::environ()` does not lift that
+skip**, even though it looks like it should (DEV-99 proposed exactly that, to
+make the kill testable everywhere). Verified 2026-12-13 on macOS by probing
+from a nextest binary: `environ()` comes back empty for a child it spawns,
+while sysinfo sees the same pid fine — so this is the same per-process
+visibility gate as `ps -E`, not a parsing detail. `KERN_PROCARGS2` is what
+sysinfo reads underneath, and it's gated identically; giving the child its own
+session (`setsid`, matching the `serve --stdio` re-parenting the feature
+actually handles) changes nothing. Whatever the gate is keyed on, it's not the
+process-tree link. So `environ()` would still have to be paired with a skip on
+macOS — do it for the exact-match ownership check on Linux if it ever pays
+for itself, not for the test.
+
 ## Gotchas / hard-won lessons
 
 - **Long-running background work must use `corral awake`.** Corral's own

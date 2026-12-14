@@ -461,6 +461,11 @@ fn marked_process_pids(needle: &str) -> Vec<u32> {
 /// happens to be on the wrong side of that line. The snapshot is split into
 /// [`pids_from_ps_snapshot`] so the parsing half can be tested without needing
 /// a real process this one is allowed to see.
+///
+/// `sysinfo::Process::environ()` is *not* a way out of that skip: it reads
+/// `KERN_PROCARGS2`, which is gated the same way (verified 2026-12-13 — it
+/// returns nothing for a child spawned by a test binary, with or without
+/// `setsid`). See AGENTS.md.
 #[cfg(target_os = "macos")]
 fn marked_process_pids(needle: &str) -> Vec<u32> {
     let Ok(output) = std::process::Command::new("ps")
