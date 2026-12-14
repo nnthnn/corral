@@ -88,7 +88,8 @@ interface CommandMap {
   };
   remove_worktree: {
     args: { project: string; feature: string; deleteBranch: boolean };
-    result: undefined;
+    /** The branch asked to be deleted that git kept (unmerged), else null. */
+    result: string | null;
   };
   rename_worktree: {
     args: { project: string; feature: string; newName: string };

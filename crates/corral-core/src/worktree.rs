@@ -981,9 +981,22 @@ pub struct Removal {
     /// `git worktree remove`; restored by [`Mutated::abort`] so a failed
     /// removal leaves no trace of the attempt.
     removed_alias: Option<PathBuf>,
+    /// The branch the user asked to delete that `git branch -d` refused, set
+    /// by [`mutate`](Self::mutate) (reset at its start, so it only ever
+    /// describes the latest attempt). Unmerged is the usual reason, but any
+    /// refusal counts: the fact reported is only that the branch still
+    /// exists, here and on origin, not why.
+    kept_branch: Option<String>,
 }
 
 impl Removal {
+    /// The branch the user asked to delete that git kept, once
+    /// [`mutate`](Self::mutate) has run. `None` when nothing was asked or the
+    /// delete went through.
+    pub fn kept_branch(&self) -> Option<&str> {
+        self.kept_branch.as_deref()
+    }
+
     /// Everything that mutates the repo: drop the slug alias, delete the
     /// harness's persisted sessions for the directory, run
     /// `git worktree remove`, and delete the local branch. Serialized by the
@@ -994,6 +1007,7 @@ impl Removal {
     /// puts back (a `git worktree remove` that failed before touching
     /// anything left the directory in place, so nothing else needs undoing).
     pub fn mutate(&mut self) -> Result<()> {
+        self.kept_branch = None;
         let path = self.path();
 
         // Decide *what* this removal is before anything touches the disk, so
@@ -1086,9 +1100,10 @@ impl Removal {
                 match git::git(&self.repo, &["branch", "-d", branch]) {
                     Ok(_) => true,
                     Err(e) => {
-                        tracing::debug!(
-                            "remove: git branch -d {branch} failed (likely unmerged): {e}"
-                        );
+                        // `info`: the UI reports the kept branch, and this is
+                        // where the reason for it is.
+                        tracing::info!("remove: git branch -d {branch} refused, keeping it: {e}");
+                        self.kept_branch = Some(branch.clone());
                         false
                     }
                 }
@@ -1323,6 +1338,7 @@ fn removal_under(
         branch,
         delete_branch,
         removed_alias: None,
+        kept_branch: None,
     })
 }
 
@@ -2452,6 +2468,60 @@ mod tests {
     /// the slow cleanup — so a second removal can start the moment the first
     /// one's directory is gone, not when its network push is.
     #[test]
+    fn removal_reports_a_branch_git_refused_to_delete() {
+        let source_root = tempfile::tempdir().unwrap();
+        let worktrees_root = tempfile::tempdir().unwrap();
+        let repo = init_repo(source_root.path(), "corral");
+        let wt = create_under(
+            &repo,
+            worktrees_root.path(),
+            "corral",
+            "weeding",
+            &crate::project_settings::ProjectSettings::default(),
+        )
+        .unwrap();
+        std::fs::write(wt.path.join("work.txt"), "unmerged").unwrap();
+        run_git(&wt.path, &["add", "work.txt"]);
+        run_git(&wt.path, &["commit", "--quiet", "-m", "work"]);
+
+        let mut removal =
+            removal_under(&repo, worktrees_root.path(), "corral", "weeding", true).unwrap();
+        removal.mutate().unwrap();
+        assert_eq!(removal.kept_branch(), Some(wt.branch.as_str()));
+        removal.finish();
+        // Still there: `-d` refused it, and nothing forced it.
+        run_git(&repo, &["rev-parse", "--verify", "--quiet", &wt.branch]);
+    }
+
+    #[test]
+    fn removal_reports_nothing_kept_for_a_merged_branch_or_when_not_asked() {
+        let source_root = tempfile::tempdir().unwrap();
+        let worktrees_root = tempfile::tempdir().unwrap();
+        let repo = init_repo(source_root.path(), "corral");
+        let settings = crate::project_settings::ProjectSettings::default();
+        create_under(&repo, worktrees_root.path(), "corral", "merged", &settings).unwrap();
+        let unmerged =
+            create_under(&repo, worktrees_root.path(), "corral", "kept", &settings).unwrap();
+        std::fs::write(unmerged.path.join("work.txt"), "unmerged").unwrap();
+        run_git(&unmerged.path, &["add", "work.txt"]);
+        run_git(&unmerged.path, &["commit", "--quiet", "-m", "work"]);
+
+        // Nothing on the branch beyond main: `-d` takes it.
+        let mut removal =
+            removal_under(&repo, worktrees_root.path(), "corral", "merged", true).unwrap();
+        removal.mutate().unwrap();
+        assert_eq!(removal.kept_branch(), None);
+        removal.finish();
+
+        // Not asked to delete it: nothing was refused.
+        let mut removal =
+            removal_under(&repo, worktrees_root.path(), "corral", "kept", false).unwrap();
+        removal.mutate().unwrap();
+        assert_eq!(removal.kept_branch(), None);
+        removal.finish();
+    }
+
+    #[test]
     fn removal_mutate_deletes_the_worktree_before_finish_runs() {
         let source_root = tempfile::tempdir().unwrap();
         let worktrees_root = tempfile::tempdir().unwrap();
@@ -2504,12 +2574,15 @@ mod tests {
         assert!(alias.symlink_metadata().is_ok());
 
         run_git(&repo, &["worktree", "lock", wt.path.to_str().unwrap()]);
+        // Asked to delete the branch too, so the failure below also shows a
+        // removal that never got that far reports nothing kept.
         let mut removal =
-            removal_under(&repo, worktrees_root.path(), "corral", "weeding", false).unwrap();
+            removal_under(&repo, worktrees_root.path(), "corral", "weeding", true).unwrap();
         assert!(
             removal.mutate().is_err(),
             "a locked worktree must refuse `git worktree remove`"
         );
+        assert_eq!(removal.kept_branch(), None);
         // The alias was cleared by the time git failed...
         assert!(alias.symlink_metadata().is_err());
         // ...and a refusal must never fall back to deleting the directory:
