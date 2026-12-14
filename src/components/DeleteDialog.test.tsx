@@ -261,7 +261,9 @@ describe("DeleteDialog", () => {
     });
     render(<DeleteDialog />);
     const removed = screen.getByRole("region", { name: "Removed" });
-    expect(removed).toHaveTextContent("If it goes, it goes on origin too.");
+    expect(removed).toHaveTextContent(
+      "Corral deletes it on origin only if git deleted it here.",
+    );
     expect(removed).toHaveTextContent("That closes PR #71.");
     expect(removed).toHaveTextContent(
       "Its notes, title, pin and saved agent session",

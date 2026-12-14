@@ -146,9 +146,10 @@ export function DeleteDialog() {
                 // `git branch -d` decides, and only Corral's origin delete
                 // follows it: say that rather than predict git's answer.
                 <>
-                  Git deletes it only if it's fully merged, and keeps it
-                  otherwise.
-                  {st?.has_remote && " If it goes, it goes on origin too."}
+                  Git deletes it only if it's fully merged (into its upstream,
+                  when it has one) and keeps it otherwise.
+                  {st?.has_remote &&
+                    " Corral deletes it on origin only if git deleted it here."}
                   {pr?.state === "open" && (
                     <span className="text-warning">
                       {" "}

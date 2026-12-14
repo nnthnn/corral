@@ -85,7 +85,14 @@ export function NewProjectDialog() {
     }
   }
 
-  const where = `${parent.trim() || "~/source"}/${name.trim() || "my-app"}`;
+  // Only an absolute or home-relative location is named in full: a relative
+  // one is resolved by the backend, so the preview could name the wrong
+  // directory.
+  const loc = parent.trim();
+  const where =
+    !loc || loc.startsWith("/") || loc.startsWith("~/") || loc === "~"
+      ? `${(loc || "~/source").replace(/\/+$/, "")}/${name.trim() || "my-app"}`
+      : null;
   return (
     <dialog ref={ref} onClose={close}>
       <DialogFrame
@@ -111,8 +118,9 @@ export function NewProjectDialog() {
           label="Name"
           help={
             <>
-              Creates <code>{where}</code> as a git repo with one empty commit,
-              then opens its first worktree so an agent can scaffold it there.
+              Creates {where ? <code>{where}</code> : "it in that location"} as
+              a git repo with one empty commit, then opens its first worktree so
+              an agent can scaffold it there.
             </>
           }
         >

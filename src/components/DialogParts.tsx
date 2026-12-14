@@ -31,7 +31,9 @@ export function DialogFrame({
       <header className="px-5 pt-[18px]">
         <h2>{title}</h2>
         {subject && (
-          <div className="mt-1 flex min-w-0 items-baseline gap-2 overflow-hidden whitespace-nowrap text-sub text-muted">
+          // Every part truncates, so a long project name can't widen the
+          // dialog and push the footer's buttons off its edge.
+          <div className="mt-1 flex min-w-0 items-baseline gap-2 overflow-hidden whitespace-nowrap text-sub text-muted [&>*]:min-w-0 [&>*]:truncate">
             {subject}
           </div>
         )}
