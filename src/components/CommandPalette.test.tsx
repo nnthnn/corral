@@ -322,6 +322,53 @@ describe("CommandPalette", () => {
       );
     });
 
+    it("collapses the listbox and drops the active option with no matches", () => {
+      useStore.setState({
+        paletteOpen: true,
+        projects: ["corral"],
+        worktrees: [wt("a", "Alpha")],
+      });
+      render(<CommandPalette />);
+      const box = screen.getByRole("combobox");
+      fireEvent.change(box, { target: { value: "zzz-nothing" } });
+      expect(box).toHaveAttribute("aria-expanded", "false");
+      expect(box).not.toHaveAttribute("aria-activedescendant");
+      expect(screen.getByRole("status")).toHaveTextContent("No matches.");
+      expect(screen.queryByRole("listbox")).toBeNull();
+    });
+
+    it("keeps the active option real when the list shrinks under it", () => {
+      useStore.setState({
+        paletteOpen: true,
+        projects: ["corral"],
+        worktrees: [wt("a", "Qxa"), wt("b", "Qxb")],
+      });
+      render(<CommandPalette />);
+      const box = screen.getByRole("combobox");
+      // A query only the two worktrees match, so the list is just them.
+      fireEvent.change(box, { target: { value: "qx" } });
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      // The highlighted one goes away, with no keystroke.
+      act(() => {
+        useStore.setState({ worktrees: [wt("a", "Qxa")] });
+      });
+      const id = box.getAttribute("aria-activedescendant") ?? "";
+      expect(document.getElementById(id)).toHaveTextContent("Qxa");
+    });
+
+    it("leaves focus in the input when an option is pressed", () => {
+      useStore.setState({
+        paletteOpen: true,
+        projects: ["corral"],
+        worktrees: [wt("a", "Alpha")],
+      });
+      render(<CommandPalette />);
+      const option = screen.getByRole("option", { name: /Alpha/ });
+      // `fireEvent` returns false when the default (moving focus) was
+      // prevented.
+      expect(fireEvent.mouseDown(option)).toBe(false);
+    });
+
     it("Tab jumps to the next section's first row", () => {
       useStore.setState({
         paletteOpen: true,

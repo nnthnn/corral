@@ -310,7 +310,7 @@ describe("removeWorktree", () => {
       await vi.advanceTimersByTimeAsync(200);
       await promise;
       expect(useStore.getState().toasts.map((t) => t.message)).toEqual([
-        "Cleared out. Kept the branch feat/hulling: git says it isn't fully merged.",
+        "Cleared out. The branch feat/hulling is still there: git wouldn't delete it.",
       ]);
     } finally {
       vi.useRealTimers();

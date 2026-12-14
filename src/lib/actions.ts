@@ -208,16 +208,14 @@ export async function removeWorktree(
   // The backend unpins in `settings.json` too, but the webview's copy is the
   // one that gets saved next, so it has to forget the pin itself.
   unpinWorktrees([id]);
-  if (outcome.kept) {
-    // The dialog said git might keep it; say that it did, and for long
-    // enough to read the name.
-    showSuccess(
-      `Cleared out. Kept the branch ${outcome.kept}: git says it isn't fully merged.`,
-      { sticky: true },
-    );
-  } else {
-    showSuccess("Cleared out.");
-  }
+  // The dialog said git might keep the branch; say when it did. Only that it
+  // still exists: the backend reports a refusal, not its reason. One toast
+  // per removal, at the normal length, so a bulk delete doesn't pile up.
+  showSuccess(
+    outcome.kept
+      ? `Cleared out. The branch ${outcome.kept} is still there: git wouldn't delete it.`
+      : "Cleared out.",
+  );
 }
 
 /** Puts a failed removal's row back into the sidebar, and returns the focus to

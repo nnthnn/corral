@@ -981,10 +981,11 @@ pub struct Removal {
     /// `git worktree remove`; restored by [`Mutated::abort`] so a failed
     /// removal leaves no trace of the attempt.
     removed_alias: Option<PathBuf>,
-    /// The branch the user asked to delete that git refused (`git branch -d`
-    /// on an unmerged branch), set by [`mutate`](Self::mutate). Reported so
-    /// the UI can say the branch was kept, instead of the user finding it
-    /// later; its remote copy is untouched too.
+    /// The branch the user asked to delete that `git branch -d` refused, set
+    /// by [`mutate`](Self::mutate) (reset at its start, so it only ever
+    /// describes the latest attempt). Unmerged is the usual reason, but any
+    /// refusal counts: the fact reported is only that the branch still
+    /// exists, here and on origin, not why.
     kept_branch: Option<String>,
 }
 
@@ -1006,6 +1007,7 @@ impl Removal {
     /// puts back (a `git worktree remove` that failed before touching
     /// anything left the directory in place, so nothing else needs undoing).
     pub fn mutate(&mut self) -> Result<()> {
+        self.kept_branch = None;
         let path = self.path();
 
         // Decide *what* this removal is before anything touches the disk, so
@@ -1098,9 +1100,9 @@ impl Removal {
                 match git::git(&self.repo, &["branch", "-d", branch]) {
                     Ok(_) => true,
                     Err(e) => {
-                        tracing::debug!(
-                            "remove: git branch -d {branch} failed (likely unmerged): {e}"
-                        );
+                        // `info`: the UI reports the kept branch, and this is
+                        // where the reason for it is.
+                        tracing::info!("remove: git branch -d {branch} refused, keeping it: {e}");
                         self.kept_branch = Some(branch.clone());
                         false
                     }
@@ -2572,12 +2574,15 @@ mod tests {
         assert!(alias.symlink_metadata().is_ok());
 
         run_git(&repo, &["worktree", "lock", wt.path.to_str().unwrap()]);
+        // Asked to delete the branch too, so the failure below also shows a
+        // removal that never got that far reports nothing kept.
         let mut removal =
-            removal_under(&repo, worktrees_root.path(), "corral", "weeding", false).unwrap();
+            removal_under(&repo, worktrees_root.path(), "corral", "weeding", true).unwrap();
         assert!(
             removal.mutate().is_err(),
             "a locked worktree must refuse `git worktree remove`"
         );
+        assert_eq!(removal.kept_branch(), None);
         // The alias was cleared by the time git failed...
         assert!(alias.symlink_metadata().is_err());
         // ...and a refusal must never fall back to deleting the directory:
