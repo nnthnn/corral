@@ -150,3 +150,35 @@ export function Fact({
     </li>
   );
 }
+
+/** A `FactGroup` line that's a choice: a checkbox in the icon's place, the
+ * fact as its label, and a note under it. */
+export function CheckFact({
+  checked,
+  onChange,
+  note,
+  children,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  note?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <li className="fact">
+      <label className="checkbox-row text-body leading-snug">
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={(e) => onChange(e.target.checked)}
+        />
+        <span>
+          {children}
+          {note && (
+            <span className="mt-0.5 block text-sub text-muted">{note}</span>
+          )}
+        </span>
+      </label>
+    </li>
+  );
+}

@@ -1,12 +1,5 @@
-import {
-  AlertTriangle,
-  Bot,
-  Cloud,
-  Eraser,
-  Folder,
-  GitBranch,
-} from "lucide-react";
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { AlertTriangle, Bot, Cloud, Eraser, Folder } from "lucide-react";
+import { type FormEvent, useEffect, useState } from "react";
 import { useDialogRef } from "../hooks/useDialogRef";
 import { removeWorktree } from "../lib/actions";
 import { resolvePr } from "../lib/pr";
@@ -14,17 +7,15 @@ import { showError } from "../lib/toasts";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import {
-  branchDeletable,
   isUnregistered,
   listJoin,
   plural,
   shortenPath,
-  tracksOrigin,
   worktreeTitle,
   wtId,
 } from "../utils";
 import { Button } from "./Button";
-import { DialogFrame, Fact, FactGroup } from "./DialogParts";
+import { CheckFact, DialogFrame, Fact, FactGroup } from "./DialogParts";
 
 function close(): void {
   useStore.setState({ deleteTarget: null });
@@ -78,10 +69,7 @@ export function DeleteDialog() {
       close();
       return;
     }
-    // `deleteBranch` alone would ask git for a delete it's known to refuse.
-    const branchGoes =
-      deleteBranch && !!wt.status && branchDeletable(wt.status) !== "no";
-    void removeWorktree(wt, branchGoes).catch((err) =>
+    void removeWorktree(wt, deleteBranch).catch((err) =>
       showError(`Couldn't clear it out: ${err}`),
     );
   }
@@ -91,65 +79,16 @@ export function DeleteDialog() {
   const st = wt.status;
   const dirty = st ? st.staged + st.modified + st.untracked : 0;
   const pr = prInfo;
-  const merged = pr?.state === "merged" || !!st?.merged_into_base;
-  // `git branch -d` refuses a branch it can't see merged, and Corral then
-  // skips the origin delete too. Ask only when the delete can go through,
-  // and when it can't, say the branch stays and why: a checkbox that quietly
-  // does nothing is worse than none. See `branchDeletable` for when the
-  // answer is only "maybe".
+  // A leftover folder has no status, and no branch of its own to offer:
+  // the backend decides alone whether an orphaned branch can go (see
+  // `forget_leftover_git_state`), with the default setting as the ask.
   const branch = st && wt.branch ? wt.branch : null;
-  const deletable = st && branch ? branchDeletable(st) : "no";
-  const offered = !!branch && deletable !== "no";
-  const ticked = offered && deleteBranch;
   const cleared = [
     wt.note.trim() && "notes",
     wt.title?.trim() && "title",
     pinned && "pin",
     wt.has_resumable_session && "saved agent session",
   ].filter((x): x is string => !!x);
-
-  const kept: ReactNode[] = [];
-  if (branch && !ticked) {
-    kept.push(
-      <Fact
-        key="branch"
-        Icon={GitBranch}
-        tone="text"
-        note={
-          offered ? undefined : (
-            <>
-              {/* Only reached with an upstream: without one the answer is
-               * "maybe", and the branch is offered. */}
-              <span className="text-warning">
-                {plural(st?.ahead ?? 0, "commit")} on it{" "}
-                {st?.ahead === 1 ? "isn't" : "aren't"} pushed, so git keeps it.
-              </span>{" "}
-              Delete it yourself if you're sure.
-            </>
-          )
-        }
-      >
-        The branch <code>{branch}</code>
-      </Fact>,
-    );
-  }
-  // What's on origin comes from the branch's upstream being there; a branch
-  // tracked on another remote, or not pushed, claims nothing.
-  const onOrigin = !!st && tracksOrigin(st) && !ticked;
-  if (pr) {
-    kept.push(
-      <Fact key="pr" Icon={Cloud} tone="success">
-        PR #{pr.number}, {pr.state}
-        {onOrigin && ", and the branch on origin"}
-      </Fact>,
-    );
-  } else if (onOrigin) {
-    kept.push(
-      <Fact key="origin" Icon={Cloud} tone="success">
-        The branch on origin
-      </Fact>,
-    );
-  }
 
   return (
     <dialog ref={ref} onClose={close}>
@@ -199,33 +138,28 @@ export function DeleteDialog() {
               Its running agent, which is stopped first
             </Fact>
           )}
-          {offered && (
-            <li className="fact flex items-start gap-2.5 text-body leading-snug">
-              <label className="checkbox-row text-body">
-                <input
-                  type="checkbox"
-                  checked={deleteBranch}
-                  onChange={(e) => setDeleteBranch(e.target.checked)}
-                />
-                <span>
-                  The branch <code>{branch}</code>
-                  {st && tracksOrigin(st) && ", here and on origin"}
-                  <span className="mt-0.5 block text-sub text-muted">
-                    {deletable === "maybe" ? (
-                      "Only if git sees it merged into the branch your main checkout is on. If not, git keeps it."
-                    ) : merged ? (
-                      "Merged."
-                    ) : (
-                      <span className="text-warning">
-                        Not merged yet, so its commits go with it.
-                        {pr?.state === "open" &&
-                          ` PR #${pr.number} closes when its branch goes.`}
-                      </span>
-                    )}
-                  </span>
-                </span>
-              </label>
-            </li>
+          {branch && (
+            <CheckFact
+              checked={deleteBranch}
+              onChange={setDeleteBranch}
+              note={
+                // `git branch -d` decides, and only Corral's origin delete
+                // follows it: say that rather than predict git's answer.
+                <>
+                  Git deletes it only if it's fully merged, and keeps it
+                  otherwise.
+                  {st?.has_remote && " If it goes, it goes on origin too."}
+                  {pr?.state === "open" && (
+                    <span className="text-warning">
+                      {" "}
+                      That closes PR #{pr.number}.
+                    </span>
+                  )}
+                </>
+              }
+            >
+              Also delete the branch <code>{branch}</code>
+            </CheckFact>
           )}
           {cleared.length > 0 && (
             <Fact Icon={Eraser} tone="muted" muted>
@@ -233,7 +167,13 @@ export function DeleteDialog() {
             </Fact>
           )}
         </FactGroup>
-        {kept.length > 0 && <FactGroup label="Kept">{kept}</FactGroup>}
+        {pr && (
+          <FactGroup label="Kept">
+            <Fact Icon={Cloud} tone="success">
+              PR #{pr.number} on GitHub
+            </Fact>
+          </FactGroup>
+        )}
       </DialogFrame>
     </dialog>
   );

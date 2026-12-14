@@ -3,7 +3,6 @@ import type { GitStatus, PrInfo, Worktree } from "./types";
 import {
   adjacentWorktreeId,
   agentMark,
-  branchDeletable,
   clampWidth,
   deriveLifecycleState,
   firstProseParagraph,
@@ -28,7 +27,6 @@ import {
   splitRenamedPath,
   summarizeText,
   togglePinned,
-  tracksOrigin,
   worktreeTitle,
   wtId,
 } from "./utils";
@@ -966,54 +964,6 @@ describe("formatBytes", () => {
 
   it("formats sub-kilobyte values in bytes", () => {
     expect(formatBytes(512)).toBe("512 B");
-  });
-});
-
-describe("branchDeletable", () => {
-  const st = (o: Partial<GitStatus>): GitStatus => ({
-    branch: "b",
-    ahead: 0,
-    behind: 0,
-    staged: 0,
-    modified: 0,
-    untracked: 0,
-    added: 0,
-    removed: 0,
-    conflicts: 0,
-    commits_ahead_of_base: 0,
-    merged_into_base: false,
-    conflicts_with_base: false,
-    has_remote: true,
-    last_commit_message: "",
-    last_commit_time: 0,
-    base_added: 0,
-    base_removed: 0,
-    ...o,
-  });
-
-  it("is exact with an upstream: deletable only with nothing unpushed", () => {
-    expect(branchDeletable(st({ has_upstream: true, ahead: 0 }))).toBe("yes");
-    expect(branchDeletable(st({ has_upstream: true, ahead: 2 }))).toBe("no");
-  });
-
-  it("can't say without one, merged or not", () => {
-    // git then checks the main checkout's branch, which we don't know.
-    expect(branchDeletable(st({ merged_into_base: true }))).toBe("maybe");
-    expect(branchDeletable(st({ commits_ahead_of_base: 3 }))).toBe("maybe");
-    // A status from a backend without the field reads the same way.
-    expect(branchDeletable(st({}))).toBe("maybe");
-  });
-
-  it("tracksOrigin needs the upstream on origin", () => {
-    expect(
-      tracksOrigin(st({ has_upstream: true, upstream: "origin/feat/x" })),
-    ).toBe(true);
-    expect(
-      tracksOrigin(st({ has_upstream: true, upstream: "fork/feat/x" })),
-    ).toBe(false);
-    expect(
-      tracksOrigin(st({ has_upstream: false, upstream: "origin/x" })),
-    ).toBe(false);
   });
 });
 

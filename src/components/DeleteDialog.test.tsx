@@ -73,14 +73,12 @@ describe("DeleteDialog", () => {
     expect(screen.getByText("hulling")).toBeInTheDocument();
     expect(screen.getByText("/path/hulling")).toBeInTheDocument();
     expect(screen.getByText(/2 uncommitted changes in it/)).toBeInTheDocument();
-    // No upstream (including a status from a backend that predates the
-    // field): whether `git branch -d` takes it depends on the main checkout,
-    // so the dialog offers it and says so, instead of guessing.
+    // `git branch -d` decides whether the branch goes; the dialog says so
+    // rather than predicting it.
     expect(screen.getByRole("checkbox")).toBeInTheDocument();
     expect(
-      screen.getByText(/Only if git sees it merged into the branch your main/),
+      screen.getByText(/Git deletes it only if it's fully merged/),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/so git keeps it\./)).not.toBeInTheDocument();
   });
 
   it("warns that a running agent will be stopped", () => {
@@ -235,95 +233,67 @@ describe("DeleteDialog", () => {
     });
   });
 
-  it("keeps a branch git won't delete, and doesn't ask for it", () => {
-    // Pushed, but one commit since: `git branch -d` checks the upstream and
-    // refuses, so the box would do nothing.
-    const unpushed: Worktree = {
-      ...wt,
-      status: {
-        ...(wt.status as NonNullable<Worktree["status"]>),
-        has_upstream: true,
-        has_remote: true,
-        ahead: 1,
-      },
-    };
-    useStore.setState({
-      deleteTarget: unpushed,
-      settings: {
-        ...useStore.getState().settings,
-        delete_branch_default: true,
-      },
-    });
-    vi.mocked(invoke).mockResolvedValueOnce(undefined);
-    render(<DeleteDialog />);
-    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
-    const kept = screen.getByRole("region", { name: "Kept" });
-    expect(kept).toHaveTextContent("feat/hulling");
-    expect(kept).toHaveTextContent(
-      "1 commit on it isn't pushed, so git keeps it.",
-    );
-    fireEvent.click(screen.getByText("Remove"));
-    expect(invoke).toHaveBeenCalledWith("remove_worktree", {
-      project: "corral",
-      feature: "hulling",
-      deleteBranch: false,
-    });
-  });
-
-  it("says a deleted branch goes on origin too, and lists what else is cleared", () => {
+  it("says a deleted branch goes on origin too, closing an open PR, and lists what else is cleared", () => {
     const pushed: Worktree = {
       ...wt,
       title: "Hulling Grain",
       note: "check the sieve",
       has_resumable_session: true,
+      pr_state: {
+        number: 71,
+        url: "u",
+        state: "open",
+        is_draft: false,
+        version: null,
+        review_decision: "",
+      } as never,
       status: {
         ...(wt.status as NonNullable<Worktree["status"]>),
-        has_upstream: true,
-        upstream: "origin/feat/hulling",
         has_remote: true,
-        ahead: 0,
-        merged_into_base: true,
       },
     };
     useStore.setState({
       deleteTarget: pushed,
       settings: {
         ...useStore.getState().settings,
-        delete_branch_default: true,
         pinned_worktrees: ["corral/hulling"],
       },
     });
     render(<DeleteDialog />);
     const removed = screen.getByRole("region", { name: "Removed" });
-    expect(removed).toHaveTextContent(
-      "The branch feat/hulling, here and on origin",
-    );
-    expect(removed).toHaveTextContent("Merged.");
+    expect(removed).toHaveTextContent("If it goes, it goes on origin too.");
+    expect(removed).toHaveTextContent("That closes PR #71.");
     expect(removed).toHaveTextContent(
       "Its notes, title, pin and saved agent session",
     );
-    // Unticked, the branch moves to Kept, with its copy on origin.
-    fireEvent.click(screen.getByRole("checkbox"));
     expect(screen.getByRole("region", { name: "Kept" })).toHaveTextContent(
-      "The branch on origin",
+      "PR #71 on GitHub",
     );
   });
 
-  it("claims nothing on origin for a branch tracked on another remote", () => {
-    const fork: Worktree = {
+  it("asks a leftover folder's removal with the default branch setting, as before", () => {
+    const leftover: Worktree = {
       ...wt,
-      status: {
-        ...(wt.status as NonNullable<Worktree["status"]>),
-        has_upstream: true,
-        upstream: "fork/feat/hulling",
-        has_remote: true,
-        ahead: 0,
-      },
+      status: null,
+      status_error: "git failed: fatal: not a git repository",
     };
-    useStore.setState({ deleteTarget: fork });
+    useStore.setState({
+      deleteTarget: leftover,
+      worktrees: [leftover],
+      settings: {
+        ...useStore.getState().settings,
+        delete_branch_default: true,
+      },
+    });
+    vi.mocked(invoke).mockImplementationOnce(() => new Promise(() => {}));
     render(<DeleteDialog />);
-    fireEvent.click(screen.getByRole("checkbox"));
-    expect(screen.queryByText(/on origin/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Remove"));
+    // The backend only drops an orphaned branch it proves nothing uses.
+    expect(invoke).toHaveBeenCalledWith("remove_worktree", {
+      project: "corral",
+      feature: "hulling",
+      deleteBranch: true,
+    });
   });
 
   it("cancels without calling remove_worktree", () => {

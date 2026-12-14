@@ -133,26 +133,6 @@ export function isUnregistered(wt: {
   return !wt.status && !!wt.status_error;
 }
 
-/** Whether removing this worktree with "delete branch" will delete it.
- * Removal runs `git branch -d`, which checks the branch is merged into its
- * upstream when it has one, else into the repo's checked-out branch, and
- * refuses otherwise (Corral then skips the origin delete too).
- *
- * With an upstream the answer is exact: nothing unpushed (`ahead == 0`)
- * means yes. Without one it depends on what the main checkout has checked
- * out, which nothing here knows, so it's `"maybe"` rather than a guess
- * stated as fact. Status absent: no branch to speak of. */
-export function branchDeletable(status: GitStatus): "yes" | "no" | "maybe" {
-  if (!status.has_upstream) return "maybe";
-  return status.ahead === 0 ? "yes" : "no";
-}
-
-/** Whether the branch's upstream is on `origin`, the remote Corral deletes
- * a removed branch on. */
-export function tracksOrigin(status: GitStatus): boolean {
-  return !!status.has_upstream && (status.upstream ?? "").startsWith("origin/");
-}
-
 /** "1 commit", "2 commits". */
 export function plural(n: number, noun: string): string {
   return `${n} ${noun}${n === 1 ? "" : "s"}`;
