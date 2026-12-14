@@ -465,6 +465,10 @@ export interface ProjectSettings {
   /** Per-project environment variables injected into every agent session,
    * one `KEY=VALUE` per entry. */
   env: string[];
+  /** Project-specific review checklist appended to the code-review
+   * instructions when Corral asks an agent to review a branch. Empty means
+   * the shared review brief alone. */
+  review_instructions: string;
 }
 
 export interface ProvisionState {

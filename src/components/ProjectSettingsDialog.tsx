@@ -37,6 +37,7 @@ export function ProjectSettingsDialog() {
   const [runCommand, setRunCommand] = useState("");
   const [projectPrompt, setProjectPrompt] = useState("");
   const [envText, setEnvText] = useState("");
+  const [reviewInstructions, setReviewInstructions] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const firstInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -58,6 +59,9 @@ export function ProjectSettingsDialog() {
         setRunCommand(settings.run_command);
         setProjectPrompt(settings.project_prompt);
         setEnvText(settings.env.join("\n"));
+        // A settings object from an older backend may not carry the field
+        // at all; blank is the same as "no project checklist".
+        setReviewInstructions(settings.review_instructions ?? "");
       })
       .catch((err) => setError(String(err)))
       .finally(() => setLoading(false));
@@ -80,6 +84,7 @@ export function ProjectSettingsDialog() {
           run_command: runCommand,
           project_prompt: projectPrompt,
           env: parseLines(envText),
+          review_instructions: reviewInstructions,
         },
       });
       close();
@@ -186,6 +191,22 @@ export function ProjectSettingsDialog() {
                     value={runCommand}
                     placeholder={"e.g. pnpm dev\n(or several lines)"}
                     onChange={(e) => setRunCommand(e.target.value)}
+                  />
+                )}
+              </Field>
+            </Section>
+            <Section title="Code review">
+              <Field
+                label="Review instructions"
+                help="Added to the review brief whenever Corral asks the agent to review this project's branches — your own standing checks, like a file to read first or an invariant to verify. Leave blank for the shared brief alone."
+              >
+                {(control) => (
+                  <textarea
+                    {...control}
+                    rows={4}
+                    value={reviewInstructions}
+                    placeholder="e.g. Run the extra linting tool. Check that migrations are reversible."
+                    onChange={(e) => setReviewInstructions(e.target.value)}
                   />
                 )}
               </Field>

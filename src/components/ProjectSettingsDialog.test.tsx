@@ -12,7 +12,7 @@ beforeEach(() => {
 });
 
 describe("ProjectSettingsDialog", () => {
-  it("loads and displays the project's current globs, setup, and run command", async () => {
+  it("loads and displays the project's current globs, setup, run command and review instructions", async () => {
     vi.mocked(invoke).mockResolvedValueOnce({
       copy_globs: ["CLAUDE.md", "IDEAS.md"],
       setup_command: "pnpm install",
@@ -20,6 +20,7 @@ describe("ProjectSettingsDialog", () => {
       run_command: "pnpm dev",
       project_prompt: "use pnpm, not npm",
       env: ["API_KEY=abc", "DEBUG=true"],
+      review_instructions: "Check migrations are reversible.",
     });
     useStore.setState({ projectSettingsTarget: "corral" });
     render(<ProjectSettingsDialog />);
@@ -34,6 +35,9 @@ describe("ProjectSettingsDialog", () => {
     expect(
       screen.getByRole("textbox", { name: /Environment variables/ }),
     ).toHaveValue("API_KEY=abc\nDEBUG=true");
+    expect(
+      screen.getByRole("textbox", { name: /Review instructions/ }),
+    ).toHaveValue("Check migrations are reversible.");
   });
 
   it("saves the edited globs and setup command", async () => {
@@ -69,6 +73,7 @@ describe("ProjectSettingsDialog", () => {
           run_command: "",
           project_prompt: "",
           env: [],
+          review_instructions: "",
         },
       }),
     );
@@ -105,6 +110,7 @@ describe("ProjectSettingsDialog", () => {
           run_command: "pnpm dev",
           project_prompt: "",
           env: [],
+          review_instructions: "",
         },
       }),
     );
@@ -140,6 +146,7 @@ describe("ProjectSettingsDialog", () => {
           run_command: "",
           project_prompt: "This repo uses pnpm, not npm.",
           env: [],
+          review_instructions: "",
         },
       }),
     );
@@ -175,6 +182,7 @@ describe("ProjectSettingsDialog", () => {
           run_command: "",
           project_prompt: "",
           env: ["API_KEY=abc", "FEATURE_FLAGS=beta"],
+          review_instructions: "",
         },
       }),
     );
@@ -247,8 +255,69 @@ describe("ProjectSettingsDialog", () => {
           run_command: "",
           project_prompt: "",
           env: [],
+          review_instructions: "",
         },
       }),
     );
+  });
+
+  it("saves an edited code review instructions block unchanged (keeps newlines)", async () => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({
+        copy_globs: [],
+        setup_command: "",
+        auto_setup: true,
+        run_command: "",
+        project_prompt: "",
+        env: [],
+        review_instructions: "",
+      })
+      .mockResolvedValueOnce(undefined);
+    useStore.setState({ projectSettingsTarget: "corral" });
+    render(<ProjectSettingsDialog />);
+
+    await screen.findByText("Save");
+    fireEvent.change(screen.getByPlaceholderText(/extra linting tool/), {
+      target: {
+        value:
+          "Run the extra linting tool.\n\nCheck that migrations are reversible.",
+      },
+    });
+    fireEvent.click(screen.getByText("Save"));
+
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("save_project_settings", {
+        project: "corral",
+        settings: {
+          copy_globs: [],
+          setup_command: "",
+          auto_setup: true,
+          run_command: "",
+          project_prompt: "",
+          env: [],
+          review_instructions:
+            "Run the extra linting tool.\n\nCheck that migrations are reversible.",
+        },
+      }),
+    );
+  });
+
+  it("treats a project saved before review_instructions existed as blank", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({
+      copy_globs: [],
+      setup_command: "",
+      auto_setup: true,
+      run_command: "",
+      project_prompt: "",
+      env: [],
+      // An older backend never sends this field at all.
+    });
+    useStore.setState({ projectSettingsTarget: "corral" });
+    render(<ProjectSettingsDialog />);
+
+    const reviewBox = await screen.findByRole("textbox", {
+      name: /Review instructions/,
+    });
+    expect(reviewBox).toHaveValue("");
   });
 });

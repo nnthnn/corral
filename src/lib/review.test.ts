@@ -94,6 +94,32 @@ describe("reviewInstructionsMarkdown", () => {
     expect(text).toContain("**Verdict**");
   });
 
+  it("omits the project review section when the project hasn't set one", () => {
+    const text = reviewInstructionsMarkdown(wt, scope([file("src/a.ts")]));
+    expect(text).not.toContain("Project review instructions");
+    // Blank (and whitespace-only) is the same as no checklist.
+    expect(
+      reviewInstructionsMarkdown(wt, scope([file("src/a.ts")]), "  \n "),
+    ).not.toContain("Project review instructions");
+  });
+
+  it("appends the project's own checklist as its own section, after the shared brief", () => {
+    const text = reviewInstructionsMarkdown(
+      wt,
+      scope([file("src/a.ts")]),
+      "Run the extra linting tool.\nCheck that migrations are reversible.",
+    );
+    expect(text).toContain("## Project review instructions");
+    expect(text).toContain(
+      "Run the extra linting tool.\nCheck that migrations are reversible.",
+    );
+    // Its own section, not folded into the rules: it sits between Rules and
+    // Report.
+    const projectAt = text.indexOf("## Project review instructions");
+    expect(projectAt).toBeGreaterThan(text.indexOf("## Rules"));
+    expect(projectAt).toBeLessThan(text.indexOf("## Report"));
+  });
+
   it("tells a small change to do one careful pass", () => {
     const text = reviewInstructionsMarkdown(
       wt,
@@ -352,6 +378,60 @@ describe("askAgentToReview", () => {
     // The in-flight guard is released once the send settles.
     expect(useStore.getState().reviewingIds.has("corral/hulling")).toBe(false);
     expect(toasts.showSuccess).toHaveBeenCalled();
+  });
+
+  it("includes the project's own review checklist in the instructions it hands the agent", async () => {
+    setRunningAgent();
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "review_scope") return scope([file("src/a.ts")]);
+      if (cmd === "get_project_settings") {
+        return {
+          copy_globs: [],
+          setup_command: "",
+          auto_setup: true,
+          run_command: "",
+          project_prompt: "",
+          env: [],
+          review_instructions: "Run the extra linting tool.",
+        };
+      }
+      if (cmd === "save_text_attachment") return "/tmp/review.md";
+      return undefined;
+    });
+
+    await askAgentToReview(wt);
+
+    expect(invoke).toHaveBeenCalledWith("get_project_settings", {
+      project: "corral",
+    });
+    expect(invoke).toHaveBeenCalledWith("save_text_attachment", {
+      text: expect.stringContaining("## Project review instructions"),
+    });
+    expect(invoke).toHaveBeenCalledWith("save_text_attachment", {
+      text: expect.stringContaining("Run the extra linting tool."),
+    });
+  });
+
+  it("still runs the review with the shared brief when the project settings read fails", async () => {
+    setRunningAgent();
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "review_scope") return scope([file("src/a.ts")]);
+      if (cmd === "get_project_settings") throw "no settings file";
+      if (cmd === "save_text_attachment") return "/tmp/review.md";
+      return undefined;
+    });
+
+    await askAgentToReview(wt);
+
+    const save = vi
+      .mocked(invoke)
+      .mock.calls.find((call) => call[0] === "save_text_attachment");
+    expect(save).toBeDefined();
+    if (!save) return;
+    expect((save[1] as { text: string }).text).not.toContain(
+      "## Project review instructions",
+    );
+    expect(submitTo).toHaveBeenCalled();
   });
 
   it("loads the worktree's findings into the store", async () => {
