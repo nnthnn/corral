@@ -70,13 +70,13 @@ describe("DeleteDialog", () => {
   it("shows the target's identity, path, and dirty/ahead warnings", () => {
     useStore.setState({ deleteTarget: wt });
     render(<DeleteDialog />);
-    expect(screen.getByText("corral/hulling")).toBeInTheDocument();
+    expect(screen.getByText("hulling")).toBeInTheDocument();
     expect(screen.getByText("/path/hulling")).toBeInTheDocument();
+    expect(screen.getByText(/2 uncommitted changes in it/)).toBeInTheDocument();
+    // No upstream and nothing ahead of base: `git branch -d` will take it,
+    // but it isn't merged, so its commits go with it.
     expect(
-      screen.getByText(/2 uncommitted changes will be lost/),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/2 commits not merged upstream/),
+      screen.getByText(/Not merged yet, so its commits go with it/),
     ).toBeInTheDocument();
   });
 
@@ -87,14 +87,14 @@ describe("DeleteDialog", () => {
     });
     render(<DeleteDialog />);
     expect(
-      screen.getByText(/Its agent is running and will be stopped/),
+      screen.getByText(/Its running agent, which is stopped first/),
     ).toBeInTheDocument();
   });
 
   it("says nothing about an agent when none is running", () => {
     useStore.setState({ deleteTarget: wt });
     render(<DeleteDialog />);
-    expect(screen.queryByText(/will be stopped/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/stopped first/)).not.toBeInTheDocument();
   });
 
   it("drops the warning when the agent stops while the dialog is open", () => {
@@ -103,11 +103,11 @@ describe("DeleteDialog", () => {
       sessions: new Map([["corral/hulling", liveSession()]]),
     });
     render(<DeleteDialog />);
-    expect(screen.getByText(/will be stopped/)).toBeInTheDocument();
+    expect(screen.getByText(/stopped first/)).toBeInTheDocument();
     act(() => {
       useStore.setState({ sessions: new Map() });
     });
-    expect(screen.queryByText(/will be stopped/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/stopped first/)).not.toBeInTheDocument();
   });
 
   // The other direction: the agent starting after the dialog opened must bring
@@ -117,13 +117,13 @@ describe("DeleteDialog", () => {
   it("adds the warning when the agent starts while the dialog is open", () => {
     useStore.setState({ deleteTarget: wt });
     render(<DeleteDialog />);
-    expect(screen.queryByText(/will be stopped/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/stopped first/)).not.toBeInTheDocument();
     act(() => {
       useStore.setState({
         sessions: new Map([["corral/hulling", liveSession()]]),
       });
     });
-    expect(screen.getByText(/will be stopped/)).toBeInTheDocument();
+    expect(screen.getByText(/stopped first/)).toBeInTheDocument();
   });
 
   it("says a leftover directory is not a worktree, with no branch to delete", () => {
@@ -135,15 +135,13 @@ describe("DeleteDialog", () => {
     useStore.setState({ deleteTarget: leftover });
     render(<DeleteDialog />);
     expect(
-      screen.getByText(
-        /Not a git worktree — its folder has no git registration/,
-      ),
+      screen.getByText(/so this only deletes the folder/),
     ).toBeInTheDocument();
     // Nothing to show: there is no branch for this folder, and no AHEAD /
     // uncommitted warnings to give.
-    expect(screen.queryByText("Also delete branch")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     expect(screen.queryByText("feat/hulling")).not.toBeInTheDocument();
-    expect(screen.queryByText(/not merged upstream/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/uncommitted/)).not.toBeInTheDocument();
   });
 
   it("closes immediately on submit, while the backend is still deleting", () => {
@@ -232,6 +230,79 @@ describe("DeleteDialog", () => {
       feature: "hulling",
       deleteBranch: true,
     });
+  });
+
+  it("keeps a branch git won't delete, and doesn't ask for it", () => {
+    // Pushed, but one commit since: `git branch -d` checks the upstream and
+    // refuses, so the box would do nothing.
+    const unpushed: Worktree = {
+      ...wt,
+      status: {
+        ...(wt.status as NonNullable<Worktree["status"]>),
+        has_upstream: true,
+        has_remote: true,
+        ahead: 1,
+      },
+    };
+    useStore.setState({
+      deleteTarget: unpushed,
+      settings: {
+        ...useStore.getState().settings,
+        delete_branch_default: true,
+      },
+    });
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
+    render(<DeleteDialog />);
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    const kept = screen.getByRole("region", { name: "Kept" });
+    expect(kept).toHaveTextContent("feat/hulling");
+    expect(kept).toHaveTextContent(
+      "1 commit on it isn't pushed, so git keeps it.",
+    );
+    fireEvent.click(screen.getByText("Remove"));
+    expect(invoke).toHaveBeenCalledWith("remove_worktree", {
+      project: "corral",
+      feature: "hulling",
+      deleteBranch: false,
+    });
+  });
+
+  it("says a deleted branch goes on origin too, and lists what else is cleared", () => {
+    const pushed: Worktree = {
+      ...wt,
+      title: "Hulling Grain",
+      note: "check the sieve",
+      has_resumable_session: true,
+      status: {
+        ...(wt.status as NonNullable<Worktree["status"]>),
+        has_upstream: true,
+        has_remote: true,
+        ahead: 0,
+        merged_into_base: true,
+      },
+    };
+    useStore.setState({
+      deleteTarget: pushed,
+      settings: {
+        ...useStore.getState().settings,
+        delete_branch_default: true,
+        pinned_worktrees: ["corral/hulling"],
+      },
+    });
+    render(<DeleteDialog />);
+    const removed = screen.getByRole("region", { name: "Removed" });
+    expect(removed).toHaveTextContent(
+      "The branch feat/hulling, here and on origin",
+    );
+    expect(removed).toHaveTextContent("Merged.");
+    expect(removed).toHaveTextContent(
+      "Its notes, title, pin and saved agent session",
+    );
+    // Unticked, the branch moves to Kept, with its copy on origin.
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(screen.getByRole("region", { name: "Kept" })).toHaveTextContent(
+      "The branch on origin",
+    );
   });
 
   it("cancels without calling remove_worktree", () => {

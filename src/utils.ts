@@ -133,6 +133,17 @@ export function isUnregistered(wt: {
   return !wt.status && !!wt.status_error;
 }
 
+/** Whether removing this worktree with "delete branch" will actually delete
+ * it. Removal runs `git branch -d`, which refuses a branch it can't see
+ * merged: into its upstream when it has one (so nothing unpushed), else into
+ * the repo's checked-out branch, approximated by the base. Corral only
+ * deletes the branch on origin after that local delete succeeds. */
+export function branchDeletable(status: GitStatus): boolean {
+  return status.has_upstream
+    ? status.ahead === 0
+    : status.commits_ahead_of_base === 0 || status.merged_into_base;
+}
+
 /** True once there's nothing left to do on this branch but remove it — see
  * `deriveLifecycleState` for the full precedence rules (dirty vetoes,
  * GitHub PR state takes priority over local git ancestry when known). */

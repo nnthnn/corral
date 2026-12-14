@@ -1,11 +1,27 @@
-import { type FormEvent, useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  Bot,
+  Cloud,
+  Eraser,
+  Folder,
+  GitBranch,
+} from "lucide-react";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { useDialogRef } from "../hooks/useDialogRef";
 import { removeWorktree } from "../lib/actions";
+import { resolvePr } from "../lib/pr";
 import { showError } from "../lib/toasts";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
-import { isUnregistered, shortenPath, wtId } from "../utils";
+import {
+  branchDeletable,
+  isUnregistered,
+  shortenPath,
+  worktreeTitle,
+  wtId,
+} from "../utils";
 import { Button } from "./Button";
+import { DialogFrame, Fact, FactGroup } from "./DialogParts";
 
 function close(): void {
   useStore.setState({ deleteTarget: null });
@@ -25,6 +41,11 @@ export function DeleteDialog() {
   // warning in step with the agent it describes.
   const agentRunning = useStore((s) =>
     wt ? (s.sessions.get(wtId(wt))?.running ?? false) : false,
+  );
+  const prByWtId = useStore((s) => s.prByWtId);
+  const prInfo = wt ? resolvePr(wt, prByWtId).info : null;
+  const pinned = useStore((s) =>
+    wt ? s.settings.pinned_worktrees.includes(wtId(wt)) : false,
   );
   const open = target !== null;
   const ref = useDialogRef(open);
@@ -54,7 +75,10 @@ export function DeleteDialog() {
       close();
       return;
     }
-    void removeWorktree(wt, deleteBranch).catch((err) =>
+    // `deleteBranch` alone would ask git for a delete it's known to refuse.
+    const branchGoes =
+      deleteBranch && !!wt.status && branchDeletable(wt.status);
+    void removeWorktree(wt, branchGoes).catch((err) =>
       showError(`Couldn't clear it out: ${err}`),
     );
   }
@@ -63,72 +87,155 @@ export function DeleteDialog() {
 
   const st = wt.status;
   const dirty = st ? st.staged + st.modified + st.untracked : 0;
-  const warnings: string[] = [];
-  // The backend stops the agent as part of the removal (see `openDeleteDialog`),
-  // so confirming while it's live is fine — but it must not be silent. A live
-  // agent can be mid-edit, and whatever it hadn't committed is in `dirty`
-  // above; say it's about to be stopped so "Remove" isn't a surprise.
-  if (agentRunning) {
-    warnings.push("Its agent is running and will be stopped.");
-  }
-  if (dirty > 0) {
-    warnings.push(
-      `${dirty} uncommitted change${dirty === 1 ? "" : "s"} will be lost.`,
+  const pr = prInfo;
+  const merged = pr?.state === "merged" || !!st?.merged_into_base;
+  // `git branch -d` refuses a branch it can't see merged, and Corral then
+  // skips the origin delete too. Ask only when the delete will go through,
+  // and otherwise say the branch stays and why: a checkbox that quietly does
+  // nothing is worse than none.
+  const branch = st && wt.branch ? wt.branch : null;
+  const deletable = !!st && !!branch && branchDeletable(st);
+  const goesToo = deletable && deleteBranch;
+  const cleared = [
+    wt.note.trim() && "notes",
+    wt.title?.trim() && "title",
+    pinned && "pin",
+    wt.has_resumable_session && "saved agent session",
+  ].filter((x): x is string => !!x);
+
+  const kept: ReactNode[] = [];
+  if (branch && !goesToo) {
+    kept.push(
+      <Fact
+        key="branch"
+        Icon={GitBranch}
+        tone="text"
+        note={
+          deletable ? undefined : (
+            <>
+              <span className="text-warning">
+                {st?.has_upstream
+                  ? `${plural(st.ahead, "commit")} on it ${st.ahead === 1 ? "isn't" : "aren't"} pushed, so git keeps it.`
+                  : "It isn't merged, so git keeps it."}
+              </span>{" "}
+              Delete it yourself if you're sure.
+            </>
+          )
+        }
+      >
+        The branch <code>{branch}</code>
+      </Fact>,
     );
   }
-  if (st && st.ahead > 0) {
-    warnings.push(
-      `${st.ahead} commit${st.ahead === 1 ? "" : "s"} not merged upstream.`,
+  // Only a branch with an upstream is known to be on origin.
+  const onOrigin = !!st?.has_upstream && !goesToo;
+  if (pr) {
+    kept.push(
+      <Fact key="pr" Icon={Cloud} tone="success">
+        PR #{pr.number}, {pr.state}
+        {onOrigin && ", and the branch on origin"}
+      </Fact>,
     );
-  }
-  // A leftover directory with no git status has no branch to delete and no
-  // changes to lose — offering "Also delete branch" over a branch that isn't
-  // this folder's (or may not exist) would be a checkbox with nothing behind
-  // it. Say what it is instead of showing an empty warning set.
-  const unregistered = isUnregistered(wt);
-  if (unregistered) {
-    warnings.push(
-      "Not a git worktree — its folder has no git registration. Removing deletes the folder.",
+  } else if (onOrigin) {
+    kept.push(
+      <Fact key="origin" Icon={Cloud} tone="success">
+        The branch on origin
+      </Fact>,
     );
   }
 
   return (
     <dialog ref={ref} onClose={close}>
-      <form onSubmit={handleSubmit}>
-        <h2>Remove worktree?</h2>
-        <p className="hint">This one's not coming back.</p>
-        <p className="hint">
-          {wt.project}/{wt.feature}
-          <br />
-          <code className="detail-path text-muted text-code">
-            {shortenPath(wt.path, homeDir)}
-          </code>
-        </p>
-        {warnings.length > 0 && <p className="warn">{warnings.join(" ")}</p>}
-        {st && (
+      <DialogFrame
+        title="Remove worktree"
+        subject={
           <>
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={deleteBranch}
-                onChange={(e) => setDeleteBranch(e.target.checked)}
-              />
-              <span className="whitespace-nowrap">Also delete branch</span>
-            </label>
-            <p className="hint">
-              <code className="whitespace-normal break-all">{wt.branch}</code>
-            </p>
+            <span className="truncate text-text">{worktreeTitle(wt)}</span>
+            <span>{wt.project}</span>
           </>
-        )}
-        <menu>
-          <Button variant="ghost" onClick={close}>
-            Cancel
-          </Button>
-          <Button type="submit" variant="danger">
-            Remove
-          </Button>
-        </menu>
-      </form>
+        }
+        onSubmit={handleSubmit}
+        actions={
+          <>
+            <Button variant="ghost" onClick={close}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="danger">
+              Remove
+            </Button>
+          </>
+        }
+      >
+        <FactGroup label="Removed">
+          <Fact
+            Icon={Folder}
+            tone="danger"
+            note={
+              isUnregistered(wt)
+                ? "Git no longer knows it as a worktree, so this only deletes the folder."
+                : undefined
+            }
+          >
+            The folder <code>{shortenPath(wt.path, homeDir)}</code>
+          </Fact>
+          {dirty > 0 && (
+            <Fact
+              Icon={AlertTriangle}
+              tone="warning"
+              note="They aren't committed anywhere, so they're gone for good."
+            >
+              {plural(dirty, "uncommitted change")} in it
+            </Fact>
+          )}
+          {agentRunning && (
+            <Fact Icon={Bot} tone="warning">
+              Its running agent, which is stopped first
+            </Fact>
+          )}
+          {deletable && (
+            <li className="fact flex items-start gap-2.5 text-body leading-snug">
+              <label className="checkbox-row text-body">
+                <input
+                  type="checkbox"
+                  checked={deleteBranch}
+                  onChange={(e) => setDeleteBranch(e.target.checked)}
+                />
+                <span>
+                  The branch <code>{branch}</code>
+                  {st?.has_remote && ", here and on origin"}
+                  <span className="mt-0.5 block text-sub text-muted">
+                    {merged ? (
+                      "Merged."
+                    ) : (
+                      <span className="text-warning">
+                        Not merged yet, so its commits go with it.
+                        {pr?.state === "open" &&
+                          ` PR #${pr.number} closes when its branch goes.`}
+                      </span>
+                    )}
+                  </span>
+                </span>
+              </label>
+            </li>
+          )}
+          {cleared.length > 0 && (
+            <Fact Icon={Eraser} tone="muted" muted>
+              Its {listJoin(cleared)}
+            </Fact>
+          )}
+        </FactGroup>
+        {kept.length > 0 && <FactGroup label="Kept">{kept}</FactGroup>}
+      </DialogFrame>
     </dialog>
   );
+}
+
+function plural(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+/** "a", "a and b", "a, b and c". */
+function listJoin(items: string[]): string {
+  if (items.length <= 1) return items.join("");
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }

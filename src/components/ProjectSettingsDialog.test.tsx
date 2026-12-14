@@ -193,7 +193,7 @@ describe("ProjectSettingsDialog", () => {
     render(<ProjectSettingsDialog />);
 
     const checkbox = await screen.findByRole("checkbox", {
-      name: /Run the setup command automatically/,
+      name: /Run setup when a worktree is created/,
     });
     expect(checkbox).not.toBeChecked();
   });
@@ -211,7 +211,7 @@ describe("ProjectSettingsDialog", () => {
     render(<ProjectSettingsDialog />);
 
     const checkbox = await screen.findByRole("checkbox", {
-      name: /Run the setup command automatically/,
+      name: /Run setup when a worktree is created/,
     });
     expect(checkbox).toBeChecked();
   });
@@ -232,7 +232,7 @@ describe("ProjectSettingsDialog", () => {
 
     fireEvent.click(
       await screen.findByRole("checkbox", {
-        name: /Run the setup command automatically/,
+        name: /Run setup when a worktree is created/,
       }),
     );
     fireEvent.click(screen.getByText("Save"));

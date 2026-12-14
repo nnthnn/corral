@@ -264,6 +264,15 @@ pub struct GitStatus {
     /// state machine) branch into the push+PR flow without a second,
     /// separate check.
     pub has_remote: bool,
+    /// Whether this branch has an upstream git can compare it against (`git
+    /// status` reported ahead/behind counts for it). This is what `git branch
+    /// -d` checks a branch against before deleting it: its upstream when
+    /// there is one, else `HEAD`. So with an upstream, `ahead == 0` means the
+    /// remove dialog's "delete branch" will go through; without one it needs
+    /// the branch merged. A configured upstream whose ref is gone (`+? -?`)
+    /// counts as none, as it does for git.
+    #[serde(default)]
+    pub has_upstream: bool,
     /// Subject line of `HEAD`'s most recent commit, empty if there is no
     /// commit yet (a brand-new repo).
     pub last_commit_message: String,
@@ -1165,7 +1174,9 @@ fn parse_status_porcelain_v2(out: &str) -> GitStatus {
         if let Some(rest) = line.strip_prefix("# branch.head ") {
             st.branch = rest.to_string();
         } else if let Some(rest) = line.strip_prefix("# branch.ab ") {
-            // Format: "+<ahead> -<behind>"
+            // Format: "+<ahead> -<behind>"; "+? -?" when the upstream's ref
+            // is gone, which leaves `has_upstream` false.
+            st.has_upstream = !rest.contains('?');
             let mut parts = rest.split_whitespace();
             if let Some(a) = parts.next() {
                 st.ahead = a.trim_start_matches('+').parse().unwrap_or_else(|_| {
@@ -1506,6 +1517,13 @@ pub mod tests {
         assert_eq!(st.branch, "main");
         assert_eq!(st.ahead, 2);
         assert_eq!(st.behind, 3);
+        assert!(st.has_upstream);
+    }
+
+    #[test]
+    fn parse_status_porcelain_v2_no_upstream() {
+        let st = parse_status_porcelain_v2("# branch.head feat\n");
+        assert!(!st.has_upstream);
     }
 
     #[test]
@@ -1546,6 +1564,9 @@ pub mod tests {
         let st = parse_status_porcelain_v2(out);
         assert_eq!(st.ahead, 0);
         assert_eq!(st.behind, 0);
+        // The upstream is configured but its ref is gone: git compares
+        // against HEAD then, so it doesn't count.
+        assert!(!st.has_upstream);
     }
 
     fn run_git(dir: &std::path::Path, args: &[&str]) {

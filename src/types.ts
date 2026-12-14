@@ -12,6 +12,10 @@ export interface GitStatus {
   merged_into_base: boolean;
   conflicts_with_base: boolean;
   has_remote: boolean;
+  /** Whether the branch has an upstream git compares it against: what `git
+   * branch -d` checks before deleting (see `branchDeletable`). Optional for
+   * fixtures; absent reads as none. */
+  has_upstream?: boolean;
   last_commit_message: string;
   last_commit_time: number;
   base_added: number;
