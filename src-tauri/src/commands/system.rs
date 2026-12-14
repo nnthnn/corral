@@ -16,8 +16,13 @@ use super::StrErr;
 const TEMP_FILE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Absolute path to the app icon for use as a notification icon. The icon is
-/// embedded at compile time and written once to the cache dir, so the path is
+/// embedded at compile time and written to the cache dir, so the path is
 /// valid in both `tauri dev` and bundled builds.
+///
+/// The file is rewritten whenever its bytes don't match the embedded icon —
+/// not just when it's missing. It used to be write-once, which meant a user
+/// who had run any earlier build kept pointing every notification at the old
+/// logo forever, even after the bundled icon changed.
 #[tauri::command]
 pub fn notify_icon(app: tauri::AppHandle) -> Option<String> {
     use tauri::Manager;
@@ -25,7 +30,8 @@ pub fn notify_icon(app: tauri::AppHandle) -> Option<String> {
     let dir = app.path().app_cache_dir().ok()?;
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join("corral-notify.png");
-    if !path.exists() {
+    let up_to_date = std::fs::read(&path).is_ok_and(|cached| cached == ICON);
+    if !up_to_date {
         std::fs::write(&path, ICON).ok()?;
     }
     Some(path.to_string_lossy().into_owned())
