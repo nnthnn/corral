@@ -23,6 +23,7 @@ import {
   type RowPrMark,
   rowDiff,
   rowPrMark,
+  shortcutLabel,
   worktreeTitle,
   wtId,
 } from "../utils";
@@ -41,7 +42,7 @@ const STOPPED_TITLE = {
   saved: "Session saved from an earlier run",
 };
 
-function AgentStateMark({
+export function AgentStateMark({
   mark,
   exitLabel,
 }: {
@@ -118,6 +119,80 @@ function PrMark({ mark }: { mark: RowPrMark }) {
   );
 }
 
+/** What a worktree's row marks say: its agent, its PR (or, without one, its
+ * line counts), and whether it's broken or would conflict. Shared by the
+ * sidebar row and the command palette's worktree rows, so the two can't
+ * disagree about a worktree's state. */
+export function useWorktreeMarks(wt: Worktree) {
+  const id = wtId(wt);
+  // Prefer the live per-worktree fetch over the coarse 5-minute background
+  // poll's `wt.pr_state` — see `resolvePr`, which every "is this merged?"
+  // surface shares so they can't disagree about which value wins.
+  const prByWtId = useStore((s) => s.prByWtId);
+  const prInfo = resolvePr(wt, prByWtId).info;
+  const justMerged = useStore((s) => s.justMergedIds.has(id));
+  const mergeComplete = isMergeComplete(wt.status, prInfo, justMerged);
+  const sessionLabel = useStore((s) => sessionStatus(s, id)?.label);
+  const sessionCls = useStore((s) => sessionStatus(s, id)?.cls);
+  const agent = agentMark(
+    sessionCls && sessionLabel
+      ? { cls: sessionCls, label: sessionLabel }
+      : null,
+    wt.has_resumable_session,
+  );
+  const liveChecks = useStore((s) => s.checksByWtId.get(id));
+  const checks: ChecksSummary | null = liveChecks
+    ? summarizeChecks(liveChecks)
+    : (wt.pr_checks ?? null);
+  const prMark = rowPrMark(prInfo, checks, mergeComplete);
+  return {
+    agent,
+    /** `sessionStatus`'s label for an error exit, as the mark's title. */
+    exitLabel:
+      agent === "exited" && sessionLabel ? `Agent ${sessionLabel}` : undefined,
+    mergeComplete,
+    prMark,
+    // No PR: the line counts, quietly, so unpushed work still shows.
+    diff: prMark ? null : rowDiff(wt.status),
+    // A `null` status reads as broken, as it always has in the sidebar
+    // (`deriveLifecycleState`'s "broken"; see `isUnregistered` for the
+    // stricter test other surfaces use): say so where the PR would be.
+    broken: wt.status === null,
+    conflict: !mergeComplete && !!wt.status?.conflicts_with_base,
+  };
+}
+
+/** The right-hand state of a row: broken, else the PR, else line counts. */
+export function WorktreeStateMark({
+  marks,
+}: {
+  marks: Pick<
+    ReturnType<typeof useWorktreeMarks>,
+    "broken" | "prMark" | "diff"
+  >;
+}) {
+  const { broken, prMark, diff } = marks;
+  if (broken) {
+    return (
+      <span title="Not a git repository: safe to remove">
+        <AlertTriangle size={13} className="text-danger" />
+      </span>
+    );
+  }
+  if (prMark) return <PrMark mark={prMark} />;
+  if (!diff) return null;
+  return (
+    <span
+      className="font-mono text-label text-muted"
+      title="Lines changed, no PR yet"
+    >
+      {diff.added > 0 && `+${diff.added}`}
+      {diff.added > 0 && diff.removed > 0 && " "}
+      {diff.removed > 0 && `−${diff.removed}`}
+    </span>
+  );
+}
+
 interface WorktreeRowProps {
   wt: Worktree;
   filterText: string;
@@ -146,38 +221,13 @@ export function WorktreeRow({
   shortcutNumber,
 }: WorktreeRowProps) {
   const id = wtId(wt);
-  // Prefer the live per-worktree fetch over the coarse 5-minute background
-  // poll's `wt.pr_state` — see `resolvePr`, which every "is this merged?"
-  // surface shares so they can't disagree about which value wins.
-  const prByWtId = useStore((s) => s.prByWtId);
-  const prInfo = resolvePr(wt, prByWtId).info;
-  const justMerged = useStore((s) => s.justMergedIds.has(id));
-  const mergeComplete = isMergeComplete(wt.status, prInfo, justMerged);
-  const sessionLabel = useStore((s) => sessionStatus(s, id)?.label);
-  const sessionCls = useStore((s) => sessionStatus(s, id)?.cls);
-  const agent = agentMark(
-    sessionCls && sessionLabel
-      ? { cls: sessionCls, label: sessionLabel }
-      : null,
-    wt.has_resumable_session,
-  );
+  const marks = useWorktreeMarks(wt);
+  const { agent, exitLabel, mergeComplete, conflict } = marks;
   const attention = useStore((s) => wantsAttention(s, id));
   const running = useStore((s) => s.run.get(id)?.running ?? false);
-  const liveChecks = useStore((s) => s.checksByWtId.get(id));
-  const checks: ChecksSummary | null = liveChecks
-    ? summarizeChecks(liveChecks)
-    : (wt.pr_checks ?? null);
   const unread = useStore((s) => s.unreadOutput.has(id) && id !== s.selectedId);
   const removing = useStore((s) => s.removingIds.has(id));
   const resurrected = useStore((s) => s.rowResurrection.has(id));
-  const prMark = rowPrMark(prInfo, checks, mergeComplete);
-  // No PR: the line counts, quietly, so unpushed work still shows.
-  const diff = prMark ? null : rowDiff(wt.status);
-  // A `null` status reads as broken, as it always has in the sidebar
-  // (`deriveLifecycleState`'s "broken"; see `isUnregistered` for the stricter
-  // test other surfaces use): say so where the PR would be.
-  const broken = wt.status === null;
-  const conflict = !mergeComplete && !!wt.status?.conflicts_with_base;
   const rowRef = useRef<HTMLDivElement>(null);
   const anchorRectRef = useRef<DOMRect | null>(null);
   const hover = useHoverIntent();
@@ -232,19 +282,12 @@ export function WorktreeRow({
       {shortcutNumber !== undefined ? (
         <span
           className="inline-flex flex-none size-5.5 items-center justify-center rounded-sm border border-border bg-surface-2 font-mono text-label font-semibold text-primary"
-          title={`Ctrl+${shortcutNumber}`}
+          title={shortcutLabel(String(shortcutNumber))}
         >
           {shortcutNumber}
         </span>
       ) : (
-        <AgentStateMark
-          mark={agent}
-          exitLabel={
-            agent === "exited" && sessionLabel
-              ? `Agent ${sessionLabel}`
-              : undefined
-          }
-        />
+        <AgentStateMark mark={agent} exitLabel={exitLabel} />
       )}
       {pinned ? (
         // A pinned row sits outside its project's group, so it names the
@@ -275,24 +318,7 @@ export function WorktreeRow({
               <AlertTriangle size={13} className="text-warning" />
             </span>
           )}
-          {broken ? (
-            <span title="Not a git repository: safe to remove">
-              <AlertTriangle size={13} className="text-danger" />
-            </span>
-          ) : prMark ? (
-            <PrMark mark={prMark} />
-          ) : (
-            diff && (
-              <span
-                className="font-mono text-label text-muted"
-                title="Lines changed, no PR yet"
-              >
-                {diff.added > 0 && `+${diff.added}`}
-                {diff.added > 0 && diff.removed > 0 && " "}
-                {diff.removed > 0 && `−${diff.removed}`}
-              </span>
-            )
-          )}
+          <WorktreeStateMark marks={marks} />
         </span>
         {/* Swapped in on hover rather than overlaid: two buttons are wider
          * than most status slots, and reserving their width on every row

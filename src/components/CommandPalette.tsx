@@ -1,7 +1,9 @@
 import clsx from "clsx";
 import {
+  Code,
   FolderGit2,
   FolderPlus,
+  Pencil,
   Pin,
   PinOff,
   Play,
@@ -9,7 +11,9 @@ import {
   Search,
   Settings,
   Square,
+  SquareTerminal,
   Ticket,
+  X,
 } from "lucide-react";
 import {
   type KeyboardEvent,
@@ -21,153 +25,195 @@ import {
 import { selectWorktree } from "../lib/actions";
 import { agentButtonLabel, startAgent, stopAgent } from "../lib/agent-actions";
 import { loadAll } from "../lib/data";
+import { openIn, openWithTargets } from "../lib/open-with";
 import { addProject, openNewProjectDialog } from "../lib/projects";
 import { invoke } from "../lib/tauri";
 import { useTicketSource } from "../lib/tickets";
 import { showError } from "../lib/toasts";
-import { togglePin } from "../lib/worktrees";
-import { currentWt, useStore } from "../store";
+import { openDeleteDialog, togglePin } from "../lib/worktrees";
+import { currentWt, useStore, visibleWorktreeIds } from "../store";
 import type { Worktree } from "../types";
 import {
   isUnregistered,
   orderedWorktreeIds,
+  shortcutLabel,
   worktreeTitle,
   wtId,
 } from "../utils";
 import { Highlight } from "./Highlight";
-
-type GlobalActionId =
-  | "settings"
-  | "refresh"
-  | "add-project"
-  | "new-project"
-  | "linear";
-
-type ActionId =
-  | GlobalActionId
-  | "start-agent"
-  | "stop-agent"
-  | "stop-run"
-  | "toggle-pin";
+import {
+  AgentStateMark,
+  useWorktreeMarks,
+  WorktreeStateMark,
+} from "./WorktreeRow";
 
 interface Action {
   kind: "action";
-  id: ActionId;
+  /** Stable React key, unique within the palette. */
+  key: string;
   label: string;
   Icon: typeof Settings;
+  /** A global shortcut that does the same, shown beside the label. */
+  keys?: string[];
+  run: () => void;
 }
 
 type Item = { kind: "worktree"; wt: Worktree } | Action;
 
-/** Global actions the palette offers after the worktree list — kept to ones
- * with no required arguments, so a single Enter is all any of them needs. */
-const ACTIONS: (Omit<Action, "label"> & { id: GlobalActionId })[] = [
-  { kind: "action", id: "settings", Icon: Settings },
-  { kind: "action", id: "refresh", Icon: RefreshCw },
-  { kind: "action", id: "add-project", Icon: FolderPlus },
-  {
-    kind: "action",
-    id: "new-project",
-    Icon: FolderGit2,
-  },
-  {
-    kind: "action",
-    id: "linear",
-    Icon: Ticket,
-  },
-];
-
-/** The actions as the palette lists them, with the ticket action named for the
- * source it would actually open. */
-function actionsFor(ticketLabel: string): Action[] {
-  const labels: Record<GlobalActionId, string> = {
-    settings: "Settings",
-    refresh: "Refresh",
-    "add-project": "Add project",
-    "new-project": "New project",
-    linear: ticketLabel,
-  };
-  return ACTIONS.map((action) => ({ ...action, label: labels[action.id] }));
+interface Section {
+  key: "this" | "worktrees" | "app";
+  label: string;
+  /** Muted text beside the label: the selected worktree's name. */
+  detail?: string;
+  items: Item[];
 }
 
-/** Actions on the selected worktree, so the agent can be started or stopped
- * (and a Run stopped) from any tab, not only from the pane that shows it, and
- * the row pinned without finding it in the sidebar. Process actions are
+/** App-wide actions — kept to ones with no required arguments, so a single
+ * Enter is all any of them needs. The ticket action is named for the source
+ * it would actually open. */
+function appActions(ticketLabel: string): Action[] {
+  return [
+    {
+      kind: "action",
+      key: "settings",
+      label: "Settings",
+      Icon: Settings,
+      keys: [shortcutLabel(",")],
+      run: () => useStore.setState({ settingsOpen: true }),
+    },
+    {
+      kind: "action",
+      key: "ticket",
+      label: ticketLabel,
+      Icon: Ticket,
+      run: () => useStore.setState({ linearDialogOpen: true }),
+    },
+    {
+      kind: "action",
+      key: "add-project",
+      label: "Add project",
+      Icon: FolderPlus,
+      run: () => void addProject(),
+    },
+    {
+      kind: "action",
+      key: "new-project",
+      label: "New project",
+      Icon: FolderGit2,
+      run: openNewProjectDialog,
+    },
+    {
+      kind: "action",
+      key: "refresh",
+      label: "Refresh",
+      Icon: RefreshCw,
+      run: () => void loadAll(),
+    },
+  ];
+}
+
+/** Actions on the selected worktree, so it can be worked on from any tab, not
+ * only from the pane or row that shows each control. Process actions are
  * offered only when they'd do something: Stop while running, Start while
- * not, nothing for a folder with no git worktree to run in. Pin/Unpin is
- * offered for any selected worktree, a broken folder included, as the row's
- * own pin button is.
+ * not, nothing for a folder with no git worktree to run in (nor Rename, which
+ * renames its branch). Pin, Open and Remove are offered for a broken folder
+ * too, as its sidebar row offers them.
  *
- * Pure: the facts come in as booleans the palette subscribes to, so the offer
+ * Pure: the facts come in as values the palette subscribes to, so the offer
  * moves while the palette is open (an agent that starts or exits under it)
  * instead of being a snapshot from when it opened. */
 function worktreeActions(
   wt: Worktree | null | undefined,
-  procs: {
+  facts: {
     agentRunning: boolean;
     agentStarting: boolean;
     runRunning: boolean;
     pinned: boolean;
+    openTargets: ReturnType<typeof openWithTargets>;
   },
 ): Action[] {
   if (!wt) return [];
-  const pin: Action = {
-    kind: "action",
-    id: "toggle-pin",
-    label: procs.pinned ? "Unpin worktree" : "Pin worktree",
-    Icon: procs.pinned ? PinOff : Pin,
-  };
-  if (isUnregistered(wt)) return [pin];
+  const id = wtId(wt);
+  const broken = isUnregistered(wt);
   const out: Action[] = [];
-  if (procs.agentRunning) {
+  if (!broken) {
+    if (facts.agentRunning) {
+      out.push({
+        kind: "action",
+        key: "stop-agent",
+        label: "Stop agent",
+        Icon: Square,
+        run: () => void stopAgent(id),
+      });
+    } else if (!facts.agentStarting) {
+      out.push({
+        kind: "action",
+        key: "start-agent",
+        label: agentButtonLabel(wt),
+        Icon: Play,
+        run: () => void startAgent(wt),
+      });
+    }
+    if (facts.runRunning) {
+      out.push({
+        kind: "action",
+        key: "stop-run",
+        label: "Stop run",
+        Icon: Square,
+        run: () =>
+          invoke("stop_run", { key: id }).catch((err) =>
+            showError(`Run wouldn't stop: ${err}`),
+          ),
+      });
+    }
+  }
+  out.push({
+    kind: "action",
+    key: "toggle-pin",
+    label: facts.pinned ? "Unpin worktree" : "Pin worktree",
+    Icon: facts.pinned ? PinOff : Pin,
+    run: () => togglePin(id),
+  });
+  if (!broken) {
     out.push({
       kind: "action",
-      id: "stop-agent",
-      label: "Stop agent",
-      Icon: Square,
-    });
-  } else if (!procs.agentStarting) {
-    out.push({
-      kind: "action",
-      id: "start-agent",
-      label: agentButtonLabel(wt),
-      Icon: Play,
+      key: "rename",
+      label: "Rename worktree…",
+      Icon: Pencil,
+      run: () => useStore.setState({ renameTarget: wt }),
     });
   }
-  if (procs.runRunning) {
+  const { editor, terminal } = facts.openTargets;
+  if (editor) {
     out.push({
       kind: "action",
-      id: "stop-run",
-      label: "Stop run",
-      Icon: Square,
+      key: "open-editor",
+      label: `Open in ${editor.label}`,
+      Icon: Code,
+      run: () => openIn(wt, editor, "editor"),
     });
   }
-  out.push(pin);
+  if (terminal) {
+    out.push({
+      kind: "action",
+      key: "open-terminal",
+      label: `Open in ${terminal.label}`,
+      Icon: SquareTerminal,
+      run: () => openIn(wt, terminal, "terminal"),
+    });
+  }
+  out.push({
+    kind: "action",
+    key: "remove",
+    label: "Remove worktree…",
+    Icon: X,
+    run: () => openDeleteDialog(wt),
+  });
   return out;
 }
 
 function close(): void {
   useStore.setState({ paletteOpen: false });
-}
-
-function runAction(id: ActionId): void {
-  const wt = currentWt(useStore.getState());
-  if (id === "start-agent") {
-    if (wt) void startAgent(wt);
-  } else if (id === "stop-agent") {
-    if (wt) void stopAgent(wtId(wt));
-  } else if (id === "stop-run") {
-    if (wt)
-      invoke("stop_run", { key: wtId(wt) }).catch((err) =>
-        showError(`Run wouldn't stop: ${err}`),
-      );
-  } else if (id === "toggle-pin") {
-    if (wt) togglePin(wtId(wt));
-  } else if (id === "settings") useStore.setState({ settingsOpen: true });
-  else if (id === "refresh") loadAll();
-  else if (id === "add-project") void addProject();
-  else if (id === "new-project") openNewProjectDialog();
-  else if (id === "linear") useStore.setState({ linearDialogOpen: true });
 }
 
 /** Match the same fields the sidebar filter does, so palette behavior doesn't
@@ -182,9 +228,70 @@ function matchesWorktree(wt: Worktree, q: string): boolean {
   );
 }
 
-/** Type-ahead command palette (Ctrl/Cmd+K): jump to any worktree or fire a
- * small set of global actions. Opened/closed via `paletteOpen` in the store,
- * so the global shortcut hook and any button can drive it without owning its
+/** One worktree row: the same agent mark, PR or line counts, and pin as its
+ * sidebar row, so the palette reads like the sidebar it jumps around. */
+function PaletteWorktreeRow({
+  wt,
+  needle,
+  pinned,
+  shortcut,
+}: {
+  wt: Worktree;
+  needle: string;
+  pinned: boolean;
+  shortcut: number | undefined;
+}) {
+  const marks = useWorktreeMarks(wt);
+  return (
+    <>
+      <AgentStateMark mark={marks.agent} exitLabel={marks.exitLabel} />
+      <span className="flex min-w-0 flex-1 items-baseline gap-2">
+        <span className="min-w-0 truncate text-body font-medium">
+          <Highlight text={worktreeTitle(wt)} needle={needle} />
+        </span>
+        <span className="shrink-0 text-label text-muted">
+          <Highlight text={wt.project} needle={needle} />
+        </span>
+        {pinned && (
+          <Pin
+            size={11}
+            className="shrink-0 self-center text-muted"
+            aria-label="Pinned"
+          />
+        )}
+      </span>
+      <span className="flex shrink-0 items-center gap-2">
+        <WorktreeStateMark marks={marks} />
+        {shortcut !== undefined && (
+          <Keys keys={[shortcutLabel(String(shortcut))]} />
+        )}
+      </span>
+    </>
+  );
+}
+
+function Keys({ keys }: { keys: string[] }) {
+  return (
+    <span className="flex items-center gap-1">
+      {keys.map((k) => (
+        <kbd
+          key={k}
+          className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-sm border border-border bg-bg px-1 font-mono text-label text-muted"
+        >
+          {k}
+        </kbd>
+      ))}
+    </span>
+  );
+}
+
+/** Type-ahead command palette (Ctrl/Cmd+K): jump to any worktree or act on
+ * one. Three sections: the selected worktree's actions, every worktree (in
+ * sidebar order), and app-wide actions. With nothing typed the selected
+ * worktree's actions lead, since they're the reason to open the palette from
+ * a tab that doesn't show them; once you type, worktrees lead, since a query
+ * is most often a jump. Opened/closed via `paletteOpen` in the store, so the
+ * global shortcut hook and any button can drive it without owning its
  * query/highlight state (which resets on each open). */
 export function CommandPalette() {
   const open = useStore((s) => s.paletteOpen);
@@ -192,10 +299,10 @@ export function CommandPalette() {
   const projects = useStore((s) => s.projects);
   const projectOrder = useStore((s) => s.settings.project_order);
   const pinnedOrder = useStore((s) => s.settings.pinned_worktrees);
-  // The selected worktree and the three facts its actions read, each as a
-  // boolean: the `run` map is replaced on every streamed output chunk, so
-  // subscribing to the map would rebuild the whole list per chunk to read one
-  // flag. A boolean only changes when the answer does.
+  // The selected worktree and the facts its actions read, each as a boolean:
+  // the `run` map is replaced on every streamed output chunk, so subscribing
+  // to the map would rebuild the whole list per chunk to read one flag. A
+  // boolean only changes when the answer does.
   const selected = useStore((s) => (s.paletteOpen ? currentWt(s) : null));
   const selectedId = selected ? wtId(selected) : null;
   const agentRunning = useStore(
@@ -208,10 +315,21 @@ export function CommandPalette() {
     (s) => !!selectedId && !!s.run.get(selectedId)?.running,
   );
   const pinned = !!selectedId && pinnedOrder.includes(selectedId);
+  const editorCommand = useStore((s) => s.settings.editor_command);
+  const terminalCommand = useStore((s) => s.settings.terminal_command);
+  const openWithEditor = useStore((s) => s.settings.open_with_editor);
+  const openWithTerminal = useStore((s) => s.settings.open_with_terminal);
+  // `Ctrl+1–9` follows the sidebar's *visible* rows (its filter included),
+  // which can differ from the palette's full list — so the numbers come from
+  // the same source as the shortcut, not from the row's position here.
+  // Joined to a string so the selector's result compares by value.
+  const shortcutIds = useStore((s) =>
+    visibleWorktreeIds(s).slice(0, 9).join("\n"),
+  );
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLUListElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   const q = query.trim().toLowerCase();
 
@@ -222,7 +340,7 @@ export function CommandPalette() {
       : source.kind === "linear"
         ? "Attach Linear ticket"
         : "Attach ticket";
-  const items = useMemo<Item[]>(() => {
+  const sections = useMemo<Section[]>(() => {
     // Flatten worktrees into the same order the sidebar renders (pinned,
     // then custom project order, then the worktrees array order within each
     // project).
@@ -238,21 +356,40 @@ export function CommandPalette() {
     for (const wt of worktrees) {
       if (!flat.includes(wt)) flat.push(wt);
     }
-    const matchedWorktrees = flat
-      .filter((wt) => matchesWorktree(wt, q))
-      .map((wt) => ({ kind: "worktree", wt }) as const);
-    // The selected worktree's own actions lead the global ones: they're the
-    // reason to reach for the palette from a tab that doesn't show them.
-    const matchedActions = [
-      ...worktreeActions(selected, {
+    const matches = (a: Action) => a.label.toLowerCase().includes(q);
+    const openTargets = openWithTargets({
+      editor_command: editorCommand,
+      terminal_command: terminalCommand,
+      open_with_editor: openWithEditor,
+      open_with_terminal: openWithTerminal,
+    });
+    const own: Section = {
+      key: "this",
+      label: "This worktree",
+      detail: selected ? worktreeTitle(selected) : undefined,
+      items: worktreeActions(selected, {
         agentRunning,
         agentStarting,
         runRunning,
         pinned,
-      }),
-      ...actionsFor(ticketLabel),
-    ].filter((action) => action.label.toLowerCase().includes(q));
-    return [...matchedWorktrees, ...matchedActions];
+        openTargets,
+      }).filter(matches),
+    };
+    const jump: Section = {
+      key: "worktrees",
+      label: "Worktrees",
+      items: flat
+        .filter((wt) => matchesWorktree(wt, q))
+        .map((wt) => ({ kind: "worktree", wt }) as const),
+    };
+    const app: Section = {
+      key: "app",
+      label: "App",
+      items: appActions(ticketLabel).filter(matches),
+    };
+    return (q ? [jump, own, app] : [own, jump, app]).filter(
+      (sec) => sec.items.length > 0,
+    );
   }, [
     worktrees,
     projects,
@@ -265,7 +402,25 @@ export function CommandPalette() {
     agentStarting,
     runRunning,
     pinned,
+    editorCommand,
+    terminalCommand,
+    openWithEditor,
+    openWithTerminal,
   ]);
+  const items = sections.flatMap((sec) => sec.items);
+  // Where each section starts in `items`, for Tab / Shift+Tab.
+  const sectionStarts: number[] = [];
+  let offset = 0;
+  for (const sec of sections) {
+    sectionStarts.push(offset);
+    offset += sec.items.length;
+  }
+  const shortcuts = new Map(
+    shortcutIds
+      .split("\n")
+      .filter(Boolean)
+      .map((id, i) => [id, i + 1]),
+  );
 
   // Reset the query/highlight and focus the input each time the palette opens.
   useEffect(() => {
@@ -276,8 +431,9 @@ export function CommandPalette() {
   }, [open]);
 
   // Keep the highlighted row in view while arrowing through the list. Only the
-  // item rows carry a `data-active` attribute (the "No matches." placeholder
-  // doesn't), so `rows[activeIndex]` maps 1:1 onto `items`.
+  // item rows carry a `data-active` attribute (section headings and the "No
+  // matches." placeholder don't), so `rows[activeIndex]` maps 1:1 onto
+  // `items`.
   useEffect(() => {
     if (!open) return;
     const rows = listRef.current?.querySelectorAll("[data-active]");
@@ -287,9 +443,11 @@ export function CommandPalette() {
   if (!open) return null;
 
   function select(item: Item): void {
-    if (item.kind === "worktree") selectWorktree(wtId(item.wt));
-    else runAction(item.id);
+    // Close first: an action that opens a dialog (Rename, Remove) or Settings
+    // shouldn't have the palette's backdrop over it, even for a frame.
     close();
+    if (item.kind === "worktree") selectWorktree(wtId(item.wt));
+    else item.run();
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLInputElement>): void {
@@ -299,6 +457,17 @@ export function CommandPalette() {
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setActiveIndex((i) => Math.max(i - 1, 0));
+    } else if (e.key === "Tab") {
+      // Jump between sections, wrapping; focus stays in the input.
+      e.preventDefault();
+      if (sectionStarts.length === 0) return;
+      let current = 0;
+      for (const [i, start] of sectionStarts.entries()) {
+        if (start <= activeIndex) current = i;
+      }
+      const n = sectionStarts.length;
+      const next = (current + (e.shiftKey ? n - 1 : 1)) % n;
+      setActiveIndex(sectionStarts[next]);
     } else if (e.key === "Enter") {
       e.preventDefault();
       const item = items[Math.min(activeIndex, items.length - 1)];
@@ -314,14 +483,14 @@ export function CommandPalette() {
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the backdrop is a click-outside-to-close target, not a focusable control — the dialog inside it carries the real role
     <div
-      className="fixed inset-0 z-50 flex justify-center bg-black/40 pt-24"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 pt-24"
       onMouseDown={close}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
-        className="flex max-h-[70vh] w-[min(560px,90vw)] flex-col overflow-hidden rounded-md border border-border bg-surface text-text shadow-lg"
+        className="flex max-h-[70vh] w-[min(560px,90vw)] flex-col overflow-hidden rounded-md border border-border bg-surface text-text"
         onMouseDown={(e) => e.stopPropagation()}
       >
         {/* `py-1.5` (with a matching reduced input padding) leaves room for
@@ -332,7 +501,8 @@ export function CommandPalette() {
           <input
             ref={inputRef}
             type="text"
-            placeholder="Jump to a worktree…"
+            placeholder="Jump to a worktree or run a command"
+            aria-label="Jump to a worktree or run a command"
             autoComplete="off"
             spellCheck={false}
             className="w-full bg-transparent py-1 text-body text-text placeholder:text-muted focus:outline-none"
@@ -346,59 +516,83 @@ export function CommandPalette() {
             onKeyDown={onKeyDown}
           />
         </div>
-        <ul ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-1.5">
+        <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {items.length === 0 && (
-            <li className="px-2 py-2 text-sub text-muted">No matches.</li>
+            <p className="m-0 px-2 py-2 text-sub text-muted">No matches.</p>
           )}
-          {items.map((item, i) => {
-            const isActive = i === activeIndex;
-            if (item.kind === "worktree") {
-              const wt = item.wt;
-              return (
-                <li key={wtId(wt)} data-active={isActive}>
-                  <button
-                    type="button"
-                    className={clsx(
-                      "flex w-full cursor-pointer items-baseline gap-2 rounded-sm px-2 py-2 text-left",
-                      isActive ? "bg-surface-2" : "bg-transparent",
-                    )}
-                    onMouseEnter={() => setActiveIndex(i)}
-                    onClick={() => select(item)}
-                  >
-                    <span className="shrink-0 text-label text-muted">
-                      <Highlight text={wt.project} needle={q} />
-                    </span>
-                    <span className="min-w-0 truncate text-body font-semibold">
-                      <Highlight text={worktreeTitle(wt)} needle={q} />
-                    </span>
-                  </button>
-                </li>
-              );
-            }
-            return (
-              <li key={item.id} data-active={isActive}>
-                <button
-                  type="button"
-                  className={clsx(
-                    "flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-2 text-left",
-                    isActive ? "bg-surface-2" : "bg-transparent",
-                  )}
-                  onMouseEnter={() => setActiveIndex(i)}
-                  onClick={() => select(item)}
-                >
-                  <item.Icon size={14} className="shrink-0 text-muted" />
-                  <span className="text-body">
-                    <Highlight text={item.label} needle={q} />
+          {sections.map((sec, secIndex) => (
+            <section key={sec.key} aria-labelledby={`palette-${sec.key}`}>
+              <h3 className="m-0 flex items-baseline gap-2 px-2 pt-2 pb-1 text-label font-semibold uppercase tracking-wide text-muted">
+                {/* The section is named by its label alone: the worktree
+                 * name beside it is a reminder, not part of the name. */}
+                <span id={`palette-${sec.key}`}>{sec.label}</span>
+                {sec.detail && (
+                  <span className="min-w-0 truncate font-normal normal-case tracking-normal">
+                    {sec.detail}
                   </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-        <div className="flex items-center gap-3 border-t border-border px-3 py-1.5 text-label text-muted">
-          <span>↑↓ navigate</span>
-          <span>↵ open</span>
-          <span>esc close</span>
+                )}
+              </h3>
+              <ul className="m-0 list-none p-0">
+                {sec.items.map((item, n) => {
+                  const i = sectionStarts[secIndex] + n;
+                  const isActive = i === activeIndex;
+                  return (
+                    <li
+                      key={item.kind === "worktree" ? wtId(item.wt) : item.key}
+                      data-active={isActive}
+                    >
+                      <button
+                        type="button"
+                        className={clsx(
+                          "flex w-full cursor-pointer items-center gap-2.5 rounded-sm px-2 py-1.5 text-left",
+                          isActive ? "bg-surface-2" : "bg-transparent",
+                        )}
+                        onMouseEnter={() => setActiveIndex(i)}
+                        onClick={() => select(item)}
+                      >
+                        {item.kind === "worktree" ? (
+                          <PaletteWorktreeRow
+                            wt={item.wt}
+                            needle={q}
+                            pinned={pinnedOrder.includes(wtId(item.wt))}
+                            shortcut={shortcuts.get(wtId(item.wt))}
+                          />
+                        ) : (
+                          <>
+                            <span className="inline-flex size-5.5 shrink-0 items-center justify-center text-muted">
+                              <item.Icon size={14} />
+                            </span>
+                            <span className="min-w-0 flex-1 truncate text-body">
+                              <Highlight text={item.label} needle={q} />
+                            </span>
+                            {item.keys && <Keys keys={item.keys} />}
+                          </>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ))}
+        </div>
+        <div className="flex items-center gap-3.5 border-t border-border px-3 py-1.5 text-label text-muted">
+          <span className="flex items-center gap-1.5">
+            <Keys keys={["↑", "↓"]} />
+            move
+          </span>
+          <span className="flex items-center gap-1.5">
+            <Keys keys={["↵"]} />
+            open
+          </span>
+          <span className="flex items-center gap-1.5">
+            <Keys keys={["⇥"]} />
+            next section
+          </span>
+          <span className="flex items-center gap-1.5">
+            <Keys keys={["esc"]} />
+            close
+          </span>
         </div>
       </div>
     </div>

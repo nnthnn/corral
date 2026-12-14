@@ -561,3 +561,13 @@ export function rowPrMark(
   if (prInfo.is_draft) return { number, tone: "draft" };
   return { number, tone: "open" };
 }
+
+/** A global shortcut as the platform writes it: `⌘1` on macOS, `Ctrl+1`
+ * elsewhere (`useGlobalShortcuts` takes either modifier). */
+export function shortcutLabel(key: string): string {
+  const platform =
+    typeof navigator === "undefined"
+      ? ""
+      : `${navigator.platform} ${navigator.userAgent}`;
+  return /Mac|iPhone|iPad/.test(platform) ? `⌘${key}` : `Ctrl+${key}`;
+}

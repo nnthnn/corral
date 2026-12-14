@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
@@ -19,7 +19,8 @@ const wt = (feature: string, title: string): Worktree => ({
   title,
 });
 
-const input = () => screen.getByPlaceholderText("Jump to a worktree…");
+const input = () =>
+  screen.getByPlaceholderText("Jump to a worktree or run a command");
 
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
@@ -30,7 +31,7 @@ describe("CommandPalette", () => {
   it("renders nothing while closed", () => {
     render(<CommandPalette />);
     expect(
-      screen.queryByPlaceholderText("Jump to a worktree…"),
+      screen.queryByPlaceholderText("Jump to a worktree or run a command"),
     ).not.toBeInTheDocument();
   });
 
@@ -262,12 +263,124 @@ describe("CommandPalette", () => {
         useStore.setState({ paletteOpen: true });
       });
       fireEvent.change(input(), { target: { value: "" } });
-      const rows = screen
+      const rows = within(screen.getByRole("region", { name: "Worktrees" }))
         .getAllByRole("listitem")
         .map((el) => el.textContent ?? "");
       expect(rows[0]).toContain("Bravo");
       expect(rows[1]).toContain("Alpha");
       expect(screen.getByText("Unpin worktree")).toBeInTheDocument();
+    });
+
+    it("leads with this worktree's actions, and with worktrees once you type", () => {
+      useStore.setState({
+        paletteOpen: true,
+        projects: ["corral"],
+        worktrees: [wt("a", "Alpha"), wt("b", "Bravo")],
+        selectedId: "corral/b",
+      });
+      render(<CommandPalette />);
+      const sections = () =>
+        screen
+          .getAllByRole("region")
+          .map((r) => r.getAttribute("aria-labelledby"));
+      expect(sections()).toEqual([
+        "palette-this",
+        "palette-worktrees",
+        "palette-app",
+      ]);
+      // Named by its label; the worktree's name sits beside it.
+      expect(
+        screen.getByRole("region", { name: "This worktree" }),
+      ).toHaveTextContent("Bravo");
+      fireEvent.change(input(), { target: { value: "a" } });
+      expect(sections()[0]).toBe("palette-worktrees");
+    });
+
+    it("Tab jumps to the next section's first row", () => {
+      useStore.setState({
+        paletteOpen: true,
+        projects: ["corral"],
+        worktrees: [wt("a", "Alpha"), wt("b", "Bravo")],
+        selectedId: "corral/b",
+      });
+      render(<CommandPalette />);
+      fireEvent.keyDown(input(), { key: "Tab" });
+      fireEvent.keyDown(input(), { key: "Enter" });
+      // The Worktrees section's first row, not another of Bravo's actions.
+      expect(useStore.getState().selectedId).toBe("corral/a");
+    });
+
+    it("renames, removes and opens the selected worktree", () => {
+      const bravo = wt("b", "Bravo");
+      const setup = () => {
+        useStore.setState({
+          paletteOpen: true,
+          projects: ["corral"],
+          worktrees: [bravo],
+          selectedId: "corral/b",
+        });
+      };
+      setup();
+      const { unmount } = render(<CommandPalette />);
+      fireEvent.change(input(), { target: { value: "rename" } });
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect(useStore.getState().renameTarget).toBe(bravo);
+      expect(useStore.getState().paletteOpen).toBe(false);
+
+      act(setup);
+      fireEvent.change(input(), { target: { value: "remove" } });
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect(useStore.getState().deleteTarget).toBe(bravo);
+
+      act(setup);
+      fireEvent.change(input(), { target: { value: "open in" } });
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect(invoke).toHaveBeenCalledWith(
+        "open_in_zed",
+        expect.objectContaining({ path: bravo.path }),
+      );
+      unmount();
+    });
+
+    it("offers a broken folder only what works without git", () => {
+      useStore.setState({
+        paletteOpen: true,
+        projects: ["corral"],
+        worktrees: [
+          { ...wt("b", "Bravo"), status_error: "not a git repository" },
+        ],
+        selectedId: "corral/b",
+      });
+      render(<CommandPalette />);
+      const own = within(screen.getByRole("region", { name: "This worktree" }));
+      expect(own.queryByText(/Start agent|Rename/)).toBeNull();
+      expect(own.getByText("Pin worktree")).toBeInTheDocument();
+      expect(own.getByText("Remove worktree…")).toBeInTheDocument();
+    });
+
+    it("shows each worktree's Ctrl+N from the sidebar's visible order", () => {
+      useStore.setState({
+        paletteOpen: true,
+        projects: ["corral"],
+        worktrees: [wt("a", "Alpha"), wt("b", "Bravo")],
+        // The sidebar shows only Bravo, so it's Ctrl+1 and Alpha has none.
+        filterText: "bravo",
+      });
+      render(<CommandPalette />);
+      const rows = within(screen.getByRole("region", { name: "Worktrees" }))
+        .getAllByRole("listitem")
+        .map((el) => el.textContent ?? "");
+      expect(rows[0]).not.toMatch(/\d$/);
+      expect(rows[1]).toMatch(/Ctrl\+1$/);
+    });
+
+    it("shows Settings' shortcut on its row", () => {
+      useStore.setState({ paletteOpen: true });
+      render(<CommandPalette />);
+      const app = within(screen.getByRole("region", { name: "App" }));
+      expect(app.getByText("Settings").closest("button")).toHaveTextContent(
+        /Settings(Ctrl\+|⌘),$/,
+      );
     });
 
     it("offers nothing to run with no worktree selected", () => {
