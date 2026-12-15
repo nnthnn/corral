@@ -306,6 +306,12 @@ describe("openFileTouched", () => {
     expect(openFileTouched("src/a.ts", ["src/b.ts"], true)).toBe(true);
   });
 
+  it("matches despite a case mismatch or a leading ./", () => {
+    expect(openFileTouched("src/A.ts", ["src/a.ts"], false)).toBe(true);
+    expect(openFileTouched("src/a.ts", ["./src/a.ts"], false)).toBe(true);
+    expect(openFileTouched("./src/a.ts", ["src/a.ts"], false)).toBe(true);
+  });
+
   it("is true when the payload carries no path list at all", () => {
     // Older backend: fall back to the old always-reload behavior.
     expect(openFileTouched("src/a.ts", undefined, false)).toBe(true);

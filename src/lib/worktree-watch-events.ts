@@ -52,6 +52,17 @@ export async function initWorktreeWatch(): Promise<void> {
   });
 }
 
+/** Normalize a repo-relative path for comparison: drop `./` prefixes and
+ * compare case-insensitively. The backend and the open file can spell the
+ * same path differently (a `./`-prefixed path from a tool, a case mismatch on
+ * a case-insensitive filesystem like macOS/APFS). Matching case-insensitively
+ * on a case-sensitive filesystem can only over-match — a spurious reload of
+ * the open file, harmless — never miss a real change. */
+function samePath(a: string, b: string): boolean {
+  const strip = (p: string) => p.replace(/^(\.\/)+/, "").toLowerCase();
+  return strip(a) === strip(b);
+}
+
 /** Whether a watcher burst touched the open file: its path is among the
  * burst's changed paths, or git metadata changed (a commit/checkout moves
  * what the file's diff is against). A burst with no path list at all (an
@@ -66,7 +77,7 @@ export function openFileTouched(
   // An absent list is an older backend (see `WorktreeChangedPayload.paths`);
   // an empty list is a git-only burst that touched no working-tree path.
   if (paths === undefined) return true;
-  return paths.includes(path);
+  return paths.some((p) => samePath(p, path));
 }
 
 /** Commits (unlike ordinary file edits) also change a worktree's
