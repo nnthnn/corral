@@ -5,6 +5,29 @@ import { findOwnsEscape } from "../lib/find";
 import { toggleSetting } from "../lib/settings";
 import { useStore, visibleWorktreeIds, worktreeTabIds } from "../store";
 
+/** Whether `target` is a text-entry surface (input/textarea/select or
+ * contenteditable), i.e. a field where the user is typing and a shortcut
+ * shouldn't swallow the chord. */
+function isTypingIntoField(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target instanceof HTMLInputElement) {
+    return ![
+      "button",
+      "submit",
+      "reset",
+      "checkbox",
+      "radio",
+      "range",
+      "file",
+      "color",
+    ].includes(target.type);
+  }
+  return (
+    target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement
+  );
+}
+
 /**
  * Ctrl/⌘ + 1–9 jumps to the Nth worktree in the sidebar; Ctrl/⌘ + [ / ]
  * steps to the prev/next worktree (wrapping around the ends). Ctrl/⌘ + Tab /
@@ -30,6 +53,10 @@ function handleShortcut(e: KeyboardEvent): void {
   }
 
   if (e.shiftKey && e.key.toLowerCase() === "d") {
+    // A diagnostic file write, not a navigation key: leave it to the focused
+    // field/dialog instead of swallowing the chord (Settings search, the
+    // file find bar, a rename input…) and writing a dump from there.
+    if (isTypingIntoField(e.target)) return;
     e.preventDefault();
     // Key repeat on a held chord would write a dump per repeat tick.
     if (!e.repeat) void s.sessionMgr?.dumpActive();

@@ -37,6 +37,12 @@ export interface SessionInfo {
   killed: boolean;
   waiting: boolean;
   last_summary: string | null;
+  /** Identifies this one backend PTY spawn of the worktree key (monotonic
+   * per key; a replacement gets a higher number — see `start_session`).
+   * Present on every `session-output` / `session-exit` event and on
+   * `attach_session`'s `info`. Absent in tests / older backends, where all
+   * events are treated as belonging to the session being tracked. */
+  session_seq?: number;
 }
 
 export interface Attach {
@@ -83,6 +89,8 @@ function isForeignTextEntryFocused(termsEl: HTMLElement): boolean {
 
 interface OutputEvent {
   id: string;
+  /** The spawn that produced these bytes (see `SessionInfo.session_seq`). */
+  session_seq?: number;
   /** Base64-encoded PTY bytes (see `base64_bytes` in the backend) — decoded
    * via [`decodeBase64`] before writing to the terminal. */
   data: string;
@@ -90,6 +98,8 @@ interface OutputEvent {
 
 interface ExitEvent {
   id: string;
+  /** The spawn that exited (see `SessionInfo.session_seq`). */
+  session_seq?: number;
   code: number | null;
   killed: boolean;
   /** True when this was a `--resume` attempt and claude exited because the
@@ -287,6 +297,21 @@ function bufferLines(term: Terminal): {
   return { viewport: [active.viewportY, active.baseY], lines };
 }
 
+/** Per-worktree-id live-output bookkeeping — see `SessionManager.live`. */
+interface LiveStream {
+  /** The backend session_seq this bookkeeping belongs to; `undefined` until
+   * the first identified event or attach (`session_seq` is absent only in
+   * tests and older backends). */
+  seq?: number;
+  received: number;
+  skip: number;
+  carry: Uint8Array | null;
+}
+
+function freshStream(seq?: number): LiveStream {
+  return { seq, received: 0, skip: 0, carry: null };
+}
+
 interface TermEntry {
   term: Terminal;
   fit: FitAddon;
@@ -357,17 +382,17 @@ export class SessionManager {
   /** Sequence number of the last `session-output` event seen, recorded with
    * each write in the debug log. */
   private debugSeq = 0;
-  /** Total raw output bytes received per session (all `session-output`
-   * events). Compared against `Attach.total_output` in `createTerminal` to
-   * find bytes the attach snapshot already contains whose events are still in
-   * flight to this webview. */
-  private receivedBytes = new Map<string, number>();
-  /** Bytes to drop from the front of a session's incoming output stream: the
-   * in-flight events of an attach snapshot (see `createTerminal`). */
-  private skipIncoming = new Map<string, number>();
-  /** Incomplete UTF-8 tail parked per session until the next chunk finishes
-   * the character (see [`splitUtf8Tail`]). */
-  private utf8Carry = new Map<string, Uint8Array>();
+  /** Live-output bookkeeping for the spawn currently being received for each
+   * worktree id, reset when a new spawn replaces the old one (see
+   * [`trackSession`]). `received` counts raw output bytes received from that
+   * spawn (all `session-output` events) and is compared against
+   * `Attach.total_output` in `createTerminal` to find bytes the attach
+   * snapshot already contains whose events are still in flight to this
+   * webview; `skip` is the number of bytes still to drop from the front of
+   * its incoming stream (in-flight events of an attach snapshot); `carry` is
+   * an incomplete UTF-8 tail parked until the next chunk finishes the
+   * character (see [`splitUtf8Tail`]). */
+  private live = new Map<string, LiveStream>();
   /** Rolling tail of each session's decoded output, kept just long enough to
    * catch a known error marker split across PTY chunks (see
    * [`checkOpencode2Hint`]). */
@@ -438,23 +463,24 @@ export class SessionManager {
     window.addEventListener("resize", () => this.fitActive());
 
     listen<OutputEvent>("session-output", (e) => {
+      // Bytes from a spawn that has been replaced (or not yet seen, when
+      // this webview attached to a newer one) are dropped whole: they are
+      // not part of the stream on screen, and counting them would break the
+      // attach overlap arithmetic.
+      if (!this.acceptsEvent(e.payload.id, e.payload.session_seq)) return;
       this.clearRestartOverlay(e.payload.id);
       const entry = this.entries.get(e.payload.id);
+      const stream = this.live.get(e.payload.id) ?? freshStream();
+      this.live.set(e.payload.id, stream);
       let rawBytes = decodeBase64(e.payload.data);
-      this.receivedBytes.set(
-        e.payload.id,
-        (this.receivedBytes.get(e.payload.id) ?? 0) + rawBytes.length,
-      );
-      const skip = this.skipIncoming.get(e.payload.id) ?? 0;
-      if (skip > 0) {
-        const drop = Math.min(skip, rawBytes.length);
+      stream.received += rawBytes.length;
+      if (stream.skip > 0) {
+        const drop = Math.min(stream.skip, rawBytes.length);
         rawBytes = rawBytes.subarray(drop);
-        const rest = skip - drop;
-        if (rest > 0) this.skipIncoming.set(e.payload.id, rest);
-        else this.skipIncoming.delete(e.payload.id);
+        stream.skip -= drop;
       }
       let bytes = rawBytes;
-      const carry = this.utf8Carry.get(e.payload.id);
+      const carry = stream.carry;
       if (carry) {
         const joined = new Uint8Array(carry.length + bytes.length);
         joined.set(carry, 0);
@@ -462,8 +488,7 @@ export class SessionManager {
         bytes = joined;
       }
       const split = splitUtf8Tail(bytes);
-      if (split.tail.length > 0) this.utf8Carry.set(e.payload.id, split.tail);
-      else this.utf8Carry.delete(e.payload.id);
+      stream.carry = split.tail.length > 0 ? split.tail : null;
       bytes = split.complete;
       const seq = ++this.debugSeq;
       this.debugEvent(
@@ -526,6 +551,19 @@ export class SessionManager {
       // state synchronously to guard against double-starting — calling
       // them first would see a stale `running: true` and silently no-op.
       this.onExit?.(e.payload.id, e.payload.code, e.payload.killed);
+
+      // A spawn that has already been replaced by a newer one (its exit
+      // racing the replacement's start) must not write "[agent exited]" into
+      // the replacement's terminal. Its byte bookkeeping is reset by
+      // `trackSession` when the replacement is attached or started.
+      if (!this.isCurrentSpawn(e.payload.id, e.payload.session_seq)) return;
+      // Whatever multi-byte tail the exiting spawn left parked belongs to
+      // its stream, not the next session's first chunk.
+      const stream = this.live.get(e.payload.id);
+      if (stream) {
+        stream.carry = null;
+        stream.skip = 0;
+      }
 
       const entry = this.entries.get(e.payload.id);
       if (entry) {
@@ -764,6 +802,21 @@ export class SessionManager {
     entry.resizeReannounced = false;
   }
 
+  /** Call once `start_session` resolves for `id` — the backend has just
+   * replaced whatever session `id` had. Starts the live-output bookkeeping
+   * over at the new spawn's `session_seq` (so a `show()` attach that races
+   * the next event uses the right baseline), and drops anything still parked
+   * or half-processed from the previous spawn: a UTF-8 carry, pending skip
+   * bytes, output deferred while the old session was attaching, and the
+   * old session's deferred exit marker. The terminal itself (and the old
+   * session's output already on screen) stays; the new session's output
+   * paints over the top of it. An attach already in flight is ignored by
+   * `createTerminal` when its reply names the old spawn. */
+  trackSession(id: string, seq?: number) {
+    this.resetStream(id, seq);
+    this.deferredOutput.delete(id);
+  }
+
   /** Make `id`'s terminal the visible one, creating + attaching if needed. */
   async show(id: string) {
     // Flip visibility *before* awaiting the attach below. `createTerminal`
@@ -835,6 +888,40 @@ export class SessionManager {
     else this.deferredOutput.set(id, [bytes]);
   }
 
+  /** Whether an event stamped `seq` belongs to the spawn currently tracked
+   * for `id`. Events without a `seq`, and ids with no tracked spawn yet
+   * (before the first known `session_seq` arrives for them), are always
+   * accepted — that's the test / older-backend path. A known spawn's event
+   * with a *higher* seq switches tracking to that spawn: it is the newest
+   * session the backend knows about for this worktree. */
+  private acceptsEvent(id: string, seq: number | undefined): boolean {
+    if (seq == null) return true;
+    const current = this.live.get(id)?.seq;
+    if (current == null) {
+      this.resetStream(id, seq);
+      return true;
+    }
+    if (seq < current) return false;
+    if (seq > current) this.resetStream(id, seq);
+    return true;
+  }
+
+  /** Whether an `session-exit` stamped `seq` is for the spawn currently
+   * tracked for `id` (see [`acceptsEvent`]). Never switches tracking: an
+   * exit from a newer spawn we've not seen yet is still not ours to render. */
+  private isCurrentSpawn(id: string, seq: number | undefined): boolean {
+    if (seq == null) return true;
+    const current = this.live.get(id)?.seq;
+    return current == null || seq === current;
+  }
+
+  /** Start the live-output bookkeeping for `id` over at spawn `seq`: a new
+   * session's byte counts and attach overlap must not inherit the previous
+   * one's. */
+  private resetStream(id: string, seq?: number) {
+    this.live.set(id, freshStream(seq));
+  }
+
   /** Hide every terminal (e.g. when a worktree with no agent is selected). */
   hideAll() {
     this.activeId = null;
@@ -854,9 +941,7 @@ export class SessionManager {
     this.hintedSessions.delete(id);
     this.pendingPrefills.delete(id);
     this.deferredOutput.delete(id);
-    this.utf8Carry.delete(id);
-    this.skipIncoming.delete(id);
-    this.receivedBytes.delete(id);
+    this.live.delete(id);
     const entry = this.entries.get(id);
     if (!entry) return;
     entry.term.dispose();
@@ -1121,7 +1206,7 @@ export class SessionManager {
    * exact order and source (live event, attach scrollback, exit marker, …)
    * of what xterm was handed. */
   private writeTerm(entry: TermEntry, data: Uint8Array | string, src: string) {
-    const len = typeof data === "string" ? data.length : data.length;
+    const len = data.length;
     this.debugEvent("write", {
       src,
       len,
@@ -1198,25 +1283,57 @@ export class SessionManager {
     this.entries.set(id, entry);
     this.onTerminalsChanged?.();
 
+    // Bytes of the tracked spawn already dispatched before the attach call
+    // (see the overlap arithmetic below). Events that arrive during the
+    // await are parked in `deferredOutput`, not counted here. `callSeq` is
+    // the spawn those bytes belong to: if tracking has switched spawns
+    // during the await, the reply (which then names another spawn) is stale
+    // anyway and dropped below.
+    const callStream = this.live.get(id);
+    const receivedAtCall = callStream?.received ?? 0;
+    const callSeq = callStream?.seq;
     try {
-      const receivedAtCall = this.receivedBytes.get(id) ?? 0;
       const attach = await invoke("attach_session", { id });
+      const attachSeq = attach.info?.session_seq;
+      const stream = this.live.get(id);
+      // The reply describes whichever spawn the backend held when it was
+      // assembled. If tracking moved on to a different spawn while the
+      // attach was in flight (a new session's event arrived, or
+      // `trackSession` ran for a replacement), the reply's scrollback and
+      // byte position belong to another spawn: drop it. The terminal stays
+      // unattached and the next `show()` attaches it to the current spawn.
+      // (Tracking starting from nothing mid-flight is not a conflict — the
+      // reply's own seq then just becomes the spawned tracked below.)
+      const trackedNow = stream?.seq;
+      if (
+        trackedNow != null &&
+        trackedNow !== callSeq &&
+        trackedNow !== attachSeq
+      ) {
+        entry.attaching = false;
+        return;
+      }
+      // No event has identified the spawn yet (e.g. the terminal was
+      // attached to a session that has been producing output before this
+      // webview existed): the bookkeeping starts at the attach's spawn.
+      // Whatever stream state exists for this id already belongs to it.
+      const live = stream ?? freshStream();
+      this.live.set(id, live);
+      if (attachSeq != null && live.seq == null) live.seq = attachSeq;
       // The scrollback covers the stream up to `total_output`; chunks that
       // arrived during the await are parked in `deferredOutput` and are
       // flushed after it. Bytes the snapshot already contains whose events
       // hadn't been dispatched when it was taken (the backend queues each
       // `session-output` event on the main loop after pushing to its
       // scrollback) are dropped from the front of that queue so they aren't
-      // written twice.
+      // written twice. A snapshot behind what has already been written (the
+      // attach reply raced newer events) has no overlap to skip.
       const snapshotBytes = attach.total_output ?? receivedAtCall;
       const overlap = Math.max(0, snapshotBytes - receivedAtCall);
       const pending = this.deferredOutput.get(id) ?? [];
       const { complete, remainder } = dropPrefix(pending, overlap);
       this.deferredOutput.delete(id);
-      if (remainder > 0) {
-        const seen = this.skipIncoming.get(id) ?? 0;
-        this.skipIncoming.set(id, seen + remainder);
-      }
+      if (remainder > 0) live.skip += remainder;
       const attached = this.entries.get(id);
       if (attached) attached.attaching = false;
       // The scrollback is the backend's capped ring: when it has been trimmed
@@ -1249,17 +1366,17 @@ export class SessionManager {
     } catch (err) {
       const failed = this.entries.get(id);
       if (failed) failed.attaching = false;
+      // No scrollback is coming: flush whatever was parked while attaching
+      // first (it preceded the failure), then the error marker.
+      for (const chunk of this.deferredOutput.get(id) ?? []) {
+        this.writeTerm(entry, chunk, "attach-deferred");
+      }
+      this.deferredOutput.delete(id);
       this.writeTerm(
         entry,
         `\x1b[31mfailed to attach: ${err}\x1b[0m\r\n`,
         "attach-error",
       );
-      // No scrollback is coming: flush whatever was parked while attaching
-      // so it isn't lost.
-      for (const chunk of this.deferredOutput.get(id) ?? []) {
-        this.writeTerm(entry, chunk, "attach-deferred");
-      }
-      this.deferredOutput.delete(id);
     }
   }
 

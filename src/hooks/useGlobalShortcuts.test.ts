@@ -132,6 +132,34 @@ describe("useGlobalShortcuts", () => {
     expect(event.defaultPrevented).toBe(false);
   });
 
+  it("Ctrl+Shift+D dumps the active terminal", () => {
+    const dumpActive = vi.fn().mockResolvedValue(null);
+    useStore.setState({ sessionMgr: { dumpActive } as never });
+    renderHook(() => useGlobalShortcuts());
+    const event = keydown("D", { shiftKey: true });
+    expect(event.defaultPrevented).toBe(true);
+    expect(dumpActive).toHaveBeenCalledTimes(1);
+  });
+
+  it("Ctrl+Shift+D leaves the chord alone while typing into a field", () => {
+    const dumpActive = vi.fn().mockResolvedValue(null);
+    useStore.setState({ sessionMgr: { dumpActive } as never });
+    renderHook(() => useGlobalShortcuts());
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    const event = new KeyboardEvent("keydown", {
+      key: "D",
+      ctrlKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    input.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(dumpActive).not.toHaveBeenCalled();
+    input.remove();
+  });
+
   it("Ctrl+K toggles the command palette", () => {
     renderHook(() => useGlobalShortcuts());
     expect(useStore.getState().paletteOpen).toBe(false);

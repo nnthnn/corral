@@ -30,6 +30,10 @@ export async function startAgent(wt: Worktree, fresh = false): Promise<void> {
     // this fresh PTY instead of assuming it's already correctly sized from
     // a previous, now-dead session (see `resetSizeCache`'s doc comment).
     useStore.getState().sessionMgr?.resetSizeCache(id);
+    // ...and start the live-output bookkeeping (received-byte count, attach
+    // overlap, UTF-8 tail) over at this spawn, so nothing from the previous
+    // session leaks into the new one's first bytes.
+    useStore.getState().sessionMgr?.trackSession(id, info.session_seq);
     const sessions = new Map(useStore.getState().sessions);
     sessions.set(id, info);
     const notifiedWaiting = new Set(useStore.getState().notifiedWaiting);

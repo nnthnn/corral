@@ -1176,6 +1176,209 @@ describe("SessionManager terminal output", () => {
       .join("");
     expect(written).toContain("a");
     expect(written).toContain("failed to attach");
+    // Output parked before the failure stays above the error marker.
+    expect(written.indexOf("a")).toBeLessThan(
+      written.indexOf("failed to attach"),
+    );
+  });
+});
+
+describe("SessionManager session replacement", () => {
+  let container: HTMLDivElement;
+
+  function termOf(i: number): FakeTerminal {
+    const t = FakeTerminal.instances[i];
+    if (!t) throw new Error(`no FakeTerminal at ${i}`);
+    return t;
+  }
+
+  beforeEach(() => {
+    listeners.clear();
+    attachSession.mockReset();
+    attachSession.mockResolvedValue({ info: {}, buffer: [] });
+    resizeSession.mockClear();
+    writeSession.mockClear();
+    FakeTerminal.instances.length = 0;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+  });
+
+  it("starts byte accounting over for a new spawn so the attach overlap is right", async () => {
+    // Session 1 produced/emitted bytes before being replaced. When session 2
+    // starts, the terminal is reused (same xterm), and the new spawn's attach
+    // must compare its snapshot against *its* received count, not the old
+    // spawn's — otherwise the in-flight chunk already in the snapshot would
+    // be written twice.
+    attachSession.mockResolvedValueOnce({
+      info: { session_seq: 1 },
+      buffer: [97, 98, 99, 100],
+      total_output: 4,
+    });
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "YWJjZA==", // "abcd"
+    });
+    const term = termOf(0);
+    term.write.mockClear();
+
+    // Replacement: the backend restarts the counters.
+    mgr.trackSession("corral/hulling", 2);
+    let release: () => void = () => {};
+    attachSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              info: { session_seq: 2 },
+              buffer: [120], // "x"
+              total_output: 1,
+            });
+        }),
+    );
+    const showing = mgr.show("corral/hulling");
+    // The new spawn's "x" event arrives while the attach is pending.
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "eA==",
+    });
+    release();
+    await showing;
+
+    const written = term.write.mock.calls.map((c) => textOf(c[0])).join("");
+    expect(written).toBe("x");
+  });
+
+  it("drops late events carrying an older spawn's seq", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "YQ==", // "a"
+    });
+    const term = termOf(0);
+    term.write.mockClear();
+
+    mgr.trackSession("corral/hulling", 2);
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "Yg==", // late "b" from the old spawn
+    });
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "Yw==", // "c"
+    });
+    const written = term.write.mock.calls.map((c) => textOf(c[0])).join("");
+    expect(written).toBe("c");
+  });
+
+  it("adopts a higher spawn seq from an event that arrives before start resolves", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "YQ==", // "a"
+    });
+    // New spawn's first event lands before trackSession is called.
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "Yg==", // "b"
+    });
+    mgr.trackSession("corral/hulling", 2);
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "Yw==", // "c"
+    });
+    // An older spawn's event is still refused after adoption.
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "ZA==", // "d"
+    });
+    const written = termOf(0)
+      .write.mock.calls.map((c) => textOf(c[0]))
+      .join("");
+    expect(written).toBe("abc");
+  });
+
+  it("ignores a late exit event from a replaced spawn", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "YQ==",
+    });
+    mgr.trackSession("corral/hulling", 2);
+    const term = termOf(0);
+    term.write.mockClear();
+
+    fire("session-exit", {
+      id: "corral/hulling",
+      session_seq: 1,
+      code: 0,
+      killed: true,
+    });
+    const written = term.write.mock.calls.map((c) => textOf(c[0])).join("");
+    expect(written).not.toContain("[agent stopped]");
+  });
+
+  it("drops a parked UTF-8 tail on exit so the next session's first byte is intact", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    const term = termOf(0);
+    term.write.mockClear();
+
+    // "…" is E2 80 A6; send only its first two bytes, then the session ends.
+    const lead = btoa(String.fromCharCode(0xe2, 0x80));
+    fire("session-output", { id: "corral/hulling", data: lead });
+    fire("session-exit", { id: "corral/hulling", code: 0, killed: true });
+    term.write.mockClear();
+
+    // Next session's first chunk starts with ASCII; it must not get E2 80.
+    fire("session-output", { id: "corral/hulling", data: "YQ==" }); // "a"
+    const written = term.write.mock.calls.map((c) => c[0] as Uint8Array);
+    expect(new TextDecoder().decode(written[0])).toBe("a");
+  });
+
+  it("discards an attach reply for a spawn that has since been replaced", async () => {
+    let release: () => void = () => {};
+    attachSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              info: { session_seq: 1 },
+              buffer: [97], // old session's scrollback
+              total_output: 1,
+            });
+        }),
+    );
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    const showing = mgr.show("corral/hulling");
+    // The old session was replaced while its attach was still in flight.
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "eA==",
+    });
+    release();
+    await showing;
+
+    // The stale scrollback was not written.
+    const written = termOf(0)
+      .write.mock.calls.map((c) => textOf(c[0]))
+      .join("");
+    expect(written).not.toContain("a");
   });
 });
 

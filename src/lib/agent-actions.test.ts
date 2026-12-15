@@ -76,6 +76,29 @@ describe("startAgent", () => {
     expect(resetSizeCache).toHaveBeenCalledWith("corral/hulling");
   });
 
+  it("resets the live-output bookkeeping to the new spawn's session_seq", async () => {
+    const info: SessionInfo = {
+      id: "corral/hulling",
+      project: "corral",
+      feature: "hulling",
+      running: true,
+      exit_code: null,
+      killed: false,
+      waiting: true,
+      last_summary: null,
+      session_seq: 2,
+    };
+    const resetSizeCache = vi.fn();
+    const trackSession = vi.fn();
+    useStore.setState({
+      worktrees: [wt],
+      sessionMgr: { resetSizeCache, trackSession } as never,
+    });
+    vi.mocked(invoke).mockResolvedValueOnce(info);
+    await startAgent(wt);
+    expect(trackSession).toHaveBeenCalledWith("corral/hulling", 2);
+  });
+
   it("doesn't start a second session for an already-running worktree", async () => {
     useStore.setState({
       sessions: new Map([
