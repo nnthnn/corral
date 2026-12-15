@@ -1,5 +1,5 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { statusOnlyRead } from "../lib/pr";
 import { showError, showSuccess } from "../lib/toasts";
@@ -117,6 +117,180 @@ describe("WorktreeHoverCard", () => {
     expect(card).toHaveStyle({ width: "416px" });
     // `toHaveStyle` can't compare a `calc()` expression, so read it raw.
     expect(card.style.maxWidth).toBe("calc(100vw - 2rem)");
+  });
+
+  it("stays inside the viewport when the anchor row is near the bottom", () => {
+    // A row low in a long sidebar list: the card's top at the row's top put
+    // its footer (note + actions) below the window edge, where it was
+    // clipped. With no real layout in jsdom, stub the card's height and the
+    // viewport, then check the measured clamp pulls the top up.
+    const innerHeight = vi.spyOn(window, "innerHeight", "get");
+    innerHeight.mockReturnValue(500);
+    const height = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 380,
+        width: 416,
+        height: 380,
+        x: 0,
+        y: 0,
+        toJSON: () => {},
+      } as DOMRect);
+    try {
+      render(
+        <WorktreeHoverCard
+          wt={wt()}
+          // Row spans y=300..324 — fits at 300..680 only if the viewport
+          // were tall enough; in a 500px window it isn't.
+          anchorRect={
+            {
+              top: 300,
+              bottom: 324,
+              left: 10,
+              right: 100,
+              width: 90,
+              height: 24,
+            } as DOMRect
+          }
+          onMouseEnter={vi.fn()}
+          onMouseLeave={vi.fn()}
+        />,
+      );
+      const card = screen.getByRole("group") as HTMLElement;
+      // Pulled up to 500 - 16 - 380 = 104, so the footer is reachable.
+      expect(card.style.top).toBe("104px");
+      // And a short window scrolls the card rather than losing its bottom.
+      expect(card.style.maxHeight).toBe("calc(100vh - 2rem)");
+      expect(card.style.overflowY).toBe("auto");
+    } finally {
+      innerHeight.mockRestore();
+      height.mockRestore();
+    }
+  });
+
+  it("also clamps the top edge: a row's top above the margin pins the card at it", () => {
+    // The clamp is both-sided (`max(margin, min(anchorTop, innerHeight -
+    // margin - height))`): a one-sided bottom overhang check leaves the card
+    // at a row top outside the top of the window, where the top of the card
+    // (header + PR badge) is cut off even though its bottom fits.
+    const innerHeight = vi.spyOn(window, "innerHeight", "get");
+    innerHeight.mockReturnValue(900);
+    const height = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 300,
+        width: 416,
+        height: 300,
+        x: 0,
+        y: 0,
+        toJSON: () => {},
+      } as DOMRect);
+    try {
+      render(
+        <WorktreeHoverCard
+          wt={wt()}
+          // Row scrolled above the window's top edge (y = -20..4).
+          anchorRect={
+            {
+              top: -20,
+              bottom: 4,
+              left: 10,
+              right: 100,
+              width: 90,
+              height: 24,
+            } as DOMRect
+          }
+          onMouseEnter={vi.fn()}
+          onMouseLeave={vi.fn()}
+        />,
+      );
+      const card = screen.getByRole("group") as HTMLElement;
+      // -20 + 300 = 280 ≤ 884, so a bottom-only check would leave it at -20.
+      expect(card.style.top).toBe("16px");
+    } finally {
+      innerHeight.mockRestore();
+      height.mockRestore();
+    }
+  });
+
+  it("re-clamps when the card's measured height changes", () => {
+    // Height changes (a note field opening, a PR resolving) arrive via the
+    // ResizeObserver on the card, not just via a fixed list of content
+    // inputs. Drive the observer's callback with a bigger height and check
+    // the card is pulled up.
+    const innerHeight = vi.spyOn(window, "innerHeight", "get");
+    innerHeight.mockReturnValue(500);
+    let height = 200;
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(
+        () =>
+          ({
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: height,
+            width: 416,
+            height,
+            x: 0,
+            y: 0,
+            toJSON: () => {},
+          }) as DOMRect,
+      );
+    const observers: Array<(entries?: unknown) => void> = [];
+    const OriginalRO = globalThis.ResizeObserver;
+    // biome-ignore lint/suspicious/noExplicitAny: test double for the observer
+    (globalThis as any).ResizeObserver = class {
+      callback: (entries?: unknown) => void;
+      constructor(cb: (entries?: unknown) => void) {
+        this.callback = cb;
+        observers.push(cb);
+      }
+      observe() {}
+      disconnect() {}
+    };
+    try {
+      render(
+        <WorktreeHoverCard
+          wt={wt()}
+          anchorRect={
+            {
+              top: 300,
+              bottom: 324,
+              left: 10,
+              right: 100,
+              width: 90,
+              height: 24,
+            } as DOMRect
+          }
+          onMouseEnter={vi.fn()}
+          onMouseLeave={vi.fn()}
+        />,
+      );
+      const card = screen.getByRole("group") as HTMLElement;
+      // First shrink the card to a height that fits at the row's top (300).
+      height = 100;
+      act(() => {
+        for (const cb of observers) cb();
+      });
+      expect(card.style.top).toBe("300px");
+      // Now the card grows tall enough to overhang the bottom.
+      height = 400;
+      act(() => {
+        for (const cb of observers) cb();
+      });
+      expect(card.style.top).toBe("84px");
+    } finally {
+      globalThis.ResizeObserver = OriginalRO;
+      innerHeight.mockRestore();
+      rect.mockRestore();
+    }
   });
 
   it("copies the branch name when it's clicked", async () => {
