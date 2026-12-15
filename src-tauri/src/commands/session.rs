@@ -33,6 +33,11 @@ const STALE_EXITED_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 struct Inner {
     /// Recent raw PTY output, capped at the session's scrollback size.
     buffer: CappedBuffer,
+    /// Total bytes ever pushed into `buffer` (monotonic, never trimmed).
+    /// Lets a reader of the buffer (`attach_session`) tell how many of the
+    /// buffer's trailing bytes may still be in flight to the webview as
+    /// `session-output` events.
+    total_output: u64,
     running: bool,
     exit_code: Option<i32>,
     /// True if we asked the process to stop (vs. it exiting on its own).
@@ -99,6 +104,32 @@ pub struct Session {
     /// Whether this spawn used a resumed session id rather than starting a
     /// brand new conversation — drives the `resume_failed` check on exit.
     resumed: bool,
+    /// Identifies this one PTY spawn (see [`SessionInfo::session_seq`]).
+    /// Every `session-output` / `session-exit` event carries it, so the
+    /// frontend can tell this session's bytes from late events of an earlier
+    /// session under the same `<project>/<feature>` key. A replacement spawn
+    /// takes the next number up from the session it replaces (see
+    /// `start_session`).
+    session_seq: u64,
+}
+
+/// The `session_seq` for a session started under a worktree key: one more
+/// than whichever session it replaces, or 1 for the first. See
+/// [`SessionInfo::session_seq`].
+fn next_session_seq(replaced: Option<&Session>) -> u64 {
+    replaced.map(|old| old.session_seq + 1).unwrap_or(1)
+}
+
+/// Whether `seq` is still the session the registry holds under `id` — the
+/// one allowed to emit `session-output` / `session-exit`. A session that was
+/// replaced by a newer spawn under the same key is not.
+fn is_current_session(registry: &SessionRegistry, id: &str, seq: u64) -> bool {
+    registry
+        .0
+        .sessions
+        .lock()
+        .get(id)
+        .is_some_and(|s| s.session_seq == seq)
 }
 
 /// Whether a hook transitioning `waiting` from `was_waiting` to `new_waiting`
@@ -132,6 +163,7 @@ impl Session {
             killed: inner.killed,
             waiting: inner.waiting,
             last_summary: inner.last_summary.clone(),
+            session_seq: self.session_seq,
         }
     }
 
@@ -374,6 +406,10 @@ pub struct SessionInfo {
     pub killed: bool,
     pub waiting: bool,
     pub last_summary: Option<String>,
+    /// Monotonic per worktree key, identifying this one PTY spawn. Present on
+    /// `SessionInfo`, `Attach.info`, and every `session-output` /
+    /// `session-exit` event for it (see [`Session::session_seq`]).
+    pub session_seq: u64,
 }
 
 /// Returned by [`attach_session`]: current state plus scrollback.
@@ -381,11 +417,16 @@ pub struct SessionInfo {
 pub struct Attach {
     pub info: SessionInfo,
     pub buffer: Vec<u8>,
+    /// Total bytes ever pushed into the session's scrollback (monotonic).
+    /// `buffer` is its most recent `min(total_output, scrollback cap)` bytes,
+    /// so `total_output - buffer.len()` bytes were trimmed from the front.
+    pub total_output: u64,
 }
 
 #[derive(Clone, Serialize)]
 struct OutputEvent {
     id: String,
+    session_seq: u64,
     #[serde(with = "super::base64_bytes")]
     data: Vec<u8>,
 }
@@ -393,6 +434,7 @@ struct OutputEvent {
 #[derive(Clone, Serialize)]
 struct ExitEvent {
     id: String,
+    session_seq: u64,
     code: Option<i32>,
     killed: bool,
     /// True when this session was started with `--resume` and claude exited
@@ -1272,39 +1314,55 @@ pub async fn start_session(
     let reader = pair.master.try_clone_reader().str_err()?;
     let writer = pair.master.take_writer().str_err()?;
 
-    let session = Arc::new(Session {
-        id: id.clone(),
-        project,
-        feature,
-        master: Mutex::new(pair.master),
-        writer: Mutex::new(writer),
-        child: Mutex::new(child),
-        // `take()` here (rather than reading `opencode_server_guard.0`
-        // directly) hands ownership to the `Session` and leaves the guard
-        // holding `None`, so its `Drop` — which runs when `start_session`
-        // returns, success or not — becomes a no-op instead of killing the
-        // process we just successfully handed off.
-        opencode_server: opencode_server_guard.take().map(Mutex::new),
-        browser_host: Mutex::new(None),
-        opencode2_token,
-        inner: Mutex::new(Inner {
-            buffer: CappedBuffer::new(scrollback_bytes(settings.scrollback_kb)),
-            running: true,
-            exit_code: None,
-            killed: false,
-            exited_at: None,
-            waiting: initial_waiting,
-            waiting_since: initial_waiting_since,
-            last_summary: None,
-        }),
-        resumed,
-    });
-
-    registry
-        .0
-        .sessions
-        .lock()
-        .insert(id.clone(), session.clone());
+    // Swap the new session into the registry, numbering it from the session
+    // it replaces (so the frontend can tell the two apart; see
+    // `SessionInfo::session_seq`). Kill the old one *after* the swap, outside
+    // the registry lock, so a `read()` it had in flight when we took over
+    // cannot interleave the old session's bytes with the new session's
+    // scrollback and events (see `spawn_reader`).
+    let (session, replaced) = {
+        let mut sessions = registry.0.sessions.lock();
+        let replaced = sessions.get(&id).cloned();
+        let session_seq = next_session_seq(replaced.as_deref());
+        let session = Arc::new(Session {
+            id: id.clone(),
+            project,
+            feature,
+            master: Mutex::new(pair.master),
+            writer: Mutex::new(writer),
+            child: Mutex::new(child),
+            // `take()` here (rather than reading `opencode_server_guard.0`
+            // directly) hands ownership to the `Session` and leaves the guard
+            // holding `None`, so its `Drop` — which runs when `start_session`
+            // returns, success or not — becomes a no-op instead of killing the
+            // process we just successfully handed off.
+            opencode_server: opencode_server_guard.take().map(Mutex::new),
+            browser_host: Mutex::new(None),
+            opencode2_token,
+            inner: Mutex::new(Inner {
+                buffer: CappedBuffer::new(scrollback_bytes(settings.scrollback_kb)),
+                total_output: 0,
+                running: true,
+                exit_code: None,
+                killed: false,
+                exited_at: None,
+                waiting: initial_waiting,
+                waiting_since: initial_waiting_since,
+                last_summary: None,
+            }),
+            resumed,
+            session_seq,
+        });
+        sessions.insert(id.clone(), session.clone());
+        (session, replaced)
+    };
+    if let Some(old) = replaced {
+        // `kill()` (not a bare signal) so the old reader's `wait()` returns
+        // promptly and its `spawn_reader` tail runs its cleanup; its exit
+        // event is suppressed there because the registry now holds the
+        // replacement.
+        let _ = old.kill();
+    }
     sync_caffeinate(&app);
 
     tracing::info!(
@@ -1354,7 +1412,7 @@ pub async fn start_session(
             ),
         }
     }
-    spawn_reader(app, session.clone(), reader);
+    spawn_reader(app, registry.handle(), session.clone(), reader);
     Ok(session.info())
 }
 
@@ -1475,7 +1533,12 @@ fn pump_coalesced<R, Ready, Emit, OnErr>(
 /// full read still flushes once per read (batches stay one read) rather than
 /// merging across reads — not byte-for-byte the old code path, but the same
 /// event granularity in practice and equally byte-exact.
-fn spawn_reader(app: AppHandle, session: Arc<Session>, mut reader: Box<dyn Read + Send>) {
+fn spawn_reader(
+    app: AppHandle,
+    registry: SessionRegistry,
+    session: Arc<Session>,
+    mut reader: Box<dyn Read + Send>,
+) {
     std::thread::spawn(move || {
         // The fd to poll for "more is immediately available". `as_raw_fd()` is
         // the master's fd, not the reader's `try_clone_reader()` dup; for a PTY
@@ -1503,14 +1566,22 @@ fn spawn_reader(app: AppHandle, session: Arc<Session>, mut reader: Box<dyn Read 
                 {
                     let mut inner = session.inner.lock();
                     inner.buffer.push(chunk);
+                    inner.total_output += chunk.len() as u64;
                 }
-                let _ = app.emit(
-                    "session-output",
-                    OutputEvent {
-                        id: session.id.clone(),
-                        data: chunk.to_vec(),
-                    },
-                );
+                // A replaced session no longer emits: its PTY was killed at
+                // the swap, and a final chunk it had already read (or reads
+                // before the kill takes effect) must not reach the frontend
+                // once the replacement owns the id.
+                if is_current_session(&registry, &session.id, session.session_seq) {
+                    let _ = app.emit(
+                        "session-output",
+                        OutputEvent {
+                            id: session.id.clone(),
+                            session_seq: session.session_seq,
+                            data: chunk.to_vec(),
+                        },
+                    );
+                }
             },
             || {
                 tracing::warn!(
@@ -1576,15 +1647,24 @@ fn spawn_reader(app: AppHandle, session: Arc<Session>, mut reader: Box<dyn Read 
             killed,
             resume_failed
         );
-        let _ = app.emit(
-            "session-exit",
-            ExitEvent {
-                id: session.id.clone(),
-                code,
-                killed,
-                resume_failed,
-            },
-        );
+        // Only the registry's current session for this key emits its exit.
+        // A replaced session's exit is an expected consequence of the
+        // replacement: the frontend's `sessions` entry for the key was
+        // already overwritten by `start_session`'s reply (running: true, the
+        // new spawn), so the old exit must not flip it back to not-running
+        // or stamp `[agent exited]` over the replacement's terminal.
+        if is_current_session(&registry, &session.id, session.session_seq) {
+            let _ = app.emit(
+                "session-exit",
+                ExitEvent {
+                    id: session.id.clone(),
+                    session_seq: session.session_seq,
+                    code,
+                    killed,
+                    resume_failed,
+                },
+            );
+        }
     });
 }
 
@@ -1593,8 +1673,15 @@ pub fn attach_session(registry: State<SessionRegistry>, id: String) -> Result<At
     let sessions = registry.0.sessions.lock();
     let s = sessions.get(&id).ok_or("session not found")?;
     let info = s.info();
-    let buffer = s.inner.lock().buffer.to_vec();
-    Ok(Attach { info, buffer })
+    let (buffer, total_output) = {
+        let inner = s.inner.lock();
+        (inner.buffer.to_vec(), inner.total_output)
+    };
+    Ok(Attach {
+        info,
+        buffer,
+        total_output,
+    })
 }
 
 #[tauri::command]
@@ -1631,6 +1718,75 @@ pub fn resize_session(
         })
         .str_err()?;
     Ok(())
+}
+
+/// Prefix for the files `dump_session_terminal` writes. A data-dir location
+/// (not a temp file) so the report survives a restart and `just run-dev`
+/// keeps its own; each dump gets a new name (`terminal-dump-<unix ms>.json`)
+/// so an earlier capture isn't overwritten before it's read.
+const SESSION_DUMP_PREFIX: &str = "terminal-dump-";
+
+/// Persist a terminal report the frontend produced (`SessionManager::dumpActive`)
+/// and return its path, so a visually wrong agent terminal can be diagnosed
+/// from the actual bytes instead of a screenshot.
+///
+/// The report is a JSON blob the webview assembled from the live terminal:
+/// the last few hundred harness events (each output event carries its raw
+/// base64 payload, so the stream can be replayed), a trace of every write to
+/// the terminal, every input send, and the visible screen (cells via xterm's
+/// public `IBuffer` API — xterm 6 dropped the 5.x `log_text` capture). It is
+/// **unredacted**: the PTY payloads can contain
+/// anything the agent printed (tokens, file contents), so treat it like a
+/// log capture and delete it after use. Neither Tauri nor the CLI can read
+/// the terminal state, so this command is only a sink — `async` +
+/// `spawn_blocking` because it writes a file that can be several MB.
+#[tauri::command]
+pub async fn dump_session_terminal(report: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = corral_core::paths::data_root().str_err()?;
+        std::fs::create_dir_all(&dir).str_err()?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        write_session_dump(&dir, stamp, &report)
+            .map(|path| path.display().to_string())
+            .str_err()
+    })
+    .await
+    .map_err(|e| format!("terminal dump failed: {e}"))?
+}
+
+/// Write `report` into `dir` as `terminal-dump-{stamp}.json`, or
+/// `terminal-dump-{stamp}-{n}.json` when that name is taken — `create_new`
+/// never overwrites, so two dumps within the same millisecond (double-click
+/// on the bug button) don't silently replace each other.
+fn write_session_dump(
+    dir: &std::path::Path,
+    stamp: u128,
+    report: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    for attempt in 0u32.. {
+        let name = if attempt == 0 {
+            format!("{SESSION_DUMP_PREFIX}{stamp}.json")
+        } else {
+            format!("{SESSION_DUMP_PREFIX}{stamp}-{attempt}.json")
+        };
+        let path = dir.join(name);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                file.write_all(report.as_bytes())?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
 }
 
 #[tauri::command]
@@ -1759,6 +1915,21 @@ mod tests {
         command: &str,
         server_command: Option<&str>,
     ) -> Session {
+        spawn_test_session_at(command, server_command, "proj/feat", 1)
+    }
+
+    /// Like [`spawn_test_session_with_opencode_server`], under an explicit
+    /// id and `session_seq` (for the replacement tests).
+    fn spawn_test_session_numbered(command: &str, id: &str, session_seq: u64) -> Session {
+        spawn_test_session_at(command, None, id, session_seq)
+    }
+
+    fn spawn_test_session_at(
+        command: &str,
+        server_command: Option<&str>,
+        id: &str,
+        session_seq: u64,
+    ) -> Session {
         let pty = native_pty_system();
         let pair = pty
             .openpty(PtySize {
@@ -1783,10 +1954,11 @@ mod tests {
                     .unwrap(),
             ) as Box<dyn Child + Send + Sync>)
         });
+        let (project, feature) = id.split_once('/').unwrap_or(("proj", id));
         Session {
-            id: "proj/feat".into(),
-            project: "proj".into(),
-            feature: "feat".into(),
+            id: id.into(),
+            project: project.into(),
+            feature: feature.into(),
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
             child: Mutex::new(child),
@@ -1795,6 +1967,7 @@ mod tests {
             opencode2_token: None,
             inner: Mutex::new(Inner {
                 buffer: CappedBuffer::new(1024),
+                total_output: 0,
                 running: true,
                 exit_code: None,
                 killed: false,
@@ -1804,6 +1977,7 @@ mod tests {
                 last_summary: None,
             }),
             resumed: true,
+            session_seq,
         }
     }
 
@@ -2559,5 +2733,51 @@ mod tests {
         );
         assert_eq!(joined(&emitted), data);
         assert_eq!(errors, 1, "on_read_error should fire exactly once");
+    }
+
+    #[test]
+    fn session_seq_counts_up_from_the_session_it_replaces() {
+        assert_eq!(next_session_seq(None), 1);
+        let first = spawn_test_session("exit 0");
+        assert_eq!(next_session_seq(Some(&first)), 2);
+    }
+
+    #[test]
+    fn a_replaced_session_is_no_longer_current() {
+        let registry = SessionRegistry::default();
+        let old = Arc::new(spawn_test_session("sleep 30"));
+        registry
+            .0
+            .sessions
+            .lock()
+            .insert(old.id.clone(), old.clone());
+        assert!(is_current_session(&registry, &old.id, old.session_seq));
+
+        // A replacement takes the next seq under the same key.
+        let new = Arc::new(spawn_test_session_numbered(
+            "sleep 30",
+            &old.id,
+            next_session_seq(Some(&old)),
+        ));
+        registry
+            .0
+            .sessions
+            .lock()
+            .insert(old.id.clone(), new.clone());
+        assert!(!is_current_session(&registry, &old.id, old.session_seq));
+        assert!(is_current_session(&registry, &old.id, new.session_seq));
+    }
+
+    #[test]
+    fn dump_write_never_overwrites_a_same_stamped_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let stamp = 1234u128;
+        let first = write_session_dump(dir.path(), stamp, "first").unwrap();
+        let second = write_session_dump(dir.path(), stamp, "second").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(first.file_name().unwrap(), "terminal-dump-1234.json");
+        assert_eq!(second.file_name().unwrap(), "terminal-dump-1234-1.json");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "first");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "second");
     }
 }

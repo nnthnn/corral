@@ -132,6 +132,98 @@ describe("useGlobalShortcuts", () => {
     expect(event.defaultPrevented).toBe(false);
   });
 
+  it("Ctrl+Shift+D dumps the active terminal", () => {
+    const dumpActive = vi.fn().mockResolvedValue(null);
+    useStore.setState({ sessionMgr: { dumpActive } as never });
+    renderHook(() => useGlobalShortcuts());
+    const event = keydown("D", { shiftKey: true });
+    expect(event.defaultPrevented).toBe(true);
+    expect(dumpActive).toHaveBeenCalledTimes(1);
+  });
+
+  it("Cmd+Shift+D dumps the active terminal on macOS", () => {
+    const dumpActive = vi.fn().mockResolvedValue(null);
+    useStore.setState({ sessionMgr: { dumpActive } as never });
+    renderHook(() => useGlobalShortcuts());
+    const event = keydown("D", {
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: true,
+    });
+    expect(event.defaultPrevented).toBe(true);
+    expect(dumpActive).toHaveBeenCalledTimes(1);
+  });
+
+  it("Ctrl+Shift+D does not dump again on key repeat", () => {
+    const dumpActive = vi.fn().mockResolvedValue(null);
+    useStore.setState({ sessionMgr: { dumpActive } as never });
+    renderHook(() => useGlobalShortcuts());
+    keydown("D", { shiftKey: true });
+    keydown("D", { shiftKey: true, repeat: true });
+    expect(dumpActive).toHaveBeenCalledTimes(1);
+  });
+
+  it("Ctrl+Shift+D leaves the chord alone while typing into a field", () => {
+    const dumpActive = vi.fn().mockResolvedValue(null);
+    useStore.setState({ sessionMgr: { dumpActive } as never });
+    renderHook(() => useGlobalShortcuts());
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    const event = new KeyboardEvent("keydown", {
+      key: "D",
+      ctrlKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    input.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(dumpActive).not.toHaveBeenCalled();
+    input.remove();
+  });
+
+  it("Ctrl+Shift+D leaves the chord alone inside an open dialog", () => {
+    const dumpActive = vi.fn().mockResolvedValue(null);
+    useStore.setState({ sessionMgr: { dumpActive } as never });
+    renderHook(() => useGlobalShortcuts());
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("open", "");
+    const button = document.createElement("button");
+    dialog.appendChild(button);
+    document.body.appendChild(dialog);
+    const event = new KeyboardEvent("keydown", {
+      key: "D",
+      ctrlKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    button.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(dumpActive).not.toHaveBeenCalled();
+    dialog.remove();
+  });
+
+  it("Ctrl+Shift+D still fires from a focused button (not a text field)", () => {
+    const dumpActive = vi.fn().mockResolvedValue(null);
+    useStore.setState({ sessionMgr: { dumpActive } as never });
+    renderHook(() => useGlobalShortcuts());
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    document.body.appendChild(checkbox);
+    const event = new KeyboardEvent("keydown", {
+      key: "D",
+      ctrlKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    checkbox.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(dumpActive).toHaveBeenCalledTimes(1);
+    checkbox.remove();
+  });
+
   it("Ctrl+K toggles the command palette", () => {
     renderHook(() => useGlobalShortcuts());
     expect(useStore.getState().paletteOpen).toBe(false);

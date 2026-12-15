@@ -22,11 +22,14 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 }));
 
 const attachSession = vi.fn();
+const dumpSessionTerminal = vi.fn();
+dumpSessionTerminal.mockResolvedValue("/data/corral/terminal-dump.json");
 const writeSession = vi.fn().mockResolvedValue(undefined);
 const resizeSession = vi.fn().mockResolvedValue(undefined);
 vi.mock("./lib/tauri", () => ({
   invoke: (cmd: string, ...args: unknown[]) => {
     if (cmd === "attach_session") return attachSession(...args);
+    if (cmd === "dump_session_terminal") return dumpSessionTerminal(...args);
     if (cmd === "write_session") return writeSession(...args);
     if (cmd === "resize_session") return resizeSession(...args);
     return Promise.resolve();
@@ -47,8 +50,17 @@ class FakeTerminal {
       this.keyHandler = handler;
     },
   );
-  onData = vi.fn();
+  onData = vi.fn((handler: (data: string) => void) => {
+    this.dataHandler = handler;
+  });
+  dataHandler: ((data: string) => void) | undefined;
+  /** Invoke the handler registered with `onData` (what xterm does for keys
+   * and terminal replies like focus reports). */
+  emitData(data: string) {
+    this.dataHandler?.(data);
+  }
   dispose = vi.fn();
+  reset = vi.fn();
   focus = vi.fn();
   hasSelection = vi.fn(() => false);
   getSelection = vi.fn(() => "");
@@ -57,6 +69,26 @@ class FakeTerminal {
   rows = 24;
   cols = 80;
   unicode = { activeVersion: "6" };
+  getCellText: string[][] = [];
+  isWrapped: boolean[] = [];
+  buffer = {
+    active: {
+      viewportY: 0,
+      baseY: 0,
+      getLine: (y: number) => {
+        if (y >= this.getCellText.length) return undefined;
+        const row = this.getCellText[y];
+        return {
+          isWrapped: this.isWrapped[y] ?? false,
+          getCell: (x: number) => {
+            const chars = row[x] ?? "";
+            return { getChars: () => chars, getWidth: () => 1 };
+          },
+        };
+      },
+      getNullCell: () => ({}),
+    },
+  };
 }
 vi.mock("@xterm/xterm", () => ({ Terminal: FakeTerminal }));
 vi.mock("@xterm/addon-fit", () => ({
@@ -85,6 +117,14 @@ function keyEvent(key: string): KeyboardEvent {
     metaKey: false,
     preventDefault: vi.fn(),
   } as unknown as KeyboardEvent;
+}
+
+/** `term.write` takes a string (synthesized markers) or bytes; tests that
+ * inspect what was written need both. */
+function textOf(arg: unknown): string {
+  return typeof arg === "string"
+    ? arg
+    : new TextDecoder().decode(arg as Uint8Array);
 }
 
 function fire(name: string, payload: unknown) {
@@ -636,6 +676,41 @@ describe("SessionManager scaffold prefill", () => {
 
     expect(term.paste).toHaveBeenCalledWith("scaffold a notes app");
   });
+
+  it("does not flush a prefill on an empty attach buffer, but does on the session's first output", async () => {
+    // An empty scrollback says nothing about the child being ready to read
+    // input, so an empty attach must not paste; the first output event flushes
+    // it (the listener's `flushPrefill`), same as before the attach changes.
+    attachSession.mockResolvedValueOnce({ info: {}, buffer: [] });
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    mgr.prefillWhenReady("corral/hulling", "scaffold a notes app");
+    await mgr.show("corral/hulling");
+    const term = FakeTerminal.instances[0];
+    expect(term.paste).not.toHaveBeenCalled();
+
+    fire("session-output", { id: "corral/hulling", data: btoa("hello") });
+    expect(term.paste).toHaveBeenCalledWith("scaffold a notes app");
+  });
+
+  it("flushes a prefill on output that arrived while the attach was in flight", async () => {
+    // Output parked during the attach is written right after the (empty)
+    // scrollback; that output proves the child is live, so the prefill goes.
+    let release: () => void = () => {};
+    attachSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ info: {}, buffer: [] });
+        }),
+    );
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    mgr.prefillWhenReady("corral/hulling", "scaffold a notes app");
+    const showing = mgr.show("corral/hulling");
+    fire("session-output", { id: "corral/hulling", data: btoa("hi") });
+    release();
+    await showing;
+    const term = FakeTerminal.instances[0];
+    expect(term.paste).toHaveBeenCalledWith("scaffold a notes app");
+  });
 });
 
 describe("SessionManager opencode2 update hint", () => {
@@ -765,8 +840,60 @@ describe("SessionManager focus", () => {
 
     await mgr.show("corral/milking");
     const next = FakeTerminal.instances[FakeTerminal.instances.length - 1];
-    await vi.waitFor(() => expect(next?.focus).toHaveBeenCalled());
+    // Focus must move synchronously, before any animation frame: the old pane
+    // loses focus (blur → focus report into its TUI) only once the new one
+    // takes it, and keystrokes in the meantime would go to the old agent.
+    expect(next?.focus).toHaveBeenCalled();
     xtermFocus.remove();
+  });
+});
+
+describe("SessionManager focus reports", () => {
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    listeners.clear();
+    attachSession.mockReset();
+    attachSession.mockResolvedValue({ info: {}, buffer: [] });
+    writeSession.mockClear();
+    FakeTerminal.instances.length = 0;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+  });
+
+  it("drops focus reports from a hidden pane, but forwards a visible pane's", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    const hulling = FakeTerminal.instances[0];
+    await mgr.show("corral/milking");
+    const milking = FakeTerminal.instances[1];
+    writeSession.mockClear();
+
+    // Switching away makes the old textarea blur, and xterm's DECSET 1004
+    // handler emits ESC[O through onData. It must not reach the hidden
+    // agent's stdin.
+    hulling.emitData("\x1b[O");
+    expect(writeSession).not.toHaveBeenCalled();
+
+    // The visible pane's focus report still passes through.
+    milking.emitData("\x1b[I");
+    expect(writeSession).toHaveBeenCalledWith({
+      id: "corral/milking",
+      data: "\x1b[I",
+    });
+  });
+
+  it("forwards ordinary input from the visible pane", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    const hulling = FakeTerminal.instances[0];
+    writeSession.mockClear();
+
+    hulling.emitData("a");
+    expect(writeSession).toHaveBeenCalledWith({
+      id: "corral/hulling",
+      data: "a",
+    });
   });
 });
 
@@ -869,7 +996,7 @@ describe("SessionManager show() races", () => {
   });
 });
 
-describe("SessionManager hidden-pane output", () => {
+describe("SessionManager terminal output", () => {
   let container: HTMLDivElement;
 
   beforeEach(() => {
@@ -899,21 +1026,10 @@ describe("SessionManager hidden-pane output", () => {
     expect(termOf(0).write).toHaveBeenCalledWith(new Uint8Array([97]));
   });
 
-  it("queues output for a backgrounded session instead of writing it", async () => {
-    const mgr = new SessionManager({ container, fontSize: 13 });
-    await mgr.show("corral/hulling");
-    await mgr.show("corral/milking");
-    // The first session is now hidden; anything it emits must be parked, not
-    // paid for as an xterm parse+push.
-    const hulling = termOf(0);
-    hulling.write.mockClear();
-
-    fire("session-output", { id: "corral/hulling", data: "YQ==" });
-
-    expect(hulling.write).not.toHaveBeenCalled();
-  });
-
-  it("replays queued output in order once the pane is shown again", async () => {
+  it("keeps writing hidden output to the terminal in order so its screen stays exact", async () => {
+    // A TUI paints with diffs against what it believes is on the terminal;
+    // xterm must see every byte in order, hidden or not, or the later
+    // frames land on the wrong cells.
     const mgr = new SessionManager({ container, fontSize: 13 });
     await mgr.show("corral/hulling");
     await mgr.show("corral/milking");
@@ -922,35 +1038,17 @@ describe("SessionManager hidden-pane output", () => {
 
     fire("session-output", { id: "corral/hulling", data: "YQ==" }); // "a"
     fire("session-output", { id: "corral/hulling", data: "Yg==" }); // "b"
+    mgr.hideAll();
+    fire("session-output", { id: "corral/hulling", data: "Yw==" }); // "c"
     await mgr.show("corral/hulling");
 
     const writes = hulling.write.mock.calls.map((c) =>
       Array.from(c[0] as Uint8Array),
     );
-    expect(writes).toEqual([[97], [98]]);
-  });
-
-  it("does not write a queued chunk while the whole terminal is hidden", async () => {
-    // A worktree with no agent hides everything (`hideAll`); a live agent in
-    // another worktree still streams, and must not render into a pane nobody
-    // selected.
-    const mgr = new SessionManager({ container, fontSize: 13 });
-    await mgr.show("corral/hulling");
-    const hulling = termOf(0);
-    hulling.write.mockClear();
-
-    mgr.hideAll();
-    fire("session-output", { id: "corral/hulling", data: "YQ==" });
-
-    expect(hulling.write).not.toHaveBeenCalled();
-
-    await mgr.show("corral/hulling");
-    expect(hulling.write).toHaveBeenCalledWith(new Uint8Array([97]));
+    expect(writes).toEqual([[97], [98], [99]]);
   });
 
   it("still surfaces the opencode2 hint for a hidden session", async () => {
-    // Skipping `term.write` must not skip the rest of the listener: a
-    // backgrounded session's update hint has to keep working.
     useStore.setState((s) => ({
       settings: { ...s.settings, harness: "opencode2" },
       toasts: [],
@@ -970,7 +1068,6 @@ describe("SessionManager hidden-pane output", () => {
           .getState()
           .toasts.some((t) => t.message.includes("updating OpenCode v2")),
       ).toBe(true);
-      expect(termOf(0).write).not.toHaveBeenCalled();
     } finally {
       useStore.setState((s) => ({
         settings: { ...s.settings, harness: "claude" },
@@ -978,197 +1075,755 @@ describe("SessionManager hidden-pane output", () => {
     }
   });
 
-  it("does not write a chunk queued while attaching when attach's scrollback already has it", async () => {
-    // The real double-replay risk: the terminal doesn't exist yet when output
-    // arrives, so the chunk is queued; `createTerminal` then attaches, and
-    // `attach_session`'s scrollback is a superset of everything queued, so
-    // writing the queue on top would duplicate it. Attach is held open so the
-    // chunk can land mid-await, and resolves a non-empty buffer.
+  it("writes the attach scrollback once and flushes what arrived during the await after it", async () => {
+    // Output that lands while `attach_session` is in flight is parked (there
+    // is no screen yet), then written after the scrollback — never twice.
     let release: () => void = () => {};
     attachSession.mockImplementation(
       () =>
         new Promise((resolve) => {
-          release = () => resolve({ info: {}, buffer: [97] }); // "a"
+          release = () =>
+            resolve({
+              info: {},
+              buffer: [97], // "a" — the snapshot covers the whole stream so far
+              total_output: 1,
+            });
         }),
     );
     const mgr = new SessionManager({ container, fontSize: 13 });
 
     const showing = mgr.show("corral/hulling");
-    // Output arrives while the attach is still pending (entry exists, hidden).
-    fire("session-output", { id: "corral/hulling", data: "YQ==" });
+    // "a" (stream byte 0) was already in the snapshot's buffer; its event is
+    // still in flight and lands now, while the attach is pending.
+    fire("session-output", { id: "corral/hulling", data: "YQ==" }); // "a"
+    // "b" is new output from after the snapshot.
+    fire("session-output", { id: "corral/hulling", data: "Yg==" }); // "b"
     release();
     await showing;
 
     const hulling = termOf(0);
-    const writes = hulling.write.mock.calls.map((c) =>
-      Array.from(c[0] as Uint8Array),
-    );
-    // Exactly the scrollback once — never the queued chunk as well.
-    expect(writes).toEqual([[97]]);
+    const writes = hulling.write.mock.calls
+      .map((c) => new TextDecoder().decode(c[0] as Uint8Array))
+      .join("");
+    expect(writes).toBe("ab");
   });
 
-  it("caps the queue for a hidden session instead of growing without bound", async () => {
-    const mgr = new SessionManager({ container, fontSize: 13 });
-    await mgr.show("corral/hulling");
-    await mgr.show("corral/milking");
-    const hulling = termOf(0);
-    hulling.write.mockClear();
-
-    // 1 MB cap. Push two 768 KB chunks while hidden: together they exceed the
-    // cap, so the oldest is dropped entirely and only the newest survives —
-    // the queue must not hold 1.5 MB of output nobody has seen.
-    const chunk = btoa("\x01".repeat(768 * 1024));
-    fire("session-output", { id: "corral/hulling", data: chunk });
-    fire("session-output", { id: "corral/hulling", data: chunk });
-    await mgr.show("corral/hulling");
-
-    // A queue bigger than REPLAY_BATCH_BYTES drains across animation frames,
-    // so wait for it to finish before counting.
-    await vi.waitFor(() => {
-      const written = hulling.write.mock.calls.reduce(
-        (n, c) => n + (c[0] as Uint8Array).length,
-        0,
-      );
-      expect(written).toBe(768 * 1024);
-    });
-  });
-
-  it("spreads a large deferred backlog across frames instead of one burst", async () => {
-    // Returning to the Agent tab after a long background stretch must not push
-    // the whole 1 MB through xterm in one synchronous loop (a visible hitch).
-    // The replay is chunked across animation frames; each frame's write stays
-    // within the batch budget.
-    const mgr = new SessionManager({ container, fontSize: 13 });
-    await mgr.show("corral/hulling");
-    await mgr.show("corral/milking");
-    const hulling = termOf(0);
-    hulling.write.mockClear();
-
-    // Small chunks (well under the 128 KB frame budget), enough of them to
-    // total well over one frame's worth: the first frame must stop at the
-    // budget, not drain the whole backlog.
-    const chunk = btoa("\x01".repeat(16 * 1024));
-    for (let i = 0; i < 24; i++) {
-      fire("session-output", { id: "corral/hulling", data: chunk });
-    }
-    await mgr.show("corral/hulling");
-
-    // 24 × 16 KB = 384 KB queued; one frame's budget is 128 KB, so the first
-    // frame writes at most the batch budget — proving it's not one loop.
-    const firstFrame = hulling.write.mock.calls.reduce(
-      (n, c) => n + (c[0] as Uint8Array).length,
-      0,
-    );
-    expect(firstFrame).toBeLessThanOrEqual(128 * 1024);
-
-    await vi.waitFor(() =>
-      expect(
-        hulling.write.mock.calls.reduce(
-          (n, c) => n + (c[0] as Uint8Array).length,
-          0,
-        ),
-      ).toBe(24 * 16 * 1024),
-    );
-  });
-
-  it("stops a batched replay and re-queues it if the pane is hidden mid-drain", async () => {
-    // A big backlog drains over several frames; a tab/worktree switch (or
-    // Settings opening) in that window clears `activeId` without disposing the
-    // entry. The drain must stop rather than keep painting a hidden terminal,
-    // and the remainder must replay when the pane is shown again.
-    const mgr = new SessionManager({ container, fontSize: 13 });
-    await mgr.show("corral/hulling");
-    await mgr.show("corral/milking");
-    const hulling = termOf(0);
-    hulling.write.mockClear();
-
-    const chunk = btoa("\x01".repeat(16 * 1024));
-    for (let i = 0; i < 24; i++) {
-      fire("session-output", { id: "corral/hulling", data: chunk });
-    }
-    await mgr.show("corral/hulling");
-    // Hide immediately, before the queued rAF frames can run.
-    mgr.hideAll();
-    const afterFirstFrame = hulling.write.mock.calls.reduce(
-      (n, c) => n + (c[0] as Uint8Array).length,
-      0,
-    );
-
-    // Let every pending animation frame run; nothing more may be written while
-    // hidden.
-    await new Promise((r) => setTimeout(r, 50));
-    expect(
-      hulling.write.mock.calls.reduce(
-        (n, c) => n + (c[0] as Uint8Array).length,
-        0,
-      ),
-    ).toBe(afterFirstFrame);
-    expect(afterFirstFrame).toBeLessThan(24 * 16 * 1024);
-
-    // Returning to the pane drains the rest.
-    await mgr.show("corral/hulling");
-    await vi.waitFor(() =>
-      expect(
-        hulling.write.mock.calls.reduce(
-          (n, c) => n + (c[0] as Uint8Array).length,
-          0,
-        ),
-      ).toBe(24 * 16 * 1024),
-    );
-  });
-
-  it("does not replay the queue while a re-show lands mid-attach", async () => {
-    // A second `show()` for an entry whose `attach_session` is still pending
-    // must not flush the queue: the attach's own scrollback is about to write
-    // those same bytes, and replaying first duplicates them. Callers don't
-    // await `show()`, so `TerminalHost` re-running it during the attach window
-    // is reachable.
+  it("does not write the in-flight snapshot bytes twice when they arrive after the attach", async () => {
+    // The backend queues each session-output event on the main loop after
+    // pushing to its scrollback, so the snapshot can include a chunk whose
+    // event reaches the webview after the attach resolved. That chunk is in
+    // `attach.buffer` and in the post-attach events; it must appear once.
     let release: () => void = () => {};
-    attachSession.mockImplementation(
+    attachSession.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
-          release = () => resolve({ info: {}, buffer: [97] }); // "a"
+          release = () =>
+            resolve({
+              info: {},
+              buffer: [97, 98], // "ab"
+              total_output: 2,
+            });
         }),
     );
     const mgr = new SessionManager({ container, fontSize: 13 });
-
-    const first = mgr.show("corral/hulling");
-    // Output and a re-show both arrive while the attach is still pending.
-    fire("session-output", { id: "corral/hulling", data: "YQ==" });
-    const second = mgr.show("corral/hulling");
+    const showing = mgr.show("corral/hulling");
     release();
-    await Promise.all([first, second]);
+    await showing;
+    // "ab" was in the snapshot; its events arrive now, then "c" is new.
+    fire("session-output", { id: "corral/hulling", data: "YWI=" }); // "ab"
+    fire("session-output", { id: "corral/hulling", data: "Yw==" }); // "c"
 
     const hulling = termOf(0);
-    const writes = hulling.write.mock.calls.map((c) =>
-      Array.from(c[0] as Uint8Array),
-    );
-    // The scrollback once — the re-show must not have flushed the queued chunk.
-    expect(writes).toEqual([[97]]);
+    const written = hulling.write.mock.calls
+      .map((c) => new TextDecoder().decode(c[0] as Uint8Array))
+      .join("");
+    expect(written).toBe("abc");
   });
 
-  it("queues the exit marker after the missed output for a hidden session", async () => {
+  it("nudges the TUI to repaint when the attach scrollback was trimmed", async () => {
+    // A capped scrollback is a suffix of the stream; replaying it onto a
+    // blank terminal leaves holes in a diff-painted TUI screen. After it is
+    // written, SIGWINCH (a one-row resize and back) makes the TUI repaint.
+    attachSession.mockResolvedValue({
+      info: {},
+      buffer: [97],
+      total_output: 5000,
+    });
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+
+    const rows = termOf(0).rows;
+    const calls = resizeSession.mock.calls.map(
+      (c) => c[0] as { id: string; rows: number; cols: number },
+    );
+    // The nudge: rows-1 then back to the fitted size by the fit's own call.
+    expect(calls.some((c) => c.rows === rows - 1)).toBe(true);
+    expect(calls[calls.length - 1].rows).toBe(rows);
+  });
+
+  it("does not nudge when the attach scrollback is complete", async () => {
+    attachSession.mockResolvedValue({
+      info: {},
+      buffer: [97],
+      total_output: 1,
+    });
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+
+    const calls = resizeSession.mock.calls.map((c) => c[0] as { rows: number });
+    const rows = termOf(0).rows;
+    expect(calls.some((c) => c.rows === rows - 1)).toBe(false);
+  });
+
+  it("writes the exit marker after the last output for a hidden session", async () => {
     const mgr = new SessionManager({ container, fontSize: 13 });
     await mgr.show("corral/hulling");
     await mgr.show("corral/milking");
     const hulling = termOf(0);
     hulling.write.mockClear();
 
-    // Output and then the exit both land while the pane is hidden.
     fire("session-output", { id: "corral/hulling", data: "aGk=" }); // "hi"
     fire("session-exit", { id: "corral/hulling", code: 0, killed: false });
-    // Nothing written yet: both are parked in order.
-    expect(hulling.write).not.toHaveBeenCalled();
 
-    await mgr.show("corral/hulling");
-
-    // Replayed in order: the output, then the exit marker — never the marker
-    // first, which is what writing it directly to a hidden terminal did.
-    const written = hulling.write.mock.calls
-      .map((c) => new TextDecoder().decode(c[0] as Uint8Array))
-      .join("");
+    const written = hulling.write.mock.calls.map((c) => textOf(c[0])).join("");
+    expect(written.indexOf("hi")).toBeGreaterThanOrEqual(0);
     expect(written.indexOf("hi")).toBeLessThan(
       written.indexOf("[agent exited (0)]"),
     );
+  });
+
+  it("does not lose output parked during a failed attach", async () => {
+    let release: (err: Error) => void = () => {};
+    attachSession.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          release = (err) => reject(err);
+        }),
+    );
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    const showing = mgr.show("corral/hulling");
+    fire("session-output", { id: "corral/hulling", data: "YQ==" }); // "a"
+    release(new Error("gone"));
+    await showing;
+
+    const written = termOf(0)
+      .write.mock.calls.map((c) => textOf(c[0]))
+      .join("");
+    expect(written).toContain("a");
+    expect(written).toContain("failed to attach");
+    // Output parked before the failure stays above the error marker.
+    expect(written.indexOf("a")).toBeLessThan(
+      written.indexOf("failed to attach"),
+    );
+  });
+});
+
+describe("SessionManager session replacement", () => {
+  let container: HTMLDivElement;
+
+  function termOf(i: number): FakeTerminal {
+    const t = FakeTerminal.instances[i];
+    if (!t) throw new Error(`no FakeTerminal at ${i}`);
+    return t;
+  }
+
+  beforeEach(() => {
+    listeners.clear();
+    attachSession.mockReset();
+    attachSession.mockResolvedValue({ info: {}, buffer: [] });
+    resizeSession.mockClear();
+    writeSession.mockClear();
+    FakeTerminal.instances.length = 0;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+  });
+
+  it("starts byte accounting over for a new spawn so the attach overlap is right", async () => {
+    // Session 1 produced/emitted bytes before being replaced. When session 2
+    // starts, the terminal is reused (same xterm), and the new spawn's attach
+    // must compare its snapshot against *its* received count, not the old
+    // spawn's — otherwise the in-flight chunk already in the snapshot would
+    // be written twice.
+    attachSession.mockResolvedValueOnce({
+      info: { session_seq: 1 },
+      buffer: [97, 98, 99, 100],
+      total_output: 4,
+    });
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "YWJjZA==", // "abcd"
+    });
+    const term = termOf(0);
+    term.write.mockClear();
+
+    // Replacement: the backend restarts the counters.
+    mgr.trackSession("corral/hulling", 2);
+    let release: () => void = () => {};
+    attachSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              info: { session_seq: 2 },
+              buffer: [120], // "x"
+              total_output: 1,
+            });
+        }),
+    );
+    const showing = mgr.show("corral/hulling");
+    // The new spawn's "x" event arrives while the attach is pending.
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "eA==",
+    });
+    release();
+    await showing;
+
+    const written = term.write.mock.calls.map((c) => textOf(c[0])).join("");
+    expect(written).toBe("x");
+  });
+
+  it("drops late events carrying an older spawn's seq", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "YQ==", // "a"
+    });
+    const term = termOf(0);
+    term.write.mockClear();
+
+    mgr.trackSession("corral/hulling", 2);
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "Yg==", // late "b" from the old spawn
+    });
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "Yw==", // "c"
+    });
+    const written = term.write.mock.calls.map((c) => textOf(c[0])).join("");
+    expect(written).toBe("c");
+  });
+
+  it("adopts a higher spawn seq from an event that arrives before start resolves", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "YQ==", // "a"
+    });
+    // New spawn's first event lands before trackSession is called.
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "Yg==", // "b"
+    });
+    mgr.trackSession("corral/hulling", 2);
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "Yw==", // "c"
+    });
+    // An older spawn's event is still refused after adoption.
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "ZA==", // "d"
+    });
+    const written = termOf(0)
+      .write.mock.calls.map((c) => textOf(c[0]))
+      .join("");
+    expect(written).toBe("abc");
+  });
+
+  it("ignores a late exit event from a replaced spawn, including its onExit", async () => {
+    const onExit = vi.fn();
+    const mgr = new SessionManager({ container, fontSize: 13, onExit });
+    await mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "YQ==",
+    });
+    mgr.trackSession("corral/hulling", 2);
+    const term = termOf(0);
+    term.write.mockClear();
+
+    fire("session-exit", {
+      id: "corral/hulling",
+      session_seq: 1,
+      code: 0,
+      killed: true,
+    });
+    const written = term.write.mock.calls.map((c) => textOf(c[0])).join("");
+    expect(written).not.toContain("[agent stopped]");
+    // The store's session entry is the replacement now: an old spawn's exit
+    // must not flip it to not-running or fire the exit notification.
+    expect(onExit).not.toHaveBeenCalled();
+  });
+
+  it("drops a parked UTF-8 tail on exit so the next session's first byte is intact", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    const term = termOf(0);
+    term.write.mockClear();
+
+    // "…" is E2 80 A6; send only its first two bytes, then the session ends.
+    const lead = btoa(String.fromCharCode(0xe2, 0x80));
+    fire("session-output", { id: "corral/hulling", data: lead });
+    fire("session-exit", { id: "corral/hulling", code: 0, killed: true });
+    term.write.mockClear();
+
+    // Next session's first chunk starts with ASCII; it must not get E2 80.
+    fire("session-output", { id: "corral/hulling", data: "YQ==" }); // "a"
+    const written = term.write.mock.calls.map((c) => c[0] as Uint8Array);
+    expect(new TextDecoder().decode(written[0])).toBe("a");
+  });
+
+  it("drops a stale spawn's event that arrives during a fresh terminal's first attach", async () => {
+    // No spawn is tracked yet when a fresh terminal starts attaching (e.g.
+    // after a webview reload). A replaced spawn's leftover event lands while
+    // the attach is in flight; the reply names the current spawn. The stale
+    // event's bytes must neither be written nor counted toward the overlap.
+    let release: () => void = () => {};
+    attachSession
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () =>
+              resolve({
+                info: { session_seq: 2 },
+                buffer: [120], // "x" — the current spawn's scrollback
+                total_output: 1,
+              });
+          }),
+      )
+      .mockResolvedValueOnce({
+        info: { session_seq: 2 },
+        buffer: [120],
+        total_output: 1,
+      });
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    const showing = mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1, // old spawn's late event
+      data: "b2xk", // "old"
+    });
+    release();
+    await showing;
+
+    const written = termOf(0)
+      .write.mock.calls.map((c) => textOf(c[0]))
+      .join("");
+    expect(written).toBe("x");
+    expect(written).not.toContain("old");
+  });
+
+  it("skips bytes the attach snapshot already covers but whose events arrive later", async () => {
+    // The snapshot holds "ab" (`total_output` 2). Its "b" event arrives while
+    // attaching (parked), and the "c" event is still in flight when the
+    // attach resolves. `overlap` is 2: the parked "b" is dropped from the
+    // parked chunk, and the leftover 1 byte is skipped from the front of the
+    // next event ("c" from "cd"), leaving "d" as genuinely new output.
+    let release: () => void = () => {};
+    attachSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              info: { session_seq: 1 },
+              buffer: [97, 98], // "ab"
+              total_output: 2,
+            });
+        }),
+    );
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    const showing = mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "Yg==", // "b" — already in the snapshot
+    });
+    release();
+    await showing;
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "Y2Q=", // "cd" — "c" is skipped, "d" written
+    });
+
+    const written = termOf(0)
+      .write.mock.calls.map((c) => textOf(c[0]))
+      .join("");
+    expect(written).toBe("abd");
+  });
+
+  it("re-attaches when an attach reply names a spawn that has since been replaced", async () => {
+    let release: () => void = () => {};
+    attachSession
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () =>
+              resolve({
+                info: { session_seq: 1 },
+                buffer: [97], // old session's scrollback
+                total_output: 1,
+              });
+          }),
+      )
+      .mockResolvedValueOnce({
+        info: { session_seq: 2 },
+        buffer: [120, 121], // "xy" — the new spawn's scrollback
+        total_output: 2,
+      });
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    const showing = mgr.show("corral/hulling");
+    // The old session was replaced while its attach was still in flight.
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "eg==",
+    });
+    release();
+    await showing;
+
+    expect(attachSession).toHaveBeenCalledTimes(2);
+    // The stale scrollback was not written; the re-attach's was.
+    const written = termOf(0)
+      .write.mock.calls.map((c) => textOf(c[0]))
+      .join("");
+    expect(written).not.toContain("a");
+    expect(written).toContain("xy");
+  });
+
+  it("keeps the new spawn's parked output when trackSession drops the old spawn's", async () => {
+    let release: () => void = () => {};
+    attachSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({ info: { session_seq: 1 }, buffer: [], total_output: 0 });
+        }),
+    );
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    const showing = mgr.show("corral/hulling");
+    // Old spawn's message, then the replacement starts: its first event lands
+    // while the terminal is still attaching for the old spawn.
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "b2xk", // "old"
+    });
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "bmV3", // "new"
+    });
+    mgr.trackSession("corral/hulling", 2);
+    release();
+    await showing;
+
+    const written = termOf(0)
+      .write.mock.calls.map((c) => textOf(c[0]))
+      .join("");
+    expect(written).not.toContain("old");
+    expect(written).toContain("new");
+  });
+
+  it("drops an old spawn's parked exit marker when trackSession starts a new spawn", async () => {
+    let release: () => void = () => {};
+    attachSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({ info: { session_seq: 1 }, buffer: [], total_output: 0 });
+        }),
+    );
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    const showing = mgr.show("corral/hulling");
+    // Old spawn exits while the new terminal is attaching: its marker is
+    // parked under the old spawn's seq.
+    fire("session-exit", {
+      id: "corral/hulling",
+      session_seq: 1,
+      code: 0,
+      killed: true,
+    });
+    // The replacement starts; its first event lands and trackSession runs.
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "bmV3", // "new"
+    });
+    mgr.trackSession("corral/hulling", 2);
+    release();
+    await showing;
+
+    const written = termOf(0)
+      .write.mock.calls.map((c) => textOf(c[0]))
+      .join("");
+    expect(written).not.toContain("[agent stopped]");
+    expect(written).toContain("new");
+  });
+
+  it("drops parked old-spawn output when trackSession runs while the old attach is in flight", async () => {
+    // The realistic replace order: the terminal is still attaching for spawn
+    // 1, spawn-1 output is parked, then `start_session` for spawn 2 resolves
+    // (`trackSession(2)`) before any spawn-2 event or attach reply arrives.
+    let release: () => void = () => {};
+    attachSession
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () =>
+              resolve({
+                info: { session_seq: 1 },
+                buffer: [],
+                total_output: 0,
+              });
+          }),
+      )
+      .mockResolvedValueOnce({
+        info: { session_seq: 2 },
+        buffer: [120], // "x" — spawn 2's scrollback
+        total_output: 1,
+      });
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    const showing = mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "b2xk", // "old"
+    });
+    mgr.trackSession("corral/hulling", 2);
+    // The old spawn's exit slips in after trackSession, before any spawn-2
+    // event: it must be ignored (not written, no marker parked).
+    fire("session-exit", {
+      id: "corral/hulling",
+      session_seq: 1,
+      code: 0,
+      killed: true,
+    });
+    release();
+    await showing;
+
+    const written = termOf(0)
+      .write.mock.calls.map((c) => textOf(c[0]))
+      .join("");
+    expect(written).toBe("x");
+  });
+
+  it("drops live output stamped with an older spawn after trackSession", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "YQ==", // "a"
+    });
+    mgr.trackSession("corral/hulling", 2);
+    const term = termOf(0);
+    term.write.mockClear();
+
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "b2xk", // "old" — stale
+    });
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "bmV3", // "new"
+    });
+    const written = term.write.mock.calls.map((c) => textOf(c[0])).join("");
+    expect(written).toBe("new");
+  });
+
+  it("treats trackSession without a seq as starting over with no spawn identity", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "YQ==", // "a"
+    });
+    const term = termOf(0);
+    term.write.mockClear();
+
+    // No seq to compare against: tracking resets to "unknown spawn", so the
+    // next identified event is accepted provisionally (and its seq adopted).
+    mgr.trackSession("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "bmV3", // "new"
+    });
+    const written = term.write.mock.calls.map((c) => textOf(c[0])).join("");
+    expect(written).toBe("new");
+  });
+});
+
+describe("SessionManager terminal report", () => {
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    listeners.clear();
+    attachSession.mockReset();
+    attachSession.mockResolvedValue({ info: {}, buffer: [] });
+    dumpSessionTerminal.mockClear();
+    FakeTerminal.instances.length = 0;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+  });
+
+  it("returns null without writing when no session is active", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    expect(await mgr.dumpActive()).toBeNull();
+    expect(dumpSessionTerminal).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed dump and returns null", async () => {
+    useStore.setState({ toasts: [] });
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    dumpSessionTerminal.mockRejectedValueOnce(new Error("disk full"));
+    expect(await mgr.dumpActive()).toBeNull();
+    expect(
+      useStore.getState().toasts.some((t) => t.message.includes("disk full")),
+    ).toBe(true);
+  });
+
+  it("writes the screen and the event log through dump_session_terminal", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    // One visible chunk, then the same session hidden and re-shown, so the
+    // report has both visible and hidden output events to show.
+    fire("session-output", { id: "corral/hulling", data: "aGk=" });
+    mgr.hideAll();
+    fire("session-output", { id: "corral/hulling", data: "dGhlcmU=" });
+    await mgr.show("corral/hulling");
+
+    const term = FakeTerminal.instances[0];
+    term.getCellText = [
+      ["h", "i"],
+      ["o", "k"],
+    ];
+    term.isWrapped = [false, true];
+
+    expect(await mgr.dumpActive()).toBe("/data/corral/terminal-dump.json");
+    expect(dumpSessionTerminal).toHaveBeenCalledTimes(1);
+    const report = JSON.parse(dumpSessionTerminal.mock.calls[0][0].report);
+    expect(report.id).toBe("corral/hulling");
+    // The screen keeps the full cell grid and the wrapped flag.
+    expect(report.lines.lines[1][0]).toBe(1);
+    expect(report.lines.lines[1][1].trimEnd()).toBe("ok");
+    // The grid is full width, so a row printed short and a row that exactly
+    // filled the line are distinguishable (see `bufferLines`).
+    expect(report.lines.lines[1][1]).toHaveLength(term.cols);
+    expect(report.lines.lines[1][2]).toBe(true);
+    // Both output chunks are in the log, in arrival order, with the
+    // visible/hidden distinction recorded.
+    const kinds = report.events.map((e: { kind: string }) => e.kind);
+    expect(kinds).toContain("output");
+    const outputs = report.events.filter(
+      (e: { kind: string }) => e.kind === "output",
+    );
+    expect(
+      outputs.map((e: { detail: { head: string } }) => e.detail.head),
+    ).toEqual(["hi", "there"]);
+    expect(
+      outputs.map((e: { detail: { active: boolean } }) => e.detail.active),
+    ).toEqual([true, false]);
+  });
+});
+
+describe("SessionManager terminal report payloads", () => {
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    listeners.clear();
+    attachSession.mockReset();
+    attachSession.mockResolvedValue({ info: {}, buffer: [] });
+    dumpSessionTerminal.mockClear();
+    FakeTerminal.instances.length = 0;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+  });
+
+  it("keeps sequence numbers, full payloads and a write trace", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    fire("session-output", { id: "corral/hulling", data: "aGk=" }); // "hi"
+    await mgr.dumpActive();
+    const report = JSON.parse(dumpSessionTerminal.mock.calls[0][0].report);
+    const output = report.events.find(
+      (e: { kind: string }) => e.kind === "output",
+    );
+    expect(output.detail.seq).toBe(1);
+    expect(output.payload).toBe("aGk=");
+    const writes = report.events.filter(
+      (e: { kind: string }) => e.kind === "write",
+    );
+    expect(writes.at(-1).detail.src).toBe("live:1");
+    expect(writes.at(-1).detail.len).toBe(2);
+  });
+});
+
+describe("SessionManager UTF-8 chunk carry", () => {
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    listeners.clear();
+    attachSession.mockReset();
+    attachSession.mockResolvedValue({ info: {}, buffer: [] });
+    FakeTerminal.instances.length = 0;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+  });
+
+  it("does not hand xterm a split multi-byte character across events", async () => {
+    // `…` is E2 80 A6 — split after E2 80, which xterm's decoder mishandles.
+    // The first chunk's write must stop before E2, and the next write start
+    // with E2 80 A6.
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    const term = FakeTerminal.instances[0];
+    term.write.mockClear();
+
+    const part1 = new Uint8Array([
+      ...new TextEncoder().encode("ab"),
+      0xe2,
+      0x80,
+    ]);
+    const part2 = new Uint8Array([0xa6, ...new TextEncoder().encode("cd")]);
+    fire("session-output", {
+      id: "corral/hulling",
+      data: btoa(String.fromCharCode(...part1)),
+    });
+    fire("session-output", {
+      id: "corral/hulling",
+      data: btoa(String.fromCharCode(...part2)),
+    });
+
+    const written = term.write.mock.calls.map((c) => c[0] as Uint8Array);
+    expect(
+      written.every((w) => {
+        const s = new TextDecoder("utf-8", { fatal: true }).decode(w);
+        return s.length > 0;
+      }),
+    ).toBe(true);
+    expect(new TextDecoder().decode(written[0])).toBe("ab");
+    expect(new TextDecoder().decode(written[1])).toBe("…cd");
   });
 });

@@ -3,6 +3,7 @@ import { closeTab, selectWorktree } from "../lib/actions";
 import { DEFAULT_DIFF_FONT_SIZE, zoomDiffFont } from "../lib/diffFont";
 import { findOwnsEscape } from "../lib/find";
 import { toggleSetting } from "../lib/settings";
+import { isTextEntryTarget } from "../lib/text-entry";
 import { useStore, visibleWorktreeIds, worktreeTabIds } from "../store";
 
 /**
@@ -12,7 +13,9 @@ import { useStore, visibleWorktreeIds, worktreeTabIds } from "../store";
  * selected worktree, wrapping (but not while Settings or the command palette
  * is open). Ctrl/⌘ +/-/0 zooms the active terminal's
  * font. Ctrl/⌘ + Shift + R force-repaints the active terminal (fixes rare
- * WebGL rendering glitches). Ctrl/⌘ + K toggles the command palette; Ctrl/⌘
+ * WebGL rendering glitches). Ctrl/⌘ + Shift + D writes a diagnostic report of
+ * the active terminal to a file (see `SessionManager.dumpActive`).
+ * Ctrl/⌘ + K toggles the command palette; Ctrl/⌘
  * + , opens Settings. All fire on `keydown` in the capture phase, so they
  * beat the terminal (which only sees `keypress`-equivalent data). While the
  * File tab is active, +/-/0 zoom its font instead of the terminal's.
@@ -24,6 +27,19 @@ function handleShortcut(e: KeyboardEvent): void {
   if (e.shiftKey && e.key.toLowerCase() === "r") {
     e.preventDefault();
     s.sessionMgr?.repaintActive();
+    return;
+  }
+
+  if (e.shiftKey && e.key.toLowerCase() === "d") {
+    // A diagnostic file write, not a navigation key: leave the chord to any
+    // focused text field or open modal dialog instead of swallowing it and
+    // writing a dump from there (a dialog's focus may sit on its backdrop or
+    // a button, not only a field).
+    if (isTextEntryTarget(e.target) || document.querySelector("dialog[open]"))
+      return;
+    e.preventDefault();
+    // Key repeat on a held chord would write a dump per repeat tick.
+    if (!e.repeat) void s.sessionMgr?.dumpActive();
     return;
   }
 
