@@ -1,6 +1,9 @@
+import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import { initProvisioning } from "./provisioning-events";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 const bytes = (...values: number[]) => Uint8Array.from(values);
 
@@ -16,6 +19,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
   listeners.clear();
+  vi.mocked(invoke).mockReset().mockResolvedValue([]);
 });
 
 describe("initProvisioning", () => {
@@ -82,5 +86,18 @@ describe("initProvisioning", () => {
     expect(state?.dropped).toBe(2);
     // The oldest bytes were trimmed, so the tail is the most recent chunk.
     expect(Array.from(state?.output ?? []).slice(-2)).toEqual([2, 3]);
+  });
+
+  it("re-reads the worktrees when the backend announces a project-settings save", async () => {
+    await initProvisioning();
+    const before = useStore.getState().projectSettingsVersion;
+    expect(listeners.has("project-settings-changed")).toBe(true);
+
+    listeners.get("project-settings-changed")?.({ payload: undefined });
+
+    expect(useStore.getState().projectSettingsVersion).toBe(before + 1);
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("list_worktrees", undefined);
+    });
   });
 });

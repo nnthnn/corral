@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useStore } from "../store";
 import type { ProvisionState } from "../types";
 import { decodeBase64 } from "./base64";
+import { loadAll } from "./data";
 import {
   appendBoundedOutput,
   EMPTY_OUTPUT,
@@ -35,8 +36,11 @@ function appendOutput(
 
 /** Backend streams a post-create setup command's output over these events
  * (see `src-tauri/src/commands/provision.rs`) — mirror them into the store
- * so `ProvisionPanel` can render live without polling. Called once from
- * `bootstrap.ts`. */
+ * so `ProvisionPanel` can render live without polling. Also listens for
+ * `project-settings-changed` (emitted by `save_project_settings`) so every
+ * open Setup tab — and each worktree's `has_setup_command` flag — sees a
+ * newly edited project setup command without an app restart. Called once
+ * from `bootstrap.ts`. */
 export async function initProvisioning(): Promise<void> {
   await listen<OutputEvent>("provision-output", (event) => {
     const { key, data } = event.payload;
@@ -59,5 +63,15 @@ export async function initProvisioning(): Promise<void> {
       exit_code: code,
     });
     useStore.setState({ provisioning });
+  });
+
+  await listen("project-settings-changed", () => {
+    // Bump first so a mounted Setup tab re-reads its command at once, then
+    // reload the worktrees so `has_setup_command` (which drives Run vs. Add)
+    // follows the edit too.
+    useStore.setState((s) => ({
+      projectSettingsVersion: s.projectSettingsVersion + 1,
+    }));
+    void loadAll();
   });
 }

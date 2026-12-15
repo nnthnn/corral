@@ -316,12 +316,14 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
   }
 
   // The command itself, for the toolbar: `has_setup_command` only says one
-  // exists. Re-read when the project settings dialog closes, so an edit there
-  // shows up here.
+  // exists. Re-read when the backend announces a project-settings save
+  // (`projectSettingsVersion`), so an edit shows up in every open Setup tab
+  // without a restart, even while its dialog is still up.
   const [setupCommand, setSetupCommand] = useState<string | null>(null);
-  const settingsOpenFor = useStore((s) => s.projectSettingsTarget);
+  const settingsVersion = useStore((s) => s.projectSettingsVersion);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: settingsVersion is deliberately in the deps — it bumps when the backend announces a save so an already-open tab re-reads the command, even though the effect body doesn't reference it
   useEffect(() => {
-    if (!hasCommand || settingsOpenFor) return;
+    if (!hasCommand) return;
     let cancelled = false;
     invoke("get_project_settings", { project: wt.project })
       .then((settings) => {
@@ -339,7 +341,7 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     return () => {
       cancelled = true;
     };
-  }, [hasCommand, wt.project, settingsOpenFor]);
+  }, [hasCommand, wt.project, settingsVersion]);
 
   const { tone, text: title } =
     paneError?.retry === "restart" && !state?.running
