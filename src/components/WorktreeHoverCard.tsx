@@ -153,25 +153,42 @@ export function WorktreeHoverCard({
   // Keep the card inside the viewport. Anchored at the row's top, a row near
   // the bottom of the sidebar (a long project list) put the card's footer —
   // the editable note and the Rebase/Merge actions — below the window edge,
-  // where it was clipped. Measure the card after mount and clamp its top so
-  // the whole card stays in view; `maxHeight` + scrolling covers a window
-  // too short for the card at all.
+  // where it was clipped. Measure the card and clamp its top into
+  // `[margin, innerHeight - margin - height]` — both bounds, since the row's
+  // own top can be below the window's (the last visible row in a scrolled
+  // sidebar) as well as near the bottom. `maxHeight` + scrolling covers a
+  // window too short for the card at all.
   const cardRef = useRef<HTMLDivElement>(null);
   const [cardTop, setCardTop] = useState(anchorRect.top);
-  // Re-measure when the card's content changes the height (note field
-  // opening, a PR resolving, …) or the anchor row moves.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure when the card's content or anchor changes
+  // Measure the card's own box (ResizeObserver + window resize) rather than a
+  // fixed list of content inputs: a PR resolving, a note field opening or a
+  // font landing all change the height without necessarily changing one of
+  // them, and the observer catches them all. Re-clamp when the anchor row
+  // moves too.
+  const anchorTop = anchorRect.top;
   useEffect(() => {
     const card = cardRef.current;
     if (!card) return;
     const margin = 16;
-    const height = card.offsetHeight;
-    let top = anchorRect.top;
-    if (top + height > window.innerHeight - margin) {
-      top = Math.max(margin, window.innerHeight - margin - height);
-    }
-    setCardTop(top);
-  }, [anchorRect.top, anchorRect.bottom, noteOpen, note, blurb, prInfo]);
+    const clamp = () => {
+      // `getBoundingClientRect().height` rather than `offsetHeight`: the
+      // latter rounds to an integer, and the card's real height is
+      // fractional once lines land on half-pixel metrics. Same choice as
+      // `SettingsForm`'s sticky-offset measurement.
+      const height = card.getBoundingClientRect().height;
+      const maxTop = window.innerHeight - margin - height;
+      const top = Math.max(margin, Math.min(anchorTop, maxTop));
+      setCardTop((prev) => (prev === top ? prev : top));
+    };
+    clamp();
+    const observer = new ResizeObserver(clamp);
+    observer.observe(card, { box: "border-box" });
+    window.addEventListener("resize", clamp);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", clamp);
+    };
+  }, [anchorTop]);
 
   return (
     // `role="group"`, not `tooltip`: this card contains an input, buttons and
