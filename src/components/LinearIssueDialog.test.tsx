@@ -600,7 +600,7 @@ describe("LinearIssueDialog key lifecycle", () => {
 
     await vi.waitFor(() =>
       expect(
-        useStore.getState().toasts.some((t) => t.message.includes("HTTP 500")),
+        useStore.getState().toasts.some((t) => t.output?.includes("HTTP 500")),
       ).toBe(true),
     );
   });

@@ -582,3 +582,9 @@ export function shortcutLabel(key: string): string {
       : `${navigator.platform} ${navigator.userAgent}`;
   return /Mac|iPhone|iPad/.test(platform) ? `⌘${key}` : `Ctrl+${key}`;
 }
+
+/** The last segment of a `/`-separated path: `decks/wick/deck.json` →
+ * `deck.json`. */
+export function basename(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}

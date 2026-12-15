@@ -37,9 +37,9 @@ export function RemoveProjectDialog() {
         useStore.setState({ projectSettingsTarget: null });
       }
       await loadAll();
-      showSuccess("Project removed.");
+      showSuccess(`Removed ${project}`);
     } catch (err) {
-      showError(`Couldn't remove project: ${err}`);
+      showError({ title: `Couldn't remove ${project}`, output: err });
       setSubmitting(false);
     }
   }

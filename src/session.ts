@@ -16,7 +16,7 @@ import {
   resolveTerminalFontFamily,
 } from "./lib/terminal";
 import { isTextEntryTarget } from "./lib/text-entry";
-import { showError, showSuccess } from "./lib/toasts";
+import { showError, showInfo, showSuccess, showWarning } from "./lib/toasts";
 import { useStore } from "./store";
 import "@xterm/xterm/css/xterm.css";
 
@@ -673,7 +673,7 @@ export class SessionManager {
     if (key === "c" && entry.term.hasSelection()) {
       e.preventDefault();
       writeText(entry.term.getSelection()).catch((err) =>
-        showError(`Wouldn't copy: ${err}`),
+        showError({ title: "Couldn't copy the selection", output: err }),
       );
       return false;
     }
@@ -695,7 +695,7 @@ export class SessionManager {
           });
           entry.term.paste(`"${path}" `);
         })
-        .catch((err) => showError(`Wouldn't paste: ${err}`));
+        .catch((err) => showError({ title: "Couldn't paste", output: err }));
       return false;
     }
     return true;
@@ -776,7 +776,10 @@ export class SessionManager {
     if (!entry) {
       // Not silently ignoring the drop (the old behavior): dropping files is
       // a deliberate gesture, so say why nothing happened.
-      showError("Start the agent first, then drop files to attach them.");
+      showInfo({
+        title: "Start the agent first",
+        detail: "Then drop the files again to attach them.",
+      });
       return;
     }
     entry.term.paste(`${paths.map((p) => `"${p}"`).join(" ")} `);
@@ -991,7 +994,7 @@ export class SessionManager {
     if (hint) {
       this.hintedSessions.add(id);
       this.hintBuffers.delete(id);
-      showError(hint, { sticky: true });
+      showWarning({ ...hint, subject: id });
     }
   }
 
@@ -1016,28 +1019,13 @@ export class SessionManager {
     return true;
   }
 
-  /** Paste `text` into the currently active session's terminal, as if it
-   * were typed/dropped there — same underlying mechanism as clipboard paste
-   * and file drop (`entry.term.paste`) — then submit it by writing an Enter
-   * keystroke to the PTY. Used by "add to chat" actions (a failed check's
-   * log, PR comments) to hand context to the agent without the user
-   * manually copy-pasting or pressing Enter themselves. Returns false
-   * without writing anything when there's no active session. */
-  pasteToActive(text: string): boolean {
-    if (!this.activeId) return false;
-    const entry = this.entries.get(this.activeId);
-    if (!entry) return false;
-    entry.term.paste(text);
-    invoke("write_session", { id: this.activeId, data: "\r" }).catch(() => {});
-    return true;
-  }
-
   /** Submit a generated one-line prompt to a specific session: echo it into
    * that session's terminal (`term.paste`) so the injected prompt is visible
    * even though the agent TUI runs in raw mode, then confirm the Enter
-   * keystroke reached the backend. Unlike `pasteToActive`, this never follows
-   * mutable UI focus — it targets `id` directly — and reports a failed write
-   * instead of silently swallowing it. */
+   * keystroke reached the backend. Targets `id` directly rather than the
+   * active terminal, which has no id while the agent pane is hidden (another
+   * tab showing), and reports a failed write instead of swallowing it. Used
+   * by the "add to chat" actions via `lib/agent-chat.ts`. */
   async submitTo(id: string, text: string): Promise<boolean> {
     const entry = this.entries.get(id);
     if (!entry) return false;
@@ -1189,10 +1177,13 @@ export class SessionManager {
       const path = await invoke("dump_session_terminal", {
         report: JSON.stringify(report, null, 1),
       });
-      showSuccess(`Terminal report written to ${path}`, { sticky: true });
+      showSuccess(`Terminal report written to ${path}`);
       return path;
     } catch (err) {
-      showError(`Couldn't write the terminal report: ${err}`);
+      showError({
+        title: "Couldn't write the terminal report",
+        output: err,
+      });
       return null;
     }
   }

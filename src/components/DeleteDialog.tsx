@@ -70,7 +70,11 @@ export function DeleteDialog() {
       return;
     }
     void removeWorktree(wt, deleteBranch).catch((err) =>
-      showError(`Couldn't clear it out: ${err}`),
+      showError({
+        title: `Couldn't clear out ${wt.feature}`,
+        detail: "It's back in the sidebar.",
+        output: err,
+      }),
     );
   }
 

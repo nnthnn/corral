@@ -435,7 +435,7 @@ function CommentCard({
             <Button
               variant="ghost"
               className="ml-auto shrink-0 px-2 py-1 text-sub"
-              onClick={() => addCommentsToChat([comment])}
+              onClick={() => void addCommentsToChat(wt, [comment])}
             >
               Add to chat
             </Button>
@@ -1589,7 +1589,7 @@ export function PrPane({
               <Button
                 variant="ghost"
                 className="px-3 py-1.5 text-sub"
-                onClick={() => addCommentsToChat(comments)}
+                onClick={() => void addCommentsToChat(wt, comments)}
               >
                 Add all comments to chat
               </Button>

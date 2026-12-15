@@ -132,7 +132,7 @@ export function attachCopyOnCtrlC(term: Terminal): void {
     if (e.key.toLowerCase() === "c" && term.hasSelection()) {
       e.preventDefault();
       writeText(term.getSelection()).catch((err) =>
-        showError(`Wouldn't copy: ${err}`),
+        showError({ title: "Couldn't copy the selection", output: err }),
       );
       return false;
     }

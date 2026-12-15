@@ -103,7 +103,13 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
           provisioning.set(id, next);
           useStore.setState({ provisioning });
         })
-        .catch((err) => showError(`Setup output wouldn't load: ${err}`));
+        .catch((err) =>
+          showError({
+            title: "Setup output didn't load",
+            subject: id,
+            output: err,
+          }),
+        );
     }
   }, [id]);
 
@@ -254,7 +260,7 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
         exit_code: null,
       });
       useStore.setState({ provisioning: rolledBack });
-      showError(`Setup wouldn't restart: ${err}`);
+      showError({ title: "Setup didn't restart", subject: id, output: err });
     }
   }
 
@@ -262,7 +268,7 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     try {
       await invoke("stop_provision", { key: id });
     } catch (err) {
-      showError(`Setup wouldn't stop: ${err}`);
+      showError({ title: "Setup didn't stop", subject: id, output: err });
     }
   }
 

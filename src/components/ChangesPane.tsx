@@ -25,7 +25,7 @@ import { toggleSetting } from "../lib/settings";
 import { showError } from "../lib/toasts";
 import { currentWt, useStore } from "../store";
 import type { ChangedFile, Worktree } from "../types";
-import { isMergeComplete, wtId } from "../utils";
+import { basename, isMergeComplete, wtId } from "../utils";
 import { Button } from "./Button";
 import { ChangeStat } from "./ChangeStatusBadges";
 import { CopyPathMenu } from "./CopyPathMenu";
@@ -366,7 +366,12 @@ export function ChangesPane() {
       await revertFile(wt, f.path, f.old_path);
       setRevertPath(null);
     } catch (err) {
-      showError(`Couldn't discard ${f.path}: ${err}`);
+      showError({
+        title: `Couldn't discard ${basename(f.path)}`,
+        detail: f.path,
+        subject: wtId(wt),
+        output: err,
+      });
     } finally {
       setReverting(false);
     }
@@ -386,7 +391,12 @@ export function ChangesPane() {
     // `openFileView` picks the diff or preview body for this file; either way
     // it lands in the one File tab, so the row above stays the marked one.
     openFileView(wt, f.path).catch((err) =>
-      showError(`Couldn't open ${f.path}: ${err}`),
+      showError({
+        title: `Couldn't open ${basename(f.path)}`,
+        detail: f.path,
+        subject: wtId(wt),
+        output: err,
+      }),
     );
   }
 

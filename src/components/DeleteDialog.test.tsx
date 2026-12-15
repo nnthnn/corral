@@ -337,8 +337,8 @@ describe("DeleteDialog", () => {
     expect(useStore.getState().deleteTarget).toBeNull();
     await vi.advanceTimersByTimeAsync(200);
     await waitFor(() =>
-      expect(useStore.getState().toasts.map((t) => t.message)).toContain(
-        "Couldn't clear it out: Error: boom",
+      expect(useStore.getState().toasts).toContainEqual(
+        expect.objectContaining({ kind: "error", output: "boom" }),
       ),
     );
     // And the row is back, not exiting.

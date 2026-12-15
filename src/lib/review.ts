@@ -8,7 +8,7 @@ import type {
 import { wtId } from "../utils";
 import { startAgent } from "./agent-actions";
 import { invoke } from "./tauri";
-import { showError, showSuccess } from "./toasts";
+import { showError, showInfo, showSuccess } from "./toasts";
 
 /** A branch whose diff is at most this many changed files *and* this many
  * changed lines is "small" — one pass is enough, and a staged checklist would
@@ -528,7 +528,12 @@ export async function dismissReviewFinding(
     });
   } catch (err) {
     useStore.setState({ dismissedFindings: before });
-    showError(`Couldn't dismiss that comment: ${err}`);
+    showError({
+      title: "Couldn't dismiss the comment",
+      detail: "It's back in the diff.",
+      subject: key,
+      output: err,
+    });
   }
 }
 
@@ -562,12 +567,20 @@ export async function addReviewFindingToChat(
   }
   const current = useStore.getState();
   if (current.selectedId !== id || !current.sessions.get(id)?.running) {
-    showError("Start the agent for this worktree to add the comment to chat.");
+    showInfo({
+      title: "Start the agent first",
+      detail: "Then add the comment to chat again.",
+      subject: id,
+    });
     return;
   }
   useStore.setState({ activeTab: "agent" });
   if (!(await current.sessionMgr?.submitTo(id, prompt))) {
-    showError("Couldn't send the comment to the agent.");
+    showError({
+      title: "Couldn't reach the agent",
+      detail: "The comment didn't send. Try again.",
+      subject: id,
+    });
   }
 }
 
@@ -589,12 +602,20 @@ export async function askAgentToReview(wt: Worktree): Promise<void> {
   const initial = useStore.getState();
   if (initial.reviewingIds.has(id)) return;
   if (initial.selectedId !== id) {
-    showError("Select this worktree before asking for a review.");
+    showInfo({
+      title: "Select the worktree first",
+      detail: "A review runs in the worktree you're looking at.",
+      subject: id,
+    });
     return;
   }
   const session = initial.sessions.get(id);
   if (session?.running && !session.waiting) {
-    showError("Wait for the agent to finish its current task before a review.");
+    showInfo({
+      title: "Wait for the agent to finish",
+      detail: "It's mid-task. Ask for the review once it's waiting.",
+      subject: id,
+    });
     return;
   }
   const reviewingIds = new Set(initial.reviewingIds);
@@ -633,9 +654,11 @@ export async function askAgentToReview(wt: Worktree): Promise<void> {
 
     const current = useStore.getState();
     if (current.selectedId !== id || !current.sessions.get(id)?.running) {
-      showError(
-        "The review was cancelled because the active worktree or agent changed.",
-      );
+      showInfo({
+        title: "Review cancelled",
+        detail: "The worktree or its agent changed before it started.",
+        subject: id,
+      });
       return;
     }
     useStore.setState({ activeTab: "agent" });
@@ -645,12 +668,16 @@ export async function askAgentToReview(wt: Worktree): Promise<void> {
         reviewPromptMarkdown(wt, scope, current.settings.harness, path),
       ))
     ) {
-      showError("Couldn't send the review request to the active agent.");
+      showError({
+        title: "Couldn't reach the agent",
+        detail: "The review request didn't send. Try again.",
+        subject: id,
+      });
       return;
     }
-    showSuccess("Asked the agent to review this branch.");
+    showSuccess({ title: "Asked the agent for a review", subject: id });
   } catch (err) {
-    showError(`Couldn't start the review: ${err}`);
+    showError({ title: "Couldn't start the review", subject: id, output: err });
   } finally {
     const stillReviewing = new Set(useStore.getState().reviewingIds);
     stillReviewing.delete(id);

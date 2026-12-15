@@ -3,7 +3,7 @@ import type { Worktree } from "../types";
 import { wtId } from "../utils";
 import { resetAlertLatch } from "./notifications";
 import { invoke } from "./tauri";
-import { showError } from "./toasts";
+import { showError, type ToastInput } from "./toasts";
 
 export const agentButtonLabel = (wt: Worktree): string =>
   wt.has_resumable_session ? "Resume agent" : "Start agent";
@@ -50,7 +50,17 @@ export async function startAgent(wt: Worktree, fresh = false): Promise<void> {
       );
     useStore.setState({ sessions, notifiedWaiting, worktrees });
   } catch (err) {
-    showError(`Wouldn't start. Check your agent executable PATH. (${err})`);
+    showError({
+      title: "Agent didn't start",
+      detail:
+        "Check the agent command in Settings. It may not be on your PATH.",
+      subject: id,
+      output: err,
+      action: {
+        label: "Open Settings",
+        run: () => useStore.setState({ settingsOpen: true }),
+      },
+    });
   } finally {
     const stillStarting = new Set(useStore.getState().startingIds);
     stillStarting.delete(id);
@@ -91,7 +101,15 @@ export async function openEditor(
   try {
     await invoke("open_in_zed", { path: wt.path, editorCommand: command });
   } catch (err) {
-    showError(`${label} wouldn't open: ${err}`);
+    showError({
+      title: `${label} didn't open`,
+      subject: wtId(wt),
+      output: err,
+      ...settingsFix(
+        command === useStore.getState().settings.editor_command,
+        "editor",
+      ),
+    });
   }
 }
 
@@ -104,6 +122,30 @@ export async function openTerminal(
   try {
     await invoke("open_terminal", { path: wt.path, terminalCommand: command });
   } catch (err) {
-    showError(`${label} wouldn't open: ${err}`);
+    showError({
+      title: `${label} didn't open`,
+      subject: wtId(wt),
+      output: err,
+      ...settingsFix(
+        command === useStore.getState().settings.terminal_command,
+        "terminal",
+      ),
+    });
   }
+}
+
+/** Point at Settings when the command that failed is the one set there. An
+ * app picked from "Open with" isn't, so Settings can't fix it. */
+function settingsFix(
+  fromSettings: boolean,
+  what: "editor" | "terminal",
+): Pick<ToastInput, "detail" | "action"> {
+  if (!fromSettings) return {};
+  return {
+    detail: `Check the ${what} command in Settings.`,
+    action: {
+      label: "Open Settings",
+      run: () => useStore.setState({ settingsOpen: true }),
+    },
+  };
 }

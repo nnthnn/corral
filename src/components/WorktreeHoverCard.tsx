@@ -45,7 +45,7 @@ async function copyBranch(branch: string): Promise<void> {
     await writeText(branch);
     showSuccess(`Copied ${branch}`);
   } catch (err) {
-    showError(`Wouldn't copy the branch name: ${err}`);
+    showError({ title: "Couldn't copy the branch name", output: err });
   }
 }
 

@@ -6,14 +6,14 @@ describe("detectOpencode2Hint", () => {
     const hint = detectOpencode2Hint(
       "Invalid opencode/openai-compatible-chat stream event",
     );
-    expect(hint).toContain("updating OpenCode v2");
+    expect(hint?.detail).toContain("Updating OpenCode v2");
   });
 
   it("detects the error through ANSI color codes", () => {
     const hint = detectOpencode2Hint(
       "\x1b[31mInvalid opencode/openai-compatible-chat stream event\x1b[0m",
     );
-    expect(hint).toContain("updating OpenCode v2");
+    expect(hint?.detail).toContain("Updating OpenCode v2");
   });
 
   it("returns null for unrelated output", () => {

@@ -1110,3 +1110,29 @@ body.suspend-hover * {
     animation: project-add-nudge 500ms ease-out 2;
   }
 }
+
+/* A toast's time left: the line shrinks to nothing as its timer runs, and
+ * stops while the pointer is over the stack, as the timer does
+ * (`pauseToasts`). Scaled rather than resized, so it never relayouts. */
+@keyframes toast-timer {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+.toast-timer {
+  transform-origin: left;
+  animation: toast-timer linear forwards;
+}
+.toast-host:hover .toast-timer {
+  animation-play-state: paused;
+}
+/* With reduced motion there's no countdown to show: a static line would
+ * claim a timer that never moves, so drop it. The toast still leaves. */
+@media (prefers-reduced-motion: reduce) {
+  .toast-timer {
+    display: none;
+  }
+}

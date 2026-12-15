@@ -29,7 +29,11 @@ export async function loadDir(wt: Worktree, path: string): Promise<void> {
     fileTree.set(key, entries);
     useStore.setState({ fileTree });
   } catch (err) {
-    showError(`Couldn't list ${path || "the worktree root"}: ${err}`);
+    showError({
+      title: `Couldn't list ${path || "the worktree's files"}`,
+      subject: wtId(wt),
+      output: err,
+    });
   }
 }
 

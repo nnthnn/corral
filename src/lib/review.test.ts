@@ -24,7 +24,11 @@ import {
 import * as toasts from "./toasts";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("./toasts", () => ({ showError: vi.fn(), showSuccess: vi.fn() }));
+vi.mock("./toasts", () => ({
+  showError: vi.fn(),
+  showInfo: vi.fn(),
+  showSuccess: vi.fn(),
+}));
 // Starting a fresh session is exercised by `agent-actions.test.ts`; here it
 // only needs to resolve so the send path can run.
 vi.mock("./agent-actions", () => ({ startAgent: vi.fn(async () => {}) }));
@@ -284,6 +288,7 @@ describe("askAgentToReview", () => {
     vi.mocked(invoke).mockReset();
     vi.mocked(toasts.showError).mockClear();
     vi.mocked(toasts.showSuccess).mockClear();
+    vi.mocked(toasts.showInfo).mockClear();
     useStore.setState({
       activeTab: "agent",
       reviewingIds: new Set(),
@@ -316,7 +321,9 @@ describe("askAgentToReview", () => {
 
     expect(startAgent).toHaveBeenCalledWith(wt);
     expect(submitTo).not.toHaveBeenCalled();
-    expect(toasts.showError).toHaveBeenCalled();
+    expect(toasts.showInfo).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Review cancelled" }),
+    );
     vi.useRealTimers();
   });
 
@@ -330,7 +337,7 @@ describe("askAgentToReview", () => {
     await askAgentToReview(wt);
 
     expect(submitTo).not.toHaveBeenCalled();
-    expect(toasts.showError).toHaveBeenCalled();
+    expect(toasts.showInfo).toHaveBeenCalled();
   });
 
   it("refuses while the agent is busy", async () => {
@@ -339,7 +346,7 @@ describe("askAgentToReview", () => {
     await askAgentToReview(wt);
 
     expect(submitTo).not.toHaveBeenCalled();
-    expect(toasts.showError).toHaveBeenCalled();
+    expect(toasts.showInfo).toHaveBeenCalled();
   });
 
   it("fetches the scope, writes the instructions and submits them to the session", async () => {

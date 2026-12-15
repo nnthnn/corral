@@ -3,7 +3,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useDialogRef } from "../hooks/useDialogRef";
 import { loadAll } from "../lib/data";
 import { invoke } from "../lib/tauri";
-import { showError, showSuccess } from "../lib/toasts";
+import { showSuccess, showWarning } from "../lib/toasts";
 import { createWorktree } from "../lib/worktrees";
 import { useStore } from "../store";
 import { wtId } from "../utils";
@@ -63,14 +63,16 @@ export function NewProjectDialog() {
         name: nameTrimmed,
       });
       close();
-      showSuccess(`Project ${project} created.`);
+      showSuccess(`Created ${project}`);
       // Mirrors `addProject`: register first, then build the first pen and
       // start its agent. A failure here must not leave the new project
       // invisible in the sidebar, so reload regardless.
       const wt = await createWorktree(project).catch(async (err) => {
-        showError(
-          `Project created, but couldn't build the first pen. (${err})`,
-        );
+        showWarning({
+          title: `Created ${project}, but its first pen didn't build`,
+          detail: "Add a worktree from the sidebar to try again.",
+          output: err,
+        });
         await loadAll();
         return null;
       });

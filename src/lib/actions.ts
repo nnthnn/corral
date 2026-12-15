@@ -8,7 +8,7 @@ import { forgetPrState, movePrState } from "./pr";
 import { refreshReviewFindings } from "./review";
 import { toggleSetting } from "./settings";
 import { invoke } from "./tauri";
-import { showError, showSuccess } from "./toasts";
+import { showSuccess, showWarning } from "./toasts";
 import { fetchPrStatus } from "./worktrees";
 
 /** Refreshes the derived state tied to `id` — changes, the worktree
@@ -25,7 +25,14 @@ export function syncSelectedWorktree(id: string): void {
     invoke("watch_worktree", {
       project: target.project,
       feature: target.feature,
-    }).catch((err) => showError(`Lost track of that worktree: ${err}`));
+    }).catch((err) =>
+      showWarning({
+        title: "Not watching this worktree for changes",
+        detail: "Its file list won't update on its own until you reselect it.",
+        subject: id,
+        output: err,
+      }),
+    );
     if (target.status?.has_remote) fetchPrStatus(target);
     // Findings an agent published (or that a rebuild's fresh session should
     // show) load with the worktree, so the Diff view has them before a file
@@ -211,11 +218,14 @@ export async function removeWorktree(
   // The dialog said git might keep the branch; say when it did. Only that it
   // still exists: the backend reports a refusal, not its reason. One toast
   // per removal, at the normal length, so a bulk delete doesn't pile up.
-  showSuccess(
-    outcome.kept
-      ? `Cleared out. The branch ${outcome.kept} is still there: git wouldn't delete it.`
-      : "Cleared out.",
-  );
+  if (outcome.kept) {
+    showWarning({
+      title: `Cleared out ${wt.feature}`,
+      detail: `Git kept the branch ${outcome.kept}.`,
+    });
+  } else {
+    showSuccess(`Cleared out ${wt.feature}`);
+  }
 }
 
 /** Puts a failed removal's row back into the sidebar, and returns the focus to

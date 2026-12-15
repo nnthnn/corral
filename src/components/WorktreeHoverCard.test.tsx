@@ -335,7 +335,7 @@ describe("WorktreeHoverCard", () => {
     );
     await vi.waitFor(() =>
       expect(showError).toHaveBeenCalledWith(
-        expect.stringContaining("Wouldn't copy the branch name"),
+        expect.objectContaining({ title: "Couldn't copy the branch name" }),
       ),
     );
   });

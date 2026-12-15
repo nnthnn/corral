@@ -310,13 +310,41 @@ describe("mergePr", () => {
 });
 
 describe("addCheckToChat", () => {
+  it("sends to the worktree's agent by id, so a hidden terminal still gets it", async () => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce("log")
+      .mockResolvedValueOnce("/tmp/a.txt");
+    // Only `submitTo`: on the PR tab the terminal has no active id.
+    const submitTo = vi.fn(async () => true);
+    useStore.setState({ sessionMgr: { submitTo } as never, activeTab: "pr" });
+    await addCheckToChat(wt, failCheck);
+    expect(submitTo).toHaveBeenCalledWith(
+      "corral/hulling",
+      expect.stringContaining("/tmp/a.txt"),
+    );
+    expect(useStore.getState().toasts).toEqual([]);
+  });
+
+  it("says to start the agent when there's none to send to", async () => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce("log")
+      .mockResolvedValueOnce("/tmp/a.txt");
+    useStore.setState({
+      sessionMgr: { submitTo: vi.fn(async () => false) } as never,
+    });
+    await addCheckToChat(wt, failCheck);
+    expect(useStore.getState().toasts).toEqual([
+      expect.objectContaining({ kind: "info", title: "Start the agent first" }),
+    ]);
+  });
+
   it("fetches the failing log, attaches it as a file, and pastes a prompt referencing it", async () => {
     vi.mocked(invoke)
       .mockResolvedValueOnce("line1\nline2")
       .mockResolvedValueOnce("/tmp/corral-attach-1.txt");
-    const pasteToActive = vi.fn();
+    const submitTo = vi.fn(async () => true);
     useStore.setState({
-      sessionMgr: { pasteToActive } as never,
+      sessionMgr: { submitTo } as never,
       activeTab: "pr",
     });
     await addCheckToChat(wt, failCheck);
@@ -328,10 +356,12 @@ describe("addCheckToChat", () => {
     expect(invoke).toHaveBeenCalledWith("save_text_attachment", {
       text: "line1\nline2",
     });
-    expect(pasteToActive).toHaveBeenCalledWith(
+    expect(submitTo).toHaveBeenCalledWith(
+      "corral/hulling",
       expect.stringContaining('Check "test" failed on this branch'),
     );
-    expect(pasteToActive).toHaveBeenCalledWith(
+    expect(submitTo).toHaveBeenCalledWith(
+      "corral/hulling",
       expect.stringContaining("/tmp/corral-attach-1.txt"),
     );
     expect(useStore.getState().activeTab).toBe("agent");
@@ -341,13 +371,14 @@ describe("addCheckToChat", () => {
     vi.mocked(invoke)
       .mockResolvedValueOnce("line1\nline2")
       .mockRejectedValueOnce(new Error("disk full"));
-    const pasteToActive = vi.fn();
+    const submitTo = vi.fn(async () => true);
     useStore.setState({
-      sessionMgr: { pasteToActive } as never,
+      sessionMgr: { submitTo } as never,
       activeTab: "pr",
     });
     await addCheckToChat(wt, failCheck);
-    expect(pasteToActive).toHaveBeenCalledWith(
+    expect(submitTo).toHaveBeenCalledWith(
+      "corral/hulling",
       expect.stringContaining("line1\nline2"),
     );
     expect(useStore.getState().activeTab).toBe("agent");
@@ -355,21 +386,21 @@ describe("addCheckToChat", () => {
 });
 
 describe("addCommentsToChat", () => {
-  it("does nothing for an empty list", () => {
-    const pasteToActive = vi.fn();
+  it("does nothing for an empty list", async () => {
+    const submitTo = vi.fn(async () => true);
     useStore.setState({
-      sessionMgr: { pasteToActive } as never,
+      sessionMgr: { submitTo } as never,
       activeTab: "pr",
     });
-    addCommentsToChat([]);
-    expect(pasteToActive).not.toHaveBeenCalled();
+    await addCommentsToChat(wt, []);
+    expect(submitTo).not.toHaveBeenCalled();
     expect(useStore.getState().activeTab).toBe("pr");
   });
 
-  it("pastes a single comment with an instruction prefix", () => {
-    const pasteToActive = vi.fn();
+  it("pastes a single comment with an instruction prefix", async () => {
+    const submitTo = vi.fn(async () => true);
     useStore.setState({
-      sessionMgr: { pasteToActive } as never,
+      sessionMgr: { submitTo } as never,
       activeTab: "pr",
     });
     const comment: PrComment = {
@@ -380,19 +411,21 @@ describe("addCommentsToChat", () => {
       url: "https://x/c1",
       review_state: "",
     };
-    addCommentsToChat([comment]);
-    expect(pasteToActive).toHaveBeenCalledWith(
+    await addCommentsToChat(wt, [comment]);
+    expect(submitTo).toHaveBeenCalledWith(
+      "corral/hulling",
       expect.stringContaining("PR comment from github-actions"),
     );
-    expect(pasteToActive).toHaveBeenCalledWith(
+    expect(submitTo).toHaveBeenCalledWith(
+      "corral/hulling",
       expect.stringContaining("CI note"),
     );
     expect(useStore.getState().activeTab).toBe("agent");
   });
 
-  it("concatenates multiple comments into one paste", () => {
-    const pasteToActive = vi.fn();
-    useStore.setState({ sessionMgr: { pasteToActive } as never });
+  it("concatenates multiple comments into one paste", async () => {
+    const submitTo = vi.fn(async () => true);
+    useStore.setState({ sessionMgr: { submitTo } as never });
     const comments: PrComment[] = [
       {
         id: "https://x/1",
@@ -411,19 +444,19 @@ describe("addCommentsToChat", () => {
         review_state: "",
       },
     ];
-    addCommentsToChat(comments);
-    expect(pasteToActive).toHaveBeenCalledTimes(1);
-    const [text] = pasteToActive.mock.calls[0];
+    await addCommentsToChat(wt, comments);
+    expect(submitTo).toHaveBeenCalledTimes(1);
+    const [, text] = submitTo.mock.calls[0] as unknown as [string, string];
     expect(text).toContain("alice");
     expect(text).toContain("first");
     expect(text).toContain("bob");
     expect(text).toContain("second");
   });
 
-  it("includes inline findings and their locations when sending reviews", () => {
-    const pasteToActive = vi.fn();
-    useStore.setState({ sessionMgr: { pasteToActive } as never });
-    addCommentsToChat([
+  it("includes inline findings and their locations when sending reviews", async () => {
+    const submitTo = vi.fn(async () => true);
+    useStore.setState({ sessionMgr: { submitTo } as never });
+    await addCommentsToChat(wt, [
       {
         id: "review:1",
         author: "cursor",
@@ -449,8 +482,8 @@ describe("addCommentsToChat", () => {
         ],
       },
     ]);
-    expect(pasteToActive).toHaveBeenCalledTimes(1);
-    const [text] = pasteToActive.mock.calls[0];
+    expect(submitTo).toHaveBeenCalledTimes(1);
+    const [, text] = submitTo.mock.calls[0] as unknown as [string, string];
     expect(text).toContain("Found one issue");
     expect(text).toContain(
       "src/auth.ts:311 (outdated base diff)\nGitHub comment: https://x/inline\n\nCheck signup routing",

@@ -373,7 +373,8 @@ describe("ProvisionPanel", () => {
     await waitFor(() =>
       expect(useStore.getState().toasts).toEqual([
         expect.objectContaining({
-          message: "Setup wouldn't restart: Error: boom",
+          title: "Setup didn't restart",
+          output: "boom",
         }),
       ]),
     );
@@ -446,7 +447,8 @@ describe("ProvisionPanel", () => {
     await waitFor(() =>
       expect(useStore.getState().toasts).toEqual([
         expect.objectContaining({
-          message: "Setup wouldn't stop: Error: boom",
+          title: "Setup didn't stop",
+          output: "boom",
         }),
       ]),
     );
