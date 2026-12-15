@@ -1,0 +1,122 @@
+import { open } from "@tauri-apps/plugin-dialog";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useStore } from "../store";
+import type { GitStatus, Worktree } from "../types";
+import { Home } from "./Home";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+
+const status: GitStatus = {
+  branch: "b",
+  ahead: 0,
+  behind: 0,
+  staged: 0,
+  modified: 0,
+  untracked: 0,
+  added: 0,
+  removed: 0,
+  conflicts: 0,
+  commits_ahead_of_base: 3,
+  merged_into_base: false,
+  conflicts_with_base: false,
+  has_remote: true,
+  last_commit_message: "Add print sizes",
+  last_commit_time: 0,
+  base_added: 0,
+  base_removed: 0,
+};
+
+const wt = (feature: string, over: Partial<Worktree> = {}): Worktree => ({
+  project: "corral",
+  feature,
+  slug: feature,
+  branch: `feat/${feature}`,
+  path: `/p/${feature}`,
+  status,
+  has_resumable_session: false,
+  note: "",
+  ...over,
+});
+
+beforeEach(() => {
+  useStore.setState(useStore.getInitialState());
+  vi.mocked(open).mockReset();
+});
+
+describe("Home", () => {
+  it("lists what needs you, what's working and recent, and opens a row", () => {
+    useStore.setState({
+      projects: ["corral"],
+      worktrees: [wt("waits"), wt("busy"), wt("quiet")],
+      sessions: new Map([
+        [
+          "corral/waits",
+          {
+            id: "corral/waits",
+            project: "corral",
+            feature: "waits",
+            running: true,
+            exit_code: null,
+            killed: false,
+            waiting: true,
+            last_summary: "Regenerate the sheets too?",
+          },
+        ],
+        [
+          "corral/busy",
+          {
+            id: "corral/busy",
+            project: "corral",
+            feature: "busy",
+            running: true,
+            exit_code: null,
+            killed: false,
+            waiting: false,
+            last_summary: null,
+          },
+        ],
+      ]),
+    });
+    render(<Home />);
+    expect(
+      screen.getByText("1 working · 1 needs you · 3 worktrees in 1 project"),
+    ).toBeInTheDocument();
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    expect(needs).toHaveTextContent("waits");
+    expect(needs).toHaveTextContent("“Regenerate the sheets too?”");
+    const working = screen.getByRole("region", { name: "Working" });
+    expect(working).toHaveTextContent("busy");
+    expect(working).toHaveTextContent("Add print sizes");
+    const recent = screen.getByRole("region", { name: "Recent" });
+    expect(recent).toHaveTextContent("No PR · 3 commits");
+
+    fireEvent.click(within(recent).getByRole("button", { name: /quiet/ }));
+    expect(useStore.getState().selectedId).toBe("corral/quiet");
+  });
+
+  it("says when nothing needs you", () => {
+    useStore.setState({ projects: ["corral"], worktrees: [wt("quiet")] });
+    render(<Home />);
+    expect(screen.getByText(/Nothing needs you/)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+  });
+
+  it("shows the first-launch steps with no worktrees, from the right step", () => {
+    const { rerender } = render(<Home />);
+    expect(screen.getByText("Welcome to Corral")).toBeInTheDocument();
+    expect(screen.getByRole("listitem", { current: "step" })).toHaveTextContent(
+      "Add a project",
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Add existing repo/ }));
+    expect(open).toHaveBeenCalledWith({ directory: true, multiple: false });
+
+    useStore.setState({ projects: ["corral"] });
+    rerender(<Home />);
+    expect(screen.getByRole("listitem", { current: "step" })).toHaveTextContent(
+      "Make a worktree",
+    );
+    expect(screen.getByLabelText("Done")).toBeInTheDocument();
+  });
+});
