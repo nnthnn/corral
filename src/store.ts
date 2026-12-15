@@ -65,6 +65,26 @@ export interface GithubSlot {
 
 export type TabId = "agent" | "run" | "setup" | "pr" | "file";
 
+/** A pane that shows its own failures rather than toasting them. */
+export type ErrorPane = "run" | "setup";
+
+/** What a pane error's retry button does again. The pane maps it to its own
+ * handler at render time, so the button never runs a stale closure. */
+export type PaneRetry = "start" | "stop" | "restart" | "reload";
+
+export interface PaneError {
+  kind: "error" | "warning";
+  title: string;
+  detail?: string;
+  /** Raw output, behind "Show details". */
+  output?: string;
+  retry?: PaneRetry;
+  /** The command a failed start ran, so retrying runs the same one. */
+  command?: string;
+}
+
+export type PaneErrors = Partial<Record<ErrorPane, PaneError>>;
+
 /** How serious a toast is, which sets its icon and how long it stays:
  * `error` until dismissed, the rest on a timer (see `lib/toasts.ts`). */
 export type ToastKind = "error" | "warning" | "info" | "success";
@@ -166,6 +186,9 @@ export interface AppState {
   /** Changes-tree folders the user closed, per worktree id, as
    * `group:path` keys. Not persisted. */
   closedChangeDirs: Map<string, ReadonlySet<string>>;
+  /** Failures shown inside the Run and Setup panes, by worktree id (see
+   * `lib/pane-errors.ts`). In memory only. */
+  paneErrors: Map<string, PaneErrors>;
   /** Cached directory listings for the Files tree, keyed
    * `<wtId>:<relativePath>` (empty path = worktree root) — populated by
    * `loadDir` in `lib/files.ts`. Absent means "not fetched yet"; present
@@ -382,6 +405,7 @@ export const useStore = create<AppState>(() => ({
   dismissedFindings: new Map(),
   changesPanelTab: "changes",
   closedChangeDirs: new Map(),
+  paneErrors: new Map(),
   fileTree: new Map(),
   expandedDirs: new Set(),
   fileContent: null,

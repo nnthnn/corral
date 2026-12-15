@@ -18,6 +18,12 @@ import {
   outcomeUnknown,
   reconcileReattach,
 } from "../lib/output-buffer";
+import {
+  clearPaneError,
+  reportPaneError,
+  usePaneError,
+} from "../lib/pane-errors";
+import { stopRun } from "../lib/run";
 import { invoke } from "../lib/tauri";
 import {
   applyTerminalFont,
@@ -25,12 +31,12 @@ import {
   createLinkedTerminal,
   resolveTerminalFontFamily,
 } from "../lib/terminal";
-import { showError, showWarning } from "../lib/toasts";
 import { THEME } from "../session";
-import { useStore } from "../store";
+import { type PaneError, useStore } from "../store";
 import type { RunTarget, RunTargets, Worktree } from "../types";
 import { wtId } from "../utils";
 import { Button } from "./Button";
+import { PaneErrorBanner, PaneErrorFill } from "./PaneError";
 import { PANE_BUTTON, PaneState, PaneToolbar } from "./PaneToolbar";
 import styles from "./RunPanel.module.css";
 import { Tooltip } from "./Tooltip";
@@ -38,6 +44,36 @@ import { Tooltip } from "./Tooltip";
 /** Stable empty row for worktrees with no justfile/package scripts, so the
  * `targets` value doesn't get a new identity on every render. */
 const EMPTY_TARGETS: RunTargets = { source: null, targets: [] };
+
+/** Fetch `id`'s retained run output from the backend when the store's
+ * entry is missing or may be stale (see the reattach effect's comment), and
+ * report a failure in the Run pane. Module-level, so the pane's retry runs
+ * the same code as the mount. */
+function loadRunOutput(id: string): void {
+  const before = useStore.getState().run.get(id);
+  const needsFetch = !before || before.running || before.exit_code === null;
+  if (!needsFetch) return;
+  invoke("get_run_output", { key: id })
+    .then((wire) => {
+      const next = reconcileReattach(
+        before,
+        useStore.getState().run.get(id),
+        decodeSnapshot(wire),
+        MAX_RUN_OUTPUT_BYTES,
+      );
+      if (!next) return;
+      const run = new Map(useStore.getState().run);
+      run.set(id, next);
+      useStore.setState({ run });
+    })
+    .catch((err) =>
+      reportPaneError("run", id, {
+        title: "Run output didn't load",
+        output: err,
+        retry: "reload",
+      }),
+    );
+}
 
 /** Size the command box to its content, up to the `max-height` the stylesheet
  * (`.command-box`) allows, after which it scrolls. `height: auto` first, or a
@@ -127,32 +163,7 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     // that on the GTK main thread. The snapshot's output is base64 (see
     // `decodeSnapshot`), so parsing megabytes of log numbers doesn't stall
     // the webview on every mount.
-    const existing = useStore.getState().run.get(id);
-    const needsFetch =
-      !existing || existing.running || existing.exit_code === null;
-    if (needsFetch) {
-      const before = existing;
-      invoke("get_run_output", { key: id })
-        .then((wire) => {
-          const next = reconcileReattach(
-            before,
-            useStore.getState().run.get(id),
-            decodeSnapshot(wire),
-            MAX_RUN_OUTPUT_BYTES,
-          );
-          if (!next) return;
-          const run = new Map(useStore.getState().run);
-          run.set(id, next);
-          useStore.setState({ run });
-        })
-        .catch((err) =>
-          showError({
-            title: "Run output didn't load",
-            subject: id,
-            output: err,
-          }),
-        );
-    }
+    loadRunOutput(id);
     // Always refetch (not just when the map lacks `id`), so a justfile or
     // package.json edited since this worktree was last viewed shows up. Guard
     // the shape: tests and older backends may resolve `undefined`/`null` for
@@ -180,10 +191,10 @@ export function RunPanel({ wt }: { wt: Worktree }) {
         );
       })
       .catch((err) =>
-        showWarning({
+        reportPaneError("run", id, {
+          kind: "warning",
           title: "Couldn't suggest a run command",
           detail: "Type the command to run instead.",
-          subject: id,
           output: err,
         }),
       );
@@ -316,6 +327,7 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   }, [fontFamily, fontSize]);
 
   const running = state?.running ?? false;
+  const paneError = usePaneError("run", id);
 
   /** Clear the log before a fresh run, and rewind the replay cursor so new
    * bytes can't be skipped if they arrive before React re-renders. */
@@ -367,6 +379,8 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   }
 
   async function startRun(cmd: string) {
+    // A fresh try supersedes the last failure, whichever kind it was.
+    clearPaneError("run", id);
     let probe: Awaited<ReturnType<typeof reconcileStaleRun>>;
     try {
       probe = await reconcileStaleRun();
@@ -374,11 +388,12 @@ export function RunPanel({ wt }: { wt: Worktree }) {
       // Fail closed: if the backend can't say whether a run is already alive,
       // starting anyway would hit `start_run`'s "already running" and report
       // that instead of the real problem.
-      showError({
+      reportPaneError("run", id, {
         title: "Run didn't start",
         detail: "Couldn't tell whether a run is already going.",
-        subject: id,
         output: err,
+        retry: "start",
+        command: cmd,
       });
       return;
     }
@@ -405,7 +420,12 @@ export function RunPanel({ wt }: { wt: Worktree }) {
         exit_code: null,
       });
       useStore.setState({ run: rolledBack });
-      showError({ title: "Run didn't start", subject: id, output: err });
+      reportPaneError("run", id, {
+        title: "Run didn't start",
+        output: err,
+        retry: "start",
+        command: cmd,
+      });
     }
   }
 
@@ -470,10 +490,25 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   }
 
   async function handleStop() {
-    try {
-      await invoke("stop_run", { key: id });
-    } catch (err) {
-      showError({ title: "Run didn't stop", subject: id, output: err });
+    clearPaneError("run", id);
+    await stopRun(id);
+  }
+
+  /** The banner's retry, matched to what failed. Resolved at render, so it
+   * always runs this mount's handlers. */
+  function retry(error: PaneError): (() => void) | undefined {
+    switch (error.retry) {
+      case "start":
+        return () => void startRun(error.command ?? command);
+      case "stop":
+        return () => void handleStop();
+      case "reload":
+        return () => {
+          clearPaneError("run", id);
+          loadRunOutput(id);
+        };
+      default:
+        return undefined;
     }
   }
 
@@ -482,6 +517,12 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   const shownCommand = command.trim() || null;
   const runState = running ? (
     <PaneState tone="running" text="Running" command={shownCommand} />
+  ) : paneError?.retry === "start" ? (
+    <PaneState
+      tone="failed"
+      text="Didn't start"
+      command={paneError.command ?? shownCommand}
+    />
   ) : outcomeUnknown(state) ? (
     <PaneState
       tone="idle"
@@ -524,6 +565,14 @@ export function RunPanel({ wt }: { wt: Worktree }) {
           </Button>
         )}
       </PaneToolbar>
+      {paneError && paneError.retry !== "reload" && (
+        <PaneErrorBanner
+          error={paneError}
+          onRetry={retry(paneError)}
+          retryLabel={paneError.retry === "stop" ? "Stop again" : undefined}
+          onDismiss={() => clearPaneError("run", id)}
+        />
+      )}
       {/* Enter in the command box runs it and Shift+Enter adds a line:
           a `<textarea>` never submits its form on Enter, so
           `handleCommandKey` does it. The `<form>` stays for its `onSubmit`
@@ -593,6 +642,13 @@ export function RunPanel({ wt }: { wt: Worktree }) {
           While the list is up the log is `inert`, so it's no Tab stop and no
           Escape target either. */}
       <div className="relative flex-1 min-h-0">
+        {paneError?.retry === "reload" && (
+          <PaneErrorFill
+            error={paneError}
+            onRetry={retry(paneError)}
+            onDismiss={() => clearPaneError("run", id)}
+          />
+        )}
         {/* biome-ignore lint/a11y/useSemanticElements: a <fieldset> would drag
             its own border, padding and min-inline-size into the layout; this
             is just the log's box, which Escape focuses so the next keystroke

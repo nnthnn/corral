@@ -467,6 +467,10 @@ describe("removeWorktree", () => {
         ["corral/hulling", new Set(["pushed:src"])],
         ["corral/other", new Set(["pushed:docs"])],
       ]),
+      paneErrors: new Map([
+        ["corral/hulling", { run: { kind: "error", title: "x" } }],
+        ["corral/other", { run: { kind: "error", title: "y" } }],
+      ]),
     });
     vi.useFakeTimers();
     try {
@@ -488,6 +492,7 @@ describe("removeWorktree", () => {
       expect([...after.fileTree.keys()]).toEqual(["corral/other:"]);
       expect([...after.expandedDirs]).toEqual(["corral/other:"]);
       expect([...after.closedChangeDirs.keys()]).toEqual(["corral/other"]);
+      expect([...after.paneErrors.keys()]).toEqual(["corral/other"]);
     } finally {
       vi.useRealTimers();
     }
@@ -822,6 +827,15 @@ describe("moveWorktreeState", () => {
     const dirs = useStore.getState().closedChangeDirs;
     expect(dirs.has("corral/hulling")).toBe(false);
     expect(dirs.get("corral/shucking")).toBe(closed);
+  });
+
+  it("carries a renamed worktree's pane errors over", () => {
+    const errors = { setup: { kind: "error" as const, title: "x" } };
+    useStore.setState({ paneErrors: new Map([["corral/hulling", errors]]) });
+    moveWorktreeState("corral/hulling", "corral/shucking");
+    const after = useStore.getState().paneErrors;
+    expect(after.has("corral/hulling")).toBe(false);
+    expect(after.get("corral/shucking")).toBe(errors);
   });
 
   it("leaves the pins alone for an unpinned worktree", () => {

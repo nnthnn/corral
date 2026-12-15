@@ -373,7 +373,7 @@ describe("ProvisionPanel", () => {
     await waitFor(() =>
       expect(useStore.getState().toasts).toEqual([
         expect.objectContaining({
-          title: "Setup didn't restart",
+          title: "Setup didn't start",
           output: "boom",
         }),
       ]),
@@ -427,6 +427,57 @@ describe("ProvisionPanel", () => {
     expect(invoke).toHaveBeenCalledWith("stop_provision", {
       key: "corral/weeding",
     });
+  });
+
+  it("shows a failed stop in the pane, with Stop again", async () => {
+    useStore.setState({
+      selectedId: "corral/weeding",
+      activeTab: "setup",
+      provisioning: new Map([
+        ["corral/weeding", { output: bytes(), running: true, exit_code: null }],
+      ]),
+    });
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "stop_provision"
+        ? Promise.reject(new Error("boom"))
+        : Promise.resolve(null),
+    );
+    render(<ProvisionPanel wt={wt} />);
+    fireEvent.click(screen.getByRole("button", { name: "Stop setup" }));
+
+    const banner = await screen.findByRole("alert");
+    expect(banner).toHaveTextContent("Setup didn't stop · It's still running.");
+    expect(useStore.getState().toasts).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Stop again" }));
+    await waitFor(() =>
+      expect(
+        vi.mocked(invoke).mock.calls.filter(([c]) => c === "stop_provision"),
+      ).toHaveLength(2),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("fills the pane when the output didn't load, and loads it on Try again", async () => {
+    useStore.setState({ selectedId: "corral/weeding", activeTab: "setup" });
+    let fail = true;
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "get_provision_output" && fail
+        ? Promise.reject(new Error("gone"))
+        : Promise.resolve(null),
+    );
+    render(<ProvisionPanel wt={wt} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Setup output didn't load",
+    );
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([c]) => c === "get_provision_output"),
+    ).toHaveLength(2);
   });
 
   it("shows an error toast when stopping fails", async () => {
