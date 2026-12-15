@@ -555,8 +555,12 @@ export function ChangesPane() {
                 )}
               </span>
               {/* Action layer, the mirror of the stat layer
-                above: readable space, not a hover overlay. */}
-              <span className="change-action-layer col-start-1 row-start-1 flex items-center gap-1 invisible group-hover:visible group-focus-within:visible">
+                above: readable space, not a hover overlay. Its 24px
+                buttons hang into the row's padding (negative margin)
+                rather than setting its height: hidden, they still took
+                space, so every file row was ~8px taller than a folder
+                row and a long list was a third empty. */}
+              <span className="change-action-layer col-start-1 row-start-1 -my-1.5 flex items-center gap-1 invisible group-hover:visible group-focus-within:visible">
                 {wt && <CopyPathMenu wt={wt} path={f.path} />}
                 {!merged && f.dirty && (
                   <Tooltip label={`Discard changes: ${f.path}`}>
