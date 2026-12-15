@@ -150,6 +150,29 @@ export function WorktreeHoverCard({
   const prBlurb = details?.body ? firstProseParagraph(details.body) : null;
   const blurb = prBlurb || s?.last_commit_message || summary;
 
+  // Keep the card inside the viewport. Anchored at the row's top, a row near
+  // the bottom of the sidebar (a long project list) put the card's footer —
+  // the editable note and the Rebase/Merge actions — below the window edge,
+  // where it was clipped. Measure the card after mount and clamp its top so
+  // the whole card stays in view; `maxHeight` + scrolling covers a window
+  // too short for the card at all.
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [cardTop, setCardTop] = useState(anchorRect.top);
+  // Re-measure when the card's content changes the height (note field
+  // opening, a PR resolving, …) or the anchor row moves.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure when the card's content or anchor changes
+  useEffect(() => {
+    const card = cardRef.current;
+    if (!card) return;
+    const margin = 16;
+    const height = card.offsetHeight;
+    let top = anchorRect.top;
+    if (top + height > window.innerHeight - margin) {
+      top = Math.max(margin, window.innerHeight - margin - height);
+    }
+    setCardTop(top);
+  }, [anchorRect.top, anchorRect.bottom, noteOpen, note, blurb, prInfo]);
+
   return (
     // `role="group"`, not `tooltip`: this card contains an input, buttons and
     // a link, and a tooltip must not — browsers strip interactivity from
@@ -159,6 +182,7 @@ export function WorktreeHoverCard({
     // biome-ignore lint/a11y/useKeyWithClickEvents: onClick only stops propagation to the trigger row's onClick, not an interactive action
     // biome-ignore lint/a11y/useSemanticElements: a fieldset would be the semantic `group`, but it is a form control container — this is a labelled panel of mixed content
     <div
+      ref={cardRef}
       role="group"
       aria-label={`${worktreeTitle(wt)} details`}
       onClick={(e) => e.stopPropagation()}
@@ -175,10 +199,12 @@ export function WorktreeHoverCard({
       // button doesn't make the card read as bottom-heavy against the header.
       className="wt-hover-card fixed z-50 rounded-md border border-border bg-surface px-5 pt-[18px] pb-3.5 shadow-lg text-body flex flex-col gap-3.5 cursor-default"
       style={{
-        top: anchorRect.top,
+        top: cardTop,
         left: anchorRect.right + 8,
         width: "26rem",
         maxWidth: "calc(100vw - 2rem)",
+        maxHeight: "calc(100vh - 2rem)",
+        overflowY: "auto",
       }}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}

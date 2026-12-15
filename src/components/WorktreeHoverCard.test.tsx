@@ -119,6 +119,48 @@ describe("WorktreeHoverCard", () => {
     expect(card.style.maxWidth).toBe("calc(100vw - 2rem)");
   });
 
+  it("stays inside the viewport when the anchor row is near the bottom", () => {
+    // A row low in a long sidebar list: the card's top at the row's top put
+    // its footer (note + actions) below the window edge, where it was
+    // clipped. With no real layout in jsdom, stub the card's height and the
+    // viewport, then check the measured clamp pulls the top up.
+    const innerHeight = vi.spyOn(window, "innerHeight", "get");
+    innerHeight.mockReturnValue(500);
+    const offsetHeight = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(380);
+    try {
+      render(
+        <WorktreeHoverCard
+          wt={wt()}
+          // Row spans y=300..324 — fits at 300..680 only if the viewport
+          // were tall enough; in a 500px window it isn't.
+          anchorRect={
+            {
+              top: 300,
+              bottom: 324,
+              left: 10,
+              right: 100,
+              width: 90,
+              height: 24,
+            } as DOMRect
+          }
+          onMouseEnter={vi.fn()}
+          onMouseLeave={vi.fn()}
+        />,
+      );
+      const card = screen.getByRole("group") as HTMLElement;
+      // Pulled up to 500 - 16 - 380 = 104, so the footer is reachable.
+      expect(card.style.top).toBe("104px");
+      // And a short window scrolls the card rather than losing its bottom.
+      expect(card.style.maxHeight).toBe("calc(100vh - 2rem)");
+      expect(card.style.overflowY).toBe("auto");
+    } finally {
+      innerHeight.mockRestore();
+      offsetHeight.mockRestore();
+    }
+  });
+
   it("copies the branch name when it's clicked", async () => {
     // A long branch clips in the fixed-width row, so clicking is how you get
     // the whole name out.
