@@ -26,6 +26,7 @@ export const DEFAULT_SETTINGS: Settings = {
   pinned_worktrees: [],
   sidebar_collapsed: false,
   changes_collapsed: false,
+  changes_tree: true,
   sidebar_width: 320,
   changes_width: 384,
   extra_instructions: "",
@@ -138,6 +139,9 @@ export interface AppState {
    * Changes list, or the Files tree. Independent of `activeTab`, which
    * governs the center-pane tab strip. */
   changesPanelTab: "changes" | "files";
+  /** Changes-tree folders the user closed, per worktree id, as
+   * `group:path` keys. Not persisted. */
+  closedChangeDirs: Map<string, ReadonlySet<string>>;
   /** Cached directory listings for the Files tree, keyed
    * `<wtId>:<relativePath>` (empty path = worktree root) — populated by
    * `loadDir` in `lib/files.ts`. Absent means "not fetched yet"; present
@@ -353,6 +357,7 @@ export const useStore = create<AppState>(() => ({
   reviewFindings: new Map(),
   dismissedFindings: new Map(),
   changesPanelTab: "changes",
+  closedChangeDirs: new Map(),
   fileTree: new Map(),
   expandedDirs: new Set(),
   fileContent: null,

@@ -70,6 +70,10 @@ pub struct Settings {
     pub pinned_worktrees: Vec<String>,
     pub sidebar_collapsed: bool,
     pub changes_collapsed: bool,
+    /// Whether the Changes list is drawn as a folder tree (true) or a flat
+    /// list of paths. On by default: with many files the folders are what
+    /// tell same-named files apart.
+    pub changes_tree: bool,
     /// Sidebar width in pixels, adjustable via a drag handle. Clamped and
     /// rounded to whole pixels in the frontend before it ever reaches here —
     /// the `u32` type is only as reliable as that caller (a fractional value
@@ -209,6 +213,7 @@ impl Default for Settings {
             pinned_worktrees: Vec::new(),
             sidebar_collapsed: false,
             changes_collapsed: false,
+            changes_tree: true,
             sidebar_width: 320,
             changes_width: 384,
             extra_instructions: String::new(),
@@ -534,6 +539,7 @@ mod tests {
     #[test]
     fn new_fields_default_to_conservative_values() {
         let s = Settings::default();
+        assert!(s.changes_tree);
         assert!(!s.skip_permissions);
         assert!(!s.co_author_trailer);
         assert!(!s.sound_enabled);
@@ -679,6 +685,7 @@ mod tests {
             pinned_worktrees: vec!["corral/hulling".into()],
             sidebar_collapsed: true,
             changes_collapsed: true,
+            changes_tree: false,
             sidebar_width: 280,
             changes_width: 500,
             extra_instructions: "always use pnpm".into(),
@@ -720,6 +727,7 @@ mod tests {
         assert_eq!(loaded.pinned_worktrees, s.pinned_worktrees);
         assert_eq!(loaded.sidebar_collapsed, s.sidebar_collapsed);
         assert_eq!(loaded.changes_collapsed, s.changes_collapsed);
+        assert_eq!(loaded.changes_tree, s.changes_tree);
         assert_eq!(loaded.sidebar_width, s.sidebar_width);
         assert_eq!(loaded.changes_width, s.changes_width);
         assert_eq!(loaded.extra_instructions, s.extra_instructions);

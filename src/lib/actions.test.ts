@@ -456,6 +456,10 @@ describe("removeWorktree", () => {
         ["corral/other:", []],
       ]),
       expandedDirs: new Set(["corral/hulling:", "corral/other:"]),
+      closedChangeDirs: new Map([
+        ["corral/hulling", new Set(["pushed:src"])],
+        ["corral/other", new Set(["pushed:docs"])],
+      ]),
     });
     vi.useFakeTimers();
     try {
@@ -476,6 +480,7 @@ describe("removeWorktree", () => {
       // and the other worktree's entries must survive it.
       expect([...after.fileTree.keys()]).toEqual(["corral/other:"]);
       expect([...after.expandedDirs]).toEqual(["corral/other:"]);
+      expect([...after.closedChangeDirs.keys()]).toEqual(["corral/other"]);
     } finally {
       vi.useRealTimers();
     }
@@ -799,6 +804,17 @@ describe("moveWorktreeState", () => {
       "corral/shucking",
       "corral/b",
     ]);
+  });
+
+  it("carries a renamed worktree's closed Changes folders over", () => {
+    const closed = new Set(["committed:src"]);
+    useStore.setState({
+      closedChangeDirs: new Map([["corral/hulling", closed]]),
+    });
+    moveWorktreeState("corral/hulling", "corral/shucking");
+    const dirs = useStore.getState().closedChangeDirs;
+    expect(dirs.has("corral/hulling")).toBe(false);
+    expect(dirs.get("corral/shucking")).toBe(closed);
   });
 
   it("leaves the pins alone for an unpinned worktree", () => {

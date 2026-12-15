@@ -334,6 +334,8 @@ export interface Settings {
   pinned_worktrees: string[];
   sidebar_collapsed: boolean;
   changes_collapsed: boolean;
+  /** The Changes list as a folder tree (true) or a flat list of paths. */
+  changes_tree: boolean;
   sidebar_width: number;
   changes_width: number;
   extra_instructions: string;
