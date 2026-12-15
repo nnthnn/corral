@@ -109,29 +109,32 @@ export function onSessionStatus(
             useStore.setState({ worktrees });
           }
           // An "update" is done once the branch is no longer ahead and the
-          // worktree is clean — or once at least one clarifying round-trip
-          // has happened (`waits > 0`). That last clause is what completes a
-          // "dirty-only" update where the user told the agent to leave the
-          // uncommitted edits out (so the tree stays dirty forever), and it's
-          // the reason a rare second mid-task question clears the label a
-          // little early: both look identical in git status. Accepted —
-          // the "Preparing PR…" label just reverts, the agent keeps working.
+          // worktree is clean — or, for a "dirty-only" update where the user
+          // told the agent to leave the uncommitted edits out (so the tree
+          // stays dirty forever), after a clarification round-trip
+          // (`clarified`). That latch is reset whenever a pause shows
+          // unpushed work (ahead > 0): the agent is mid-task, likely having
+          // committed and stopped to ask another question, so its next pause
+          // at ahead === 0 must not complete the preparation (DEV-49).
           const complete =
             preparation.kind === "create"
               ? info?.state === "open"
               : status?.ahead === 0 &&
                 ((preparation.initialAhead ?? 0) > 0 ||
                   status.staged + status.modified + status.untracked === 0 ||
-                  (preparation.waits ?? 0) > 0);
+                  (preparation.clarified ?? false));
           if (complete) {
             clearPrPreparation(id, preparation.token);
-          } else if (preparation.kind === "update") {
+          } else if (preparation.kind === "update" && status) {
             const current = useStore.getState().preparingPr.get(id);
             if (current?.token === preparation.token) {
               const preparingPr = new Map(useStore.getState().preparingPr);
               preparingPr.set(id, {
                 ...current,
-                waits: (current.waits ?? 0) + 1,
+                // Unpushed work means the agent is mid-task; anything else
+                // (a pause at ahead === 0, tree still dirty) is the
+                // clarification pause that arms the dirty-only completion.
+                clarified: status.ahead === 0,
               });
               useStore.setState({ preparingPr });
             }

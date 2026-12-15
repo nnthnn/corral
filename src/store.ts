@@ -96,7 +96,10 @@ export interface PrPreparation {
   token: number;
   kind: "create" | "update";
   initialAhead?: number;
-  waits?: number;
+  /** True once a working -> waiting pause has been seen without unpushed
+   * work; it lets a dirty-only update complete on the next pause. Reset when
+   * a pause shows unpushed work (the agent is mid-task). */
+  clarified?: boolean;
 }
 
 export interface AppState {

@@ -459,7 +459,7 @@ export async function askAgentToPreparePullRequest(
     // is open, so "update" here means exactly "push to the PR that exists".
     kind,
     initialAhead: wt.status?.ahead ?? 0,
-    waits: 0,
+    clarified: false,
   });
   useStore.setState({ preparingPr });
   window.setTimeout(
