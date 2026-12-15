@@ -139,8 +139,9 @@ corral/
   configurable root (default `~/corral`, `Settings.worktrees_root`) at
   `<worktrees_root>/<project>/<feature>`, branch `feat/<feature>`.
 - `AGENTS.md` and the `CLAUDE.md` shim are tracked, so git ships them into
-  every worktree. Worktrees also symlink `.claude` back to the main repo's
-  `.claude` so settings/permissions are shared instead of drifting per-worktree.
+  every worktree. While the Claude harness is selected, worktrees also symlink
+  `.claude` back to the main repo's `.claude` so settings/permissions are shared
+  instead of drifting per-worktree (OpenCode/Pi worktrees don't get the link).
 - Removing a worktree = `git worktree remove` then `git branch -d` (safe delete).
 - Editor is Zed via `zeditor -n <path>` (this system's `zed` symlink at
   `/usr/local/bin/zed` is stale/unreliable — `zeditor` on `/usr/bin` is the

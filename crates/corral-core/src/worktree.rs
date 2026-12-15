@@ -595,6 +595,28 @@ fn copy_matching_files(repo: &Path, worktree_path: &Path, patterns: &[String]) {
     }
 }
 
+/// Whether worktree creation should symlink `.claude` into the worktree.
+///
+/// Only Claude Code reads it — the OpenCode and Pi harnesses get an empty
+/// symlink that just clutters the repo and its git status — so link only
+/// while Claude is the configured harness. `settings::load` falling back to
+/// the default harness on a missing/corrupt settings file matches the GUI's
+/// fresh-install default (Claude).
+///
+/// Tests never read the developer's real `settings.json` (as with
+/// `settings::retain_pinned`): the `create_under_*` tests skip the symlink
+/// expectations rather than depend on whatever harness the developer uses,
+/// and the `.claude` linking tests call [`create_under_with_claude_link`]
+/// directly with an explicit answer.
+fn link_claude_dir_enabled() -> bool {
+    if cfg!(test) {
+        return true;
+    }
+    crate::settings::load()
+        .map(|s| s.harness == crate::harness::Harness::Claude)
+        .unwrap_or(true)
+}
+
 /// Symlink `<worktree>/.claude` to `<repo>/.claude`, creating the latter if
 /// needed, so every worktree of a project shares one settings/permissions
 /// file instead of accumulating separate ones. Best-effort, like the
@@ -690,6 +712,26 @@ fn create_under(
     feature: &str,
     project_settings: &crate::project_settings::ProjectSettings,
 ) -> Result<Worktree> {
+    create_under_with_claude_link(
+        repo,
+        worktrees_root,
+        project,
+        feature,
+        project_settings,
+        link_claude_dir_enabled(),
+    )
+}
+
+/// [`create_under`] with the harness decision passed in explicitly, so the
+/// `.claude` symlink can be tested without a real settings file.
+fn create_under_with_claude_link(
+    repo: &Path,
+    worktrees_root: &Path,
+    project: &str,
+    feature: &str,
+    project_settings: &crate::project_settings::ProjectSettings,
+    link_claude: bool,
+) -> Result<Worktree> {
     if !repo.join(".git").exists() {
         return Err(Error::NotAGitRepo(repo.to_path_buf()));
     }
@@ -752,7 +794,9 @@ fn create_under(
 
     copy_matching_files(repo, &path, &project_settings.copy_globs);
 
-    link_claude_dir(repo, &path);
+    if link_claude {
+        link_claude_dir(repo, &path);
+    }
 
     let (status, status_error) = best_effort_status_or_reason(&path, "create");
     tracing::info!("created worktree {project}/{feature} at {path:?}");
@@ -1698,12 +1742,13 @@ mod tests {
         let worktrees_root = tempfile::tempdir().unwrap();
         let repo = init_repo(source_root.path(), "corral");
 
-        let wt = create_under(
+        let wt = create_under_with_claude_link(
             &repo,
             worktrees_root.path(),
             "corral",
             "weeding",
             &crate::project_settings::ProjectSettings::default(),
+            true,
         )
         .unwrap();
 
@@ -1714,6 +1759,29 @@ mod tests {
             "corral's own .claude symlink must not show as an untracked change, got: {:?}",
             changes
         );
+    }
+
+    #[test]
+    fn create_under_skips_the_claude_symlink_when_the_harness_is_not_claude() {
+        // Only Claude Code reads `.claude`; a worktree created for OpenCode or
+        // Pi must not get an empty `.claude` symlink (nor cause the main
+        // repo's `.claude` to be created).
+        let source_root = tempfile::tempdir().unwrap();
+        let worktrees_root = tempfile::tempdir().unwrap();
+        let repo = init_repo(source_root.path(), "corral");
+
+        let wt = create_under_with_claude_link(
+            &repo,
+            worktrees_root.path(),
+            "corral",
+            "weeding",
+            &crate::project_settings::ProjectSettings::default(),
+            false,
+        )
+        .unwrap();
+
+        assert!(wt.path.join(".claude").symlink_metadata().is_err());
+        assert!(!repo.join(".claude").exists());
     }
 
     #[test]
