@@ -152,6 +152,16 @@ describe("AgentControls", () => {
     expect(repaintActive).toHaveBeenCalled();
   });
 
+  it("writes a terminal report when the dump button is clicked", () => {
+    const dumpActive = vi.fn().mockResolvedValue("/data/terminal-dump.json");
+    useStore.setState({ sessionMgr: { dumpActive } as never });
+    render(<AgentControls wt={wt} />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dump terminal state to a file" }),
+    );
+    expect(dumpActive).toHaveBeenCalled();
+  });
+
   it("shows Stop instead of Start when the session is running", () => {
     useStore.setState({
       sessions: new Map([["corral/hulling", runningSession]]),

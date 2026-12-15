@@ -319,6 +319,7 @@ pub fn run() {
             commands::session::attach_session,
             commands::session::write_session,
             commands::session::resize_session,
+            commands::session::dump_session_terminal,
             commands::session::kill_session,
             commands::session::close_session,
             commands::provision::get_provision_output,

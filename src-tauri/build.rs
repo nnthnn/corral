@@ -107,6 +107,7 @@ fn main() {
             "attach_session",
             "write_session",
             "resize_session",
+            "dump_session_terminal",
             "kill_session",
             "close_session",
             "get_provision_output",

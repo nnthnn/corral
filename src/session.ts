@@ -15,13 +15,18 @@ import {
   createLinkedTerminal,
   resolveTerminalFontFamily,
 } from "./lib/terminal";
-import { showError } from "./lib/toasts";
+import { showError, showSuccess } from "./lib/toasts";
 import { useStore } from "./store";
 import "@xterm/xterm/css/xterm.css";
 
 /** The byte every line-feed-equivalent binding sends: Ctrl+J in xterm, and
  * what a Shift+Enter on the agent terminal is remapped to. */
 const NEWLINE_KEY = "\n";
+
+/** xterm's DECSET 1004 focus-tracking reports, emitted from its textarea's
+ * focus/blur handlers through `onData` (see `send`). */
+const FOCUS_IN = "\x1b[I";
+const FOCUS_OUT = "\x1b[O";
 
 export interface SessionInfo {
   id: string;
@@ -37,6 +42,9 @@ export interface SessionInfo {
 export interface Attach {
   info: SessionInfo;
   buffer: number[];
+  /** Total bytes ever pushed into the session's backend scrollback
+   * (monotonic). `buffer` is its most recent `min(total, cap)` bytes. */
+  total_output?: number;
 }
 
 /** Whether the user's caret currently sits in a text-entry surface that is
@@ -120,25 +128,164 @@ const MAX_FONT_SIZE = 32;
  * split across PTY chunks still matches. */
 const OPENCODE2_HINT_BUFFER = 4096;
 
-/** Cap on bytes queued per hidden session. The old path wrote into xterm,
- * whose scrollback is bounded; now that a hidden pane's output is parked
- * instead of rendered, the queue needs its own bound or a background agent
- * that keeps streaming would grow it for as long as the user stays away.
- * Matches the Run tab's retained-output cap: enough that a resume shows a
- * useful amount of what was missed, and dropping the oldest bytes (the same
- * policy `appendBoundedOutput` uses) suits a terminal whose oldest scrollback
- * is trimmed anyway. */
-const MAX_DEFERRED_BYTES = 1024 * 1024;
-
-/** Largest amount of deferred output written to the terminal in one animation
- * frame when a hidden pane is revealed with a big backlog (see
- * `replayInBatches`). Small enough that each frame's parse+repaint stays short,
- * large enough that an ordinary backlog drains in one shot. */
-const REPLAY_BATCH_BYTES = 128 * 1024;
-
 /** Shared text→bytes encoder for the few places that synthesize terminal
  * output (the exit marker), mirroring the bytes the PTY path decodes. */
 const textEncoder = new TextEncoder();
+
+/** How many events the terminal inspector remembers. Enough to cover a
+ * hide/show cycle plus the output either side of it; small enough that the
+ * ring costs nothing. */
+const DEBUG_LOG_EVENTS = 600;
+
+/** Byte budget for the full payloads the inspector keeps with each output
+ * event. The `head` (120 bytes) alone can't show a sequence that was split
+ * or dropped mid-chunk; replaying the exact bytes needs the whole thing.
+ * Oldest payloads are dropped first (their events keep the head only). */
+const DEBUG_LOG_BYTES = 4 * 1024 * 1024;
+
+/** Append-only, bounded event ring for [`SessionManager.dumpActive`]: events
+ * in arrival order, each optionally carrying its full base64 payload (output
+ * events), plus a running byte total for the payload budget, so the dump can
+ * be replayed through a fresh xterm to reproduce whatever the screen shows.
+ *
+ * The sequence number (`seq`) counts every `session-output` event received
+ * across all sessions, so a missing or reordered event is detectable. */
+function createDebugLog(): {
+  events: Record<string, unknown>[];
+  push: (e: Record<string, unknown>) => void;
+  trimPayloads: () => void;
+  bytes: number;
+} {
+  const events: Record<string, unknown>[] = [];
+  const log = {
+    events,
+    bytes: 0,
+    push: (e: Record<string, unknown>) => {
+      events.push(e);
+      if (events.length > DEBUG_LOG_EVENTS) {
+        // Account for the payload bytes leaving the ring inside the rotated
+        // events, or `bytes` drifts upward until every payload is trimmed.
+        for (const old of events.splice(0, 256)) {
+          const payload = old.payload;
+          if (typeof payload === "string") log.bytes -= payload.length;
+        }
+      }
+      log.trimPayloads();
+    },
+    trimPayloads: () => {
+      // Drop whole payloads (oldest first) until under budget; the event
+      // record keeps its metadata and head.
+      for (const e of events) {
+        if (log.bytes <= DEBUG_LOG_BYTES) break;
+        const payload = e.payload;
+        if (typeof payload === "string" && payload.length > 0) {
+          e.payload = undefined;
+          log.bytes -= payload.length;
+        }
+      }
+    },
+  };
+  return log;
+}
+
+/** Drop the first `n` bytes from a queue of chunks. Returns the surviving
+ * chunks (`complete`) and how many bytes of `n` were still left over when the
+ * queue ran out (to be dropped from later chunks, see `skipIncoming`). */
+function dropPrefix(
+  chunks: Uint8Array[],
+  n: number,
+): { complete: Uint8Array[]; remainder: number } {
+  let left = n;
+  let start = 0;
+  while (left > 0 && start < chunks.length) {
+    const chunk = chunks[start];
+    if (chunk.length <= left) {
+      left -= chunk.length;
+      start += 1;
+    } else {
+      chunks[start] = chunk.subarray(left);
+      left = 0;
+    }
+  }
+  return { complete: chunks.slice(start), remainder: left };
+}
+
+/** Split `bytes` into the complete prefix (safe to hand xterm) and an
+ * incomplete UTF-8 tail (a lead byte plus its partial continuations), which
+ * must be prepended to the next chunk. xterm's `Utf8ToUtf32` decoder has a
+ * streaming bug for a character whose second byte is 0x80 (e.g. `…`, `—`,
+ * `“”` — common in TUI output) when the split falls right after that byte;
+ * never handing it a split character sidesteps it. */
+function splitUtf8Tail(bytes: Uint8Array): {
+  complete: Uint8Array;
+  tail: Uint8Array;
+} {
+  const n = bytes.length;
+  if (n === 0) return { complete: bytes, tail: new Uint8Array(0) };
+  // How many trailing bytes form a possibly-incomplete sequence: look back
+  // at most 3 bytes for a lead byte that expects that many total bytes.
+  let i = n - 1;
+  let look = 0;
+  while (i >= 0 && look < 4) {
+    const b = bytes[i];
+    if ((b & 0xc0) === 0x80) {
+      i -= 1;
+      look += 1;
+      continue;
+    }
+    // Lead byte (or ASCII): compute expected total length.
+    const need =
+      b < 0x80
+        ? 1
+        : (b & 0xe0) === 0xc0
+          ? 2
+          : (b & 0xf0) === 0xe0
+            ? 3
+            : (b & 0xf8) === 0xf0
+              ? 4
+              : 1;
+    const have = n - i;
+    if (have < need) {
+      return {
+        complete: bytes.subarray(0, i),
+        tail: bytes.slice(i),
+      };
+    }
+    break;
+  }
+  return { complete: bytes, tail: new Uint8Array(0) };
+}
+
+/** The active buffer's visible screen as `[row, text, wrapped]`, through
+ * `getCell` rather than `translateToString`: the public per-row string trims
+ * trailing-whitespace-only cells, so it can't tell a full row (whose last cells
+ * are spaces) from a short one, and `isWrapped` on the *next* row is what
+ * explains "text carried onto the following line". */
+function bufferLines(term: Terminal): {
+  viewport: number[];
+  lines: [number, string, boolean][];
+} {
+  const active = term.buffer.active;
+  const nullCell = active.getNullCell();
+  const lines: [number, string, boolean][] = [];
+  for (let y = 0; y < term.rows; y++) {
+    const line = active.getLine(active.viewportY + y);
+    if (!line) continue;
+    let text = "";
+    for (let x = 0; x < term.cols; x++) {
+      const cell = line.getCell(x, nullCell);
+      if (!cell) break;
+      // `getWidth() === 0` marks the trailing half of a double-width glyph,
+      // which `getChars` leaves empty — skipping it keeps the row aligned
+      // with the columns it was printed at.
+      if (cell.getWidth() === 0) continue;
+      const chars = cell.getChars();
+      text += chars || " ";
+    }
+    lines.push([active.viewportY + y, text, line.isWrapped]);
+  }
+  return { viewport: [active.viewportY, active.baseY], lines };
+}
 
 interface TermEntry {
   term: Terminal;
@@ -168,6 +315,10 @@ interface TermEntry {
    * scrollback hasn't been replayed, so live output must be deferred rather
    * than written, or it would be followed by a duplicate from the scrollback. */
   attaching?: boolean;
+  /** Set when the attach scrollback was a trimmed suffix of the stream; the
+   * TUI is nudged to repaint the full screen once the terminal is fitted (see
+   * `nudgeRepaint`). */
+  needsRepaint?: boolean;
   /** True once this terminal's session has ended, so its cursor has been made
    * inert — solid rather than blinking, and hidden while the pane is
    * unfocused — instead of continuing to blink as if it were still awaiting
@@ -200,6 +351,23 @@ export class SessionManager {
   private onRestart?: (id: string) => void;
   private onResumeFailed?: (id: string) => void;
   private onTerminalsChanged?: () => void;
+  /** Log ring used by the in-app terminal inspector: every harness event as
+   * it reaches the frontend, in arrival order. See [`dumpActive`]. */
+  private debugLog = createDebugLog();
+  /** Sequence number of the last `session-output` event seen, recorded with
+   * each write in the debug log. */
+  private debugSeq = 0;
+  /** Total raw output bytes received per session (all `session-output`
+   * events). Compared against `Attach.total_output` in `createTerminal` to
+   * find bytes the attach snapshot already contains whose events are still in
+   * flight to this webview. */
+  private receivedBytes = new Map<string, number>();
+  /** Bytes to drop from the front of a session's incoming output stream: the
+   * in-flight events of an attach snapshot (see `createTerminal`). */
+  private skipIncoming = new Map<string, number>();
+  /** Incomplete UTF-8 tail parked per session until the next chunk finishes
+   * the character (see [`splitUtf8Tail`]). */
+  private utf8Carry = new Map<string, Uint8Array>();
   /** Rolling tail of each session's decoded output, kept just long enough to
    * catch a known error marker split across PTY chunks (see
    * [`checkOpencode2Hint`]). */
@@ -210,14 +378,10 @@ export class SessionManager {
   /** Text queued by `prefillWhenReady`, per session id, waiting for that
    * session's first output (see the method's doc comment). */
   private pendingPrefills = new Map<string, string>();
-  /** Output that arrived while a session's pane was hidden, in event order,
-   * waiting to be written when `show()` makes it visible again (see
-   * [`deferOutput`]). Bounded to [`MAX_DEFERRED_BYTES`] per session by
-   * dropping the oldest chunks; dropped entirely on `closeTerminal`. */
+  /** Output that arrived while a terminal entry was being created (its
+   * `attach_session` in flight), in event order, waiting to be written after
+   * the attach scrollback (see `createTerminal`). Dropped on `closeTerminal`. */
   private deferredOutput = new Map<string, Uint8Array[]>();
-  /** Total bytes currently queued in `deferredOutput`, per session, so
-   * `deferOutput` can bound the queue without re-summing it every chunk. */
-  private deferredBytes = new Map<string, number>();
 
   constructor(opts: {
     /** The `#terminals` element React mounts and owns; SessionManager
@@ -276,18 +440,57 @@ export class SessionManager {
     listen<OutputEvent>("session-output", (e) => {
       this.clearRestartOverlay(e.payload.id);
       const entry = this.entries.get(e.payload.id);
-      const bytes = decodeBase64(e.payload.data);
-      // For a pane nobody can see (a backgrounded worktree, a non-Agent tab,
-      // or the settings panel) skip xterm's parse+push — the expensive half.
-      // The base64 decode still runs, because the liveness work below
-      // (`checkOpencode2Hint` and the queued-brief `flushPrefill`) needs the
-      // bytes regardless of visibility. What's skipped is only the terminal
-      // work: `activeId` is nulled by `hideAll()` whenever the agent pane
-      // isn't really on screen (see `TerminalHost`), so the bytes are queued
-      // via `deferOutput` and written when `show()` reveals the pane again
-      // (see `replayDeferredOutput`).
-      if (entry && !entry.attaching && this.activeId === e.payload.id) {
-        entry.term.write(bytes);
+      let rawBytes = decodeBase64(e.payload.data);
+      this.receivedBytes.set(
+        e.payload.id,
+        (this.receivedBytes.get(e.payload.id) ?? 0) + rawBytes.length,
+      );
+      const skip = this.skipIncoming.get(e.payload.id) ?? 0;
+      if (skip > 0) {
+        const drop = Math.min(skip, rawBytes.length);
+        rawBytes = rawBytes.subarray(drop);
+        const rest = skip - drop;
+        if (rest > 0) this.skipIncoming.set(e.payload.id, rest);
+        else this.skipIncoming.delete(e.payload.id);
+      }
+      let bytes = rawBytes;
+      const carry = this.utf8Carry.get(e.payload.id);
+      if (carry) {
+        const joined = new Uint8Array(carry.length + bytes.length);
+        joined.set(carry, 0);
+        joined.set(bytes, carry.length);
+        bytes = joined;
+      }
+      const split = splitUtf8Tail(bytes);
+      if (split.tail.length > 0) this.utf8Carry.set(e.payload.id, split.tail);
+      else this.utf8Carry.delete(e.payload.id);
+      bytes = split.complete;
+      const seq = ++this.debugSeq;
+      this.debugEvent(
+        "output",
+        {
+          seq,
+          id: e.payload.id,
+          bytes: rawBytes.length,
+          carried: carry?.length ?? 0,
+          active: this.activeId === e.payload.id,
+          attaching: entry?.attaching,
+          hasEntry: !!entry,
+          head: this.debugText(rawBytes),
+        },
+        e.payload.data,
+      );
+      // Every byte goes to the terminal, hidden or not. A TUI paints the
+      // screen with diffs against what it believes is on the terminal, so
+      // xterm has to see the whole stream in order to render later frames
+      // correctly — parking hidden output and replaying it (or rebuilding
+      // from a scrollback suffix) leaves holes in the screen because the
+      // frames' absolute cursor addressing only paints what changed. The
+      // only window without a terminal to write to is the brief
+      // `attach_session` await in `createTerminal`; those chunks are parked
+      // and flushed right after the attach scrollback.
+      if (entry && !entry.attaching) {
+        this.writeTerm(entry, bytes, `live:${seq}`);
       } else if (entry) {
         this.deferOutput(e.payload.id, bytes);
       }
@@ -327,22 +530,23 @@ export class SessionManager {
       const entry = this.entries.get(e.payload.id);
       if (entry) {
         const { code, killed, resume_failed } = e.payload;
+        this.debugEvent("exit", { code, killed, resume_failed });
         const msg = killed
           ? "[agent stopped]"
           : code != null
             ? `[agent exited (${code})]`
             : "[agent exited]";
-        // Same visibility rule as live output: if the pane is hidden (or the
-        // terminal isn't attached yet), queue the marker so it lands *after*
-        // whatever output is already parked, rather than being written now and
-        // showing up above that output when the pane is revealed — the
-        // transcript would otherwise read "exited" followed by the output that
-        // led up to it. The trailing DECSCUSR reset below is queued with it for
-        // the same reason (it belongs after the last real bytes).
-        const visible = !entry.attaching && this.activeId === e.payload.id;
+        // Written straight into the terminal like any other output: the
+        // marker (and the DECSCUSR reset below) sits after whatever the TUI
+        // painted last, hidden or visible. During `createTerminal`'s attach
+        // await there is no scrollback yet, so park it on the deferred queue
+        // to be flushed after the attach scrollback.
         const write = (text: string) => {
-          if (visible) entry.term.write(text);
-          else this.deferOutput(e.payload.id, textEncoder.encode(text));
+          if (entry.attaching) {
+            this.deferOutput(e.payload.id, textEncoder.encode(text));
+          } else {
+            this.writeTerm(entry, text, "exit-marker");
+          }
         };
         write(`\r\n\x1b[90m${msg}\x1b[0m\r\n`);
         this.clearRestartOverlay(e.payload.id);
@@ -461,7 +665,33 @@ export class SessionManager {
    * input hook and the same error convention as `term.onData` (see
    * `createTerminal`), so a synthesised key can't bypass either. */
   private send(id: string, data: string) {
+    const entry = this.entries.get(id);
+    // A focus report is the terminal answering the TUI's DECSET 1004 focus
+    // tracking, not the user typing. A pane that is hidden (switched away
+    // from, another tab, Settings open) has no window focus, so xterm's
+    // `_handleTextAreaBlur` / `_handleTextAreaFocus` fire as it is hidden or
+    // re-shown and emit `ESC[O` (blur) or `ESC[I` (focus) through `onData`.
+    // Writing those into a hidden pane's PTY lands them in that agent's
+    // input box (open pickers/history), a misdirected-input bug of the same
+    // family as the focus moved in `show()`. Drop them while the pane isn't
+    // the visible one; a visible pane's focus reports still pass through.
+    if (
+      entry &&
+      (data === FOCUS_OUT || data === FOCUS_IN) &&
+      this.activeId !== id
+    ) {
+      return;
+    }
     this.onInput?.(id);
+    // Record what each keystroke sends: a doubled or dropped character in
+    // the composer shows up here first (xterm's keydown/keypress/input
+    // handling decides one send per key, and a miscount lands in the TUI's
+    // input field).
+    this.debugEvent("input", {
+      id,
+      len: data.length,
+      text: this.debugText(textEncoder.encode(data)),
+    });
     invoke("write_session", { id, data }).catch(() => {});
   }
 
@@ -545,25 +775,38 @@ export class SessionManager {
     // makes `hideAll()` authoritative: both post-await checkpoints bail out
     // when this id is no longer the active one.
     this.activeId = id;
+    this.debugEvent("show", {
+      cols: this.entries.get(id)?.term.cols ?? null,
+      rows: this.entries.get(id)?.term.rows ?? null,
+    });
     this.toggleVisibleTerminal(id);
     if (!this.entries.has(id)) await this.createTerminal(id);
     if (this.activeId !== id) return;
     // A terminal created just now starts `hidden` (see `createTerminal`), so
     // re-apply visibility once it exists.
     this.toggleVisibleTerminal(id);
-    // Fit *before* replaying a backlog: a batched drain spans several frames,
-    // and a refit (plus the PTY `resize_session`/SIGWINCH it triggers) landing
-    // in the middle of it would make the agent repaint while we're still
-    // writing. `fitActive` no-ops if the box hasn't changed, so this is free in
-    // the common case. The rAF below still refits, for the tab-switch repaint
-    // fix that has nothing to do with the replay.
+    // Fit now that the pane is visible; `fitActive` no-ops if the box hasn't
+    // changed. The rAF below still refits, for the tab-switch repaint fix.
     this.fitActive();
-    // Output that landed while this pane was hidden was queued rather than
-    // written (see the `session-output` listener); flush it now that the pane
-    // is the visible one. A terminal created above already got its scrollback
-    // from `attach_session`, and anything queued before that is cleared inside
-    // `createTerminal` so it isn't written twice.
-    this.replayDeferredOutput(id);
+    // A terminal created from a trimmed scrollback has holes in its screen
+    // (the scrollback is a suffix of the stream); ask the TUI for a full
+    // repaint now that the fit has given it its real size.
+    const shownEntry = this.entries.get(id);
+    if (shownEntry?.needsRepaint) {
+      shownEntry.needsRepaint = false;
+      this.nudgeRepaint(id, shownEntry);
+    }
+    // Put the caret back in the terminal the user just switched to, before
+    // xterm can give it up: a hidden pane cannot hold DOM focus, so the
+    // textarea of whatever was visible when the switch started still owns it —
+    // and `toggleVisibleTerminal` just hid that pane, which fires `blur`
+    // straight into its `onData` hook. With a raw-mode TUI behind it (Claude,
+    // opencode), the echoed focus report (`ESC[I`/`ESC[O`) lands in the
+    // *other* agent's input box; without the move, keystrokes typed right after
+    // the switch go to that agent too. The rAF below keeps focusing for the
+    // common case; this covers the window before it.
+    if (!isForeignTextEntryFocused(this.termsEl))
+      this.entries.get(id)?.term.focus();
     requestAnimationFrame(() => {
       // The user may have switched (or hidden everything) during this frame.
       if (this.activeId !== id) return;
@@ -582,109 +825,14 @@ export class SessionManager {
     }
   }
 
-  /** Write-queue an output chunk for a hidden session, in event order — see
-   * the `session-output` listener. The queue is bounded to
-   * [`MAX_DEFERRED_BYTES`]; when it would exceed that, whole chunks are
-   * dropped from the front so the surviving window starts on a chunk boundary
-   * (a cut inside an escape sequence would garble the first replayed bytes).
-   * A single chunk larger than the whole cap keeps only its tail. */
+  /** Park an output chunk for a terminal whose `attach_session` is still in
+   * flight (see `createTerminal`): there is no screen yet for it to paint
+   * onto, and the attach scrollback is about to be written, so these chunks
+   * wait in event order and are flushed right after it. */
   private deferOutput(id: string, bytes: Uint8Array) {
     const queue = this.deferredOutput.get(id);
-    let total = this.deferredBytes.get(id) ?? 0;
-    if (queue) {
-      queue.push(bytes);
-    } else {
-      this.deferredOutput.set(id, [bytes]);
-    }
-    total += bytes.length;
-    while (total > MAX_DEFERRED_BYTES && queue && queue.length > 1) {
-      const oldest = queue.shift();
-      total -= oldest?.length ?? 0;
-    }
-    // One chunk bigger than the whole cap: keep its tail only, so a single
-    // huge repaint can't push the queue over the bound.
-    if (total > MAX_DEFERRED_BYTES && queue) {
-      const only = queue[queue.length - 1];
-      const keep = only.subarray(only.length - MAX_DEFERRED_BYTES);
-      queue[queue.length - 1] = keep;
-      total = keep.length;
-    }
-    this.deferredBytes.set(id, total);
-  }
-
-  /** Flush anything [`deferOutput`] queued once `id`'s pane is visible again.
-   * Chunks are written in the order the PTY produced them. A long background
-   * stretch can leave up to [`MAX_DEFERRED_BYTES`] (1 MB) parked, and xterm
-   * parses whatever it's handed on a `setTimeout(0)` tick — writing the whole
-   * queue in one loop pushes a megabyte of repaint-heavy TUI output through in
-   * one burst and visibly hitches on return. So once the queued bytes exceed
-   * [`REPLAY_BATCH_BYTES`], the replay is spread across animation frames,
-   * draining a bounded amount per frame and keeping order across them. */
-  private replayDeferredOutput(id: string) {
-    const queue = this.deferredOutput.get(id);
-    if (!queue) return;
-    const entry = this.entries.get(id);
-    if (!entry) return;
-    // A re-`show()` can land while this entry's `attach_session` is still in
-    // flight (callers don't await `show()`, and `TerminalHost` re-runs it on
-    // tab/settings changes). The scrollback attach is about to write contains
-    // everything queued so far, and `createTerminal`'s continuation drops the
-    // queue before writing it — so replaying here would duplicate that output.
-    // Leave the queue in place (and its byte count) for that continuation.
-    if (entry.attaching) return;
-    this.deferredOutput.delete(id);
-    this.deferredBytes.delete(id);
-
-    const total = queue.reduce((n, b) => n + b.length, 0);
-    if (total <= REPLAY_BATCH_BYTES) {
-      for (const bytes of queue) entry.term.write(bytes);
-    } else {
-      this.replayInBatches(id, entry, queue);
-    }
-    // If the queue was non-empty, the first-output resize reannounce was
-    // skipped for this session (the listener gates it on `activeId === id`,
-    // and the pane was hidden when those first chunks landed). Clear the flag
-    // so the next chunk that arrives while visible runs `reannounceSize` — the
-    // race it exists for (a child reading its size before our post-spawn
-    // resize landed) is exactly what a session backgrounded at spawn hits.
-    // An empty queue means no reannounce was missed, so it isn't reset.
-    if (queue.length > 0) entry.resizeReannounced = false;
-  }
-
-  /** Write `queue` to `entry`'s terminal in order, at most
-   * [`REPLAY_BATCH_BYTES`] per animation frame, so a large deferred backlog
-   * renders incrementally instead of blocking one frame. Stops if the entry is
-   * replaced or disposed (`closeTerminal`) or if the pane stops being the
-   * visible one mid-drain (a tab/worktree switch or Settings opening raises
-   * `hideAll()`, which clears `activeId` without touching the entry) — in that
-   * last case the undrained chunks are re-queued through `deferOutput` so the
-   * next `show()` replays them, rather than rendering into a hidden pane. */
-  private replayInBatches(id: string, entry: TermEntry, queue: Uint8Array[]) {
-    let index = 0;
-    const pump = () => {
-      // Closed/disposed, or replaced by a new terminal: stop, rather than
-      // writing a stale backlog into whatever replaced it.
-      if (this.entries.get(id) !== entry) return;
-      let budget = REPLAY_BATCH_BYTES;
-      while (index < queue.length && budget > 0) {
-        // The pane was hidden between frames: park the rest (this runs the
-        // same cap bookkeeping as live output) and let the next show() replay.
-        if (this.activeId !== id) {
-          for (const pending of queue.slice(index)) {
-            this.deferOutput(id, pending);
-          }
-          return;
-        }
-        const chunk = queue[index];
-        entry.term.write(chunk);
-        budget -= chunk.length;
-        index += 1;
-      }
-      if (index < queue.length) {
-        requestAnimationFrame(pump);
-      }
-    };
-    requestAnimationFrame(pump);
+    if (queue) queue.push(bytes);
+    else this.deferredOutput.set(id, [bytes]);
   }
 
   /** Hide every terminal (e.g. when a worktree with no agent is selected). */
@@ -706,7 +854,9 @@ export class SessionManager {
     this.hintedSessions.delete(id);
     this.pendingPrefills.delete(id);
     this.deferredOutput.delete(id);
-    this.deferredBytes.delete(id);
+    this.utf8Carry.delete(id);
+    this.skipIncoming.delete(id);
+    this.receivedBytes.delete(id);
     const entry = this.entries.get(id);
     if (!entry) return;
     entry.term.dispose();
@@ -897,6 +1047,108 @@ export class SessionManager {
     entry.term.refresh(0, entry.term.rows - 1);
   }
 
+  /** Ask the running corral app for a diagnostic report of the active agent
+   * terminal: the harness events this SessionManager has seen (in arrival
+   * order, with the screen state each arrived in) plus the terminal's actual
+   * screen. Written to a file, so a visually wrong screen ("text printed in
+   * the wrong place") can be checked against the chunks that built it —
+   * whether an event was missed, replayed twice, or trimmed.
+   *
+   * The screen is read through xterm's public `IBuffer` API because xterm 6
+   * dropped the `log_text` / `log_lines_as_html` capture views that 5.5 had;
+   * `getCell` preserves the full cell grid (including trailing spaces, which
+   * `translateToString(true)` trims), and `isWrapped` marks carried rows.
+   *
+   * Not a code-only `.ts` helper on purpose: it reads the live terminal
+   * instances, which only exist here. See `dump_session_terminal` in
+   * `commands/session.rs`. */
+  async dumpActive(): Promise<string | null> {
+    if (!this.activeId) return null;
+    const entry = this.entries.get(this.activeId);
+    if (!entry) return null;
+    const report = {
+      id: this.activeId,
+      terminal: {
+        cols: entry.term.cols,
+        rows: entry.term.rows,
+        lastRowsSent: entry.lastRows ?? null,
+        lastColsSent: entry.lastCols ?? null,
+        webgl: !!entry.webgl,
+        renderedSize: {
+          width: this.termsEl.clientWidth,
+          height: this.termsEl.clientHeight,
+        },
+      },
+      events: this.debugLog.events,
+      lines: bufferLines(entry.term),
+    };
+    try {
+      const path = await invoke("dump_session_terminal", {
+        report: JSON.stringify(report, null, 1),
+      });
+      showSuccess(`Terminal report written to ${path}`, { sticky: true });
+      return path;
+    } catch (err) {
+      showError(`Couldn't write the terminal report: ${err}`);
+      return null;
+    }
+  }
+
+  /** Record one harness event for [`dumpActive`], stamped with the screen
+   * state it arrived in. `payload` is the full base64 body for output events
+   * (kept under the log's byte budget) so the exact stream can be replayed. */
+  private debugEvent(
+    kind: string,
+    detail: Record<string, unknown>,
+    payload?: string,
+  ) {
+    const entry = this.activeId ? this.entries.get(this.activeId) : undefined;
+    const rec: Record<string, unknown> = {
+      at: performance.now().toFixed(1),
+      kind,
+      detail,
+      screen: entry ? `${entry.term.cols}x${entry.term.rows}` : null,
+    };
+    if (payload != null) {
+      rec.payload = payload;
+      this.debugLog.bytes += payload.length;
+      this.debugLog.trimPayloads();
+    }
+    this.debugLog.push(rec);
+  }
+
+  /** Every write to a terminal goes through here, so the dump records the
+   * exact order and source (live event, attach scrollback, exit marker, …)
+   * of what xterm was handed. */
+  private writeTerm(entry: TermEntry, data: Uint8Array | string, src: string) {
+    const len = typeof data === "string" ? data.length : data.length;
+    this.debugEvent("write", {
+      src,
+      len,
+      head:
+        typeof data === "string"
+          ? this.debugText(
+              new Uint8Array([...data].map((c) => c.charCodeAt(0))),
+            )
+          : this.debugText(data),
+    });
+    entry.term.write(data);
+  }
+
+  /** Escape a chunk's leading bytes for the event log: control characters
+   * as `\x1b`, `\r`, … so a dropped or doubled sequence is visible at a
+   * glance. */
+  private debugText(bytes: Uint8Array): string {
+    let out = "";
+    for (const byte of bytes.subarray(0, 120)) {
+      out +=
+        byte < 0x20 || byte === 0x7f
+          ? `\\x${byte.toString(16).padStart(2, "0")}`
+          : String.fromCharCode(byte);
+    }
+    return out;
+  }
+
   /** Set every terminal's font size directly (e.g. from the settings page). */
   setFontSize(size: number) {
     const clamped = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, size));
@@ -939,37 +1191,75 @@ export class SessionManager {
     const webgl = loadRenderer(term);
     term.attachCustomKeyEventHandler((e) => this.handleKeyEvent(id, e));
     term.onData((data) => this.send(id, data));
-
     // Created before `attach_session` resolves, so live output that lands in
-    // the meantime is deferred (see `attaching`) and then cleared by the
-    // scrollback below — otherwise it would be written and then duplicated by
-    // that scrollback.
-    this.entries.set(id, { term, fit, container, webgl, attaching: true });
+    // the meantime is parked (see `attaching`) and flushed after the attach
+    // scrollback below.
+    const entry: TermEntry = { term, fit, container, webgl, attaching: true };
+    this.entries.set(id, entry);
     this.onTerminalsChanged?.();
 
     try {
+      const receivedAtCall = this.receivedBytes.get(id) ?? 0;
       const attach = await invoke("attach_session", { id });
-      // The scrollback below is superset-or-equal to anything queued while the
-      // entry existed but was not attached or visible, so a deferred write
-      // would only duplicate it. Drop the queue before replaying (not after):
-      // output can still arrive while this continuation runs, and that has to
-      // stay deferred until the entry is fully attached.
+      // The scrollback covers the stream up to `total_output`; chunks that
+      // arrived during the await are parked in `deferredOutput` and are
+      // flushed after it. Bytes the snapshot already contains whose events
+      // hadn't been dispatched when it was taken (the backend queues each
+      // `session-output` event on the main loop after pushing to its
+      // scrollback) are dropped from the front of that queue so they aren't
+      // written twice.
+      const snapshotBytes = attach.total_output ?? receivedAtCall;
+      const overlap = Math.max(0, snapshotBytes - receivedAtCall);
+      const pending = this.deferredOutput.get(id) ?? [];
+      const { complete, remainder } = dropPrefix(pending, overlap);
       this.deferredOutput.delete(id);
-      this.deferredBytes.delete(id);
+      if (remainder > 0) {
+        const seen = this.skipIncoming.get(id) ?? 0;
+        this.skipIncoming.set(id, seen + remainder);
+      }
       const attached = this.entries.get(id);
       if (attached) attached.attaching = false;
-      // A session that already produced output before this terminal mounted
-      // (attach_session's scrollback) may never fire another event soon, so
-      // release any queued scaffold brief here too — but only then: an empty
-      // buffer says nothing about the child being ready to read input.
+      // The scrollback is the backend's capped ring: when it has been trimmed
+      // (`total_output` exceeds its length) it is only a suffix of the
+      // stream, and a TUI's diff-painted frames can't rebuild the screen from
+      // it — the missing prefix painted cells that no later frame rewrites.
+      // After writing it (and the parked chunks), ask the TUI for a full
+      // repaint by nudging the PTY size: SIGWINCH makes a full-screen TUI
+      // repaint every cell. `nudgeRepaint` restores the size the fit had
+      // already sent, so the 1-row detour is invisible.
+      const trimmed =
+        attach.total_output != null &&
+        attach.total_output > attach.buffer.length;
       if (attach.buffer.length) {
-        term.write(new Uint8Array(attach.buffer));
+        this.writeTerm(
+          entry,
+          new Uint8Array(attach.buffer),
+          "attach-scrollback",
+        );
         this.flushPrefill(id);
       }
+      for (const chunk of complete) {
+        this.writeTerm(entry, chunk, "attach-deferred");
+      }
+      if (trimmed) entry.needsRepaint = true;
+      this.debugEvent("attach", {
+        bytes: attach.buffer.length,
+        head: this.debugText(new Uint8Array(attach.buffer.slice(0, 120))),
+      });
     } catch (err) {
       const failed = this.entries.get(id);
       if (failed) failed.attaching = false;
-      term.write(`\x1b[31mfailed to attach: ${err}\x1b[0m\r\n`);
+      this.writeTerm(
+        entry,
+        `\x1b[31mfailed to attach: ${err}\x1b[0m\r\n`,
+        "attach-error",
+      );
+      // No scrollback is coming: flush whatever was parked while attaching
+      // so it isn't lost.
+      for (const chunk of this.deferredOutput.get(id) ?? []) {
+        this.writeTerm(entry, chunk, "attach-deferred");
+      }
+      this.deferredOutput.delete(id);
     }
   }
 
@@ -980,6 +1270,22 @@ export class SessionManager {
     const { rows, cols } = entry.term;
     entry.lastRows = rows;
     entry.lastCols = cols;
+    invoke("resize_session", { id, rows, cols }).catch(() => {});
+  }
+
+  /** Make the TUI repaint its whole screen once: resize the PTY by one row
+   * and straight back. A full-screen TUI treats SIGWINCH as "the terminal
+   * changed" and redraws everything, which is what recovers a screen that
+   * was built from a trimmed scrollback suffix (see `createTerminal`). The
+   * entries' cached size is the fitted size the PTY already had, so the
+   * end state matches it. */
+  private nudgeRepaint(id: string, entry: TermEntry) {
+    const rows = entry.lastRows ?? entry.term.rows;
+    const cols = entry.lastCols ?? entry.term.cols;
+    // A zero-row request would be clamped by the PTY layer; a 1-row terminal
+    // has nothing to nudge (and the cap is far above it anyway).
+    const detour = rows > 1 ? rows - 1 : rows + 1;
+    invoke("resize_session", { id, rows: detour, cols }).catch(() => {});
     invoke("resize_session", { id, rows, cols }).catch(() => {});
   }
 

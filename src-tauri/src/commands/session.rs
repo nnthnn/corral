@@ -33,6 +33,11 @@ const STALE_EXITED_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 struct Inner {
     /// Recent raw PTY output, capped at the session's scrollback size.
     buffer: CappedBuffer,
+    /// Total bytes ever pushed into `buffer` (monotonic, never trimmed).
+    /// Lets a reader of the buffer (`attach_session`) tell how many of the
+    /// buffer's trailing bytes may still be in flight to the webview as
+    /// `session-output` events.
+    total_output: u64,
     running: bool,
     exit_code: Option<i32>,
     /// True if we asked the process to stop (vs. it exiting on its own).
@@ -381,6 +386,10 @@ pub struct SessionInfo {
 pub struct Attach {
     pub info: SessionInfo,
     pub buffer: Vec<u8>,
+    /// Total bytes ever pushed into the session's scrollback (monotonic).
+    /// `buffer` is its most recent `min(total_output, scrollback cap)` bytes,
+    /// so `total_output - buffer.len()` bytes were trimmed from the front.
+    pub total_output: u64,
 }
 
 #[derive(Clone, Serialize)]
@@ -1289,6 +1298,7 @@ pub async fn start_session(
         opencode2_token,
         inner: Mutex::new(Inner {
             buffer: CappedBuffer::new(scrollback_bytes(settings.scrollback_kb)),
+            total_output: 0,
             running: true,
             exit_code: None,
             killed: false,
@@ -1503,6 +1513,7 @@ fn spawn_reader(app: AppHandle, session: Arc<Session>, mut reader: Box<dyn Read 
                 {
                     let mut inner = session.inner.lock();
                     inner.buffer.push(chunk);
+                    inner.total_output += chunk.len() as u64;
                 }
                 let _ = app.emit(
                     "session-output",
@@ -1593,8 +1604,15 @@ pub fn attach_session(registry: State<SessionRegistry>, id: String) -> Result<At
     let sessions = registry.0.sessions.lock();
     let s = sessions.get(&id).ok_or("session not found")?;
     let info = s.info();
-    let buffer = s.inner.lock().buffer.to_vec();
-    Ok(Attach { info, buffer })
+    let (buffer, total_output) = {
+        let inner = s.inner.lock();
+        (inner.buffer.to_vec(), inner.total_output)
+    };
+    Ok(Attach {
+        info,
+        buffer,
+        total_output,
+    })
 }
 
 #[tauri::command]
@@ -1631,6 +1649,43 @@ pub fn resize_session(
         })
         .str_err()?;
     Ok(())
+}
+
+/// Prefix for the files `dump_session_terminal` writes. A data-dir location
+/// (not a temp file) so the report survives a restart and `just run-dev`
+/// keeps its own; each dump gets a new name (`terminal-dump-<unix ms>.json`)
+/// so an earlier capture isn't overwritten before it's read.
+const SESSION_DUMP_PREFIX: &str = "terminal-dump-";
+
+/// Persist a terminal report the frontend produced (`SessionManager::dumpActive`)
+/// and return its path, so a visually wrong agent terminal can be diagnosed
+/// from the actual bytes instead of a screenshot.
+///
+/// The report is a JSON blob the webview assembled from the live terminal:
+/// the last few hundred harness events (each output event carries its raw
+/// base64 payload, so the stream can be replayed), a trace of every write to
+/// the terminal, every input send, and the visible screen (cells via xterm's
+/// public `IBuffer` API — xterm 6 dropped the 5.x `log_text` capture). It is
+/// **unredacted**: the PTY payloads can contain
+/// anything the agent printed (tokens, file contents), so treat it like a
+/// log capture and delete it after use. Neither Tauri nor the CLI can read
+/// the terminal state, so this command is only a sink — `async` +
+/// `spawn_blocking` because it writes a file that can be several MB.
+#[tauri::command]
+pub async fn dump_session_terminal(report: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = corral_core::paths::data_root().str_err()?;
+        std::fs::create_dir_all(&dir).str_err()?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let path = dir.join(format!("{SESSION_DUMP_PREFIX}{stamp}.json"));
+        std::fs::write(&path, report).str_err()?;
+        Ok(path.display().to_string())
+    })
+    .await
+    .map_err(|e| format!("terminal dump failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1795,6 +1850,7 @@ mod tests {
             opencode2_token: None,
             inner: Mutex::new(Inner {
                 buffer: CappedBuffer::new(1024),
+                total_output: 0,
                 running: true,
                 exit_code: None,
                 killed: false,

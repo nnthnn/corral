@@ -1,5 +1,6 @@
 import clsx from "clsx";
 import {
+  Bug,
   Loader2,
   Play,
   Plus,
@@ -148,6 +149,16 @@ export function AgentControls({ wt }: { wt: Worktree | null }) {
           onClick={() => useStore.getState().sessionMgr?.repaintActive()}
         >
           <RotateCw size={16} />
+        </Button>
+      </Tooltip>
+      <Tooltip label="Report terminal state to a file (Ctrl/Cmd+Shift+D)">
+        <Button
+          variant="ghost"
+          icon
+          aria-label="Dump terminal state to a file"
+          onClick={() => void useStore.getState().sessionMgr?.dumpActive()}
+        >
+          <Bug size={16} />
         </Button>
       </Tooltip>
     </div>

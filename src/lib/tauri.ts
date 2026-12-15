@@ -203,6 +203,7 @@ interface CommandMap {
     args: { id: string; rows: number; cols: number };
     result: undefined;
   };
+  dump_session_terminal: { args: { report: string }; result: string };
   kill_session: { args: { id: string }; result: undefined };
   close_session: { args: { id: string }; result: undefined };
   notify_icon: { args: undefined; result: string | null };
