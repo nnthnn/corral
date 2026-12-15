@@ -1345,8 +1345,9 @@ describe("SessionManager session replacement", () => {
     expect(written).toBe("abc");
   });
 
-  it("ignores a late exit event from a replaced spawn", async () => {
-    const mgr = new SessionManager({ container, fontSize: 13 });
+  it("ignores a late exit event from a replaced spawn, including its onExit", async () => {
+    const onExit = vi.fn();
+    const mgr = new SessionManager({ container, fontSize: 13, onExit });
     await mgr.show("corral/hulling");
     fire("session-output", {
       id: "corral/hulling",
@@ -1365,6 +1366,9 @@ describe("SessionManager session replacement", () => {
     });
     const written = term.write.mock.calls.map((c) => textOf(c[0])).join("");
     expect(written).not.toContain("[agent stopped]");
+    // The store's session entry is the replacement now: an old spawn's exit
+    // must not flip it to not-running or fire the exit notification.
+    expect(onExit).not.toHaveBeenCalled();
   });
 
   it("drops a parked UTF-8 tail on exit so the next session's first byte is intact", async () => {
@@ -1383,6 +1387,85 @@ describe("SessionManager session replacement", () => {
     fire("session-output", { id: "corral/hulling", data: "YQ==" }); // "a"
     const written = term.write.mock.calls.map((c) => c[0] as Uint8Array);
     expect(new TextDecoder().decode(written[0])).toBe("a");
+  });
+
+  it("drops a stale spawn's event that arrives during a fresh terminal's first attach", async () => {
+    // No spawn is tracked yet when a fresh terminal starts attaching (e.g.
+    // after a webview reload). A replaced spawn's leftover event lands while
+    // the attach is in flight; the reply names the current spawn. The stale
+    // event's bytes must neither be written nor counted toward the overlap.
+    let release: () => void = () => {};
+    attachSession
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () =>
+              resolve({
+                info: { session_seq: 2 },
+                buffer: [120], // "x" — the current spawn's scrollback
+                total_output: 1,
+              });
+          }),
+      )
+      .mockResolvedValueOnce({
+        info: { session_seq: 2 },
+        buffer: [120],
+        total_output: 1,
+      });
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    const showing = mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1, // old spawn's late event
+      data: "b2xk", // "old"
+    });
+    release();
+    await showing;
+
+    const written = termOf(0)
+      .write.mock.calls.map((c) => textOf(c[0]))
+      .join("");
+    expect(written).toBe("x");
+    expect(written).not.toContain("old");
+  });
+
+  it("skips bytes the attach snapshot already covers but whose events arrive later", async () => {
+    // The snapshot holds "ab" (`total_output` 2). Its "b" event arrives while
+    // attaching (parked), and the "c" event is still in flight when the
+    // attach resolves. `overlap` is 2: the parked "b" is dropped from the
+    // parked chunk, and the leftover 1 byte is skipped from the front of the
+    // next event ("c" from "cd"), leaving "d" as genuinely new output.
+    let release: () => void = () => {};
+    attachSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              info: { session_seq: 1 },
+              buffer: [97, 98], // "ab"
+              total_output: 2,
+            });
+        }),
+    );
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    const showing = mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "Yg==", // "b" — already in the snapshot
+    });
+    release();
+    await showing;
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "Y2Q=", // "cd" — "c" is skipped, "d" written
+    });
+
+    const written = termOf(0)
+      .write.mock.calls.map((c) => textOf(c[0]))
+      .join("");
+    expect(written).toBe("abd");
   });
 
   it("re-attaches when an attach reply names a spawn that has since been replaced", async () => {
@@ -1492,6 +1575,102 @@ describe("SessionManager session replacement", () => {
       .join("");
     expect(written).not.toContain("[agent stopped]");
     expect(written).toContain("new");
+  });
+
+  it("drops parked old-spawn output when trackSession runs while the old attach is in flight", async () => {
+    // The realistic replace order: the terminal is still attaching for spawn
+    // 1, spawn-1 output is parked, then `start_session` for spawn 2 resolves
+    // (`trackSession(2)`) before any spawn-2 event or attach reply arrives.
+    let release: () => void = () => {};
+    attachSession
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () =>
+              resolve({
+                info: { session_seq: 1 },
+                buffer: [],
+                total_output: 0,
+              });
+          }),
+      )
+      .mockResolvedValueOnce({
+        info: { session_seq: 2 },
+        buffer: [120], // "x" — spawn 2's scrollback
+        total_output: 1,
+      });
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    const showing = mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "b2xk", // "old"
+    });
+    mgr.trackSession("corral/hulling", 2);
+    // The old spawn's exit slips in after trackSession, before any spawn-2
+    // event: it must be ignored (not written, no marker parked).
+    fire("session-exit", {
+      id: "corral/hulling",
+      session_seq: 1,
+      code: 0,
+      killed: true,
+    });
+    release();
+    await showing;
+
+    const written = termOf(0)
+      .write.mock.calls.map((c) => textOf(c[0]))
+      .join("");
+    expect(written).toBe("x");
+  });
+
+  it("drops live output stamped with an older spawn after trackSession", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "YQ==", // "a"
+    });
+    mgr.trackSession("corral/hulling", 2);
+    const term = termOf(0);
+    term.write.mockClear();
+
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "b2xk", // "old" — stale
+    });
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "bmV3", // "new"
+    });
+    const written = term.write.mock.calls.map((c) => textOf(c[0])).join("");
+    expect(written).toBe("new");
+  });
+
+  it("treats trackSession without a seq as starting over with no spawn identity", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "YQ==", // "a"
+    });
+    const term = termOf(0);
+    term.write.mockClear();
+
+    // No seq to compare against: tracking resets to "unknown spawn", so the
+    // next identified event is accepted provisionally (and its seq adopted).
+    mgr.trackSession("corral/hulling");
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "bmV3", // "new"
+    });
+    const written = term.write.mock.calls.map((c) => textOf(c[0])).join("");
+    expect(written).toBe("new");
   });
 });
 

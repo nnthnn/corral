@@ -184,7 +184,7 @@ function createDebugLog(): {
 
 /** Drop the first `n` bytes from a queue of chunks. Returns the surviving
  * chunks (`complete`) and how many bytes of `n` were still left over when the
- * queue ran out (to be dropped from later chunks, see `skipIncoming`). */
+ * queue ran out (to be dropped from later chunks, see `LiveStream.skip`). */
 function dropPrefix(
   chunks: Uint8Array[],
   n: number,
@@ -541,17 +541,20 @@ export class SessionManager {
     this.setupDragDrop();
 
     listen<ExitEvent>("session-exit", (e) => {
+      // A spawn that has already been replaced by a newer one (its exit
+      // racing the replacement's start) is not the session the store or the
+      // terminal is showing: its exit must not mark the replacement
+      // not-running (`onExit` flips the store's `sessions` entry for the id)
+      // or write "[agent exited]" into the replacement's terminal. Drop it
+      // whole. Its byte bookkeeping is reset by `trackSession` when the
+      // replacement is attached or started.
+      if (!this.isCurrentSpawn(e.payload.id, e.payload.session_seq)) return;
+
       // Update store state (marks the session not-running) before any
       // restart callback below, since restartFresh/restartAgent read that
       // state synchronously to guard against double-starting — calling
       // them first would see a stale `running: true` and silently no-op.
       this.onExit?.(e.payload.id, e.payload.code, e.payload.killed);
-
-      // A spawn that has already been replaced by a newer one (its exit
-      // racing the replacement's start) must not write "[agent exited]" into
-      // the replacement's terminal. Its byte bookkeeping is reset by
-      // `trackSession` when the replacement is attached or started.
-      if (!this.isCurrentSpawn(e.payload.id, e.payload.session_seq)) return;
       // Whatever multi-byte tail the exiting spawn left parked belongs to
       // its stream, not the next session's first chunk.
       const stream = this.live.get(e.payload.id);
@@ -902,11 +905,13 @@ export class SessionManager {
   }
 
   /** Whether an event stamped `seq` belongs to the spawn currently tracked
-   * for `id`. Events without a `seq`, and ids with no tracked spawn yet
-   * (before the first known `session_seq` arrives for them), are always
-   * accepted — that's the test / older-backend path. A known spawn's event
-   * with a *higher* seq switches tracking to that spawn: it is the newest
-   * session the backend knows about for this worktree. */
+   * for `id`. Events without a `seq` are always accepted (tests / older
+   * backends). An id with no tracked spawn yet accepts the first seq it sees
+   * *provisionally* — that happens for a fresh terminal before its attach
+   * reply names the spawn, and `createTerminal` corrects it if the reply
+   * turns out to hold a different seq. A known spawn's event with a *higher*
+   * seq switches tracking to that spawn: it is the newest session the
+   * backend knows about for this worktree. */
   private acceptsEvent(id: string, seq: number | undefined): boolean {
     if (seq == null) return true;
     const current = this.live.get(id)?.seq;
@@ -1337,6 +1342,30 @@ export class SessionManager {
         break;
       }
       const stream = this.live.get(id);
+      // Tracking was started provisionally by events that arrived while the
+      // first attach was in flight (no spawn was known yet, so `acceptsEvent`
+      // accepted the first seq it saw). If that seq is not the spawn the
+      // backend holds now, those events were another spawn's (a replaced
+      // session racing the attach): forget them so their bytes neither count
+      // toward `received` nor get parked after the wrong scrollback.
+      if (
+        attachSeq != null &&
+        stream?.seq != null &&
+        stream.seq !== attachSeq
+      ) {
+        this.resetStream(id, attachSeq);
+        receivedAtCall = 0;
+        const parked = this.deferredOutput.get(id);
+        if (parked) {
+          // Drop the provisional spawn's chunks; keep unattributed ones
+          // (old-backend convention: they belong to whatever is attached).
+          const kept = parked.filter(
+            (chunk) => chunk.seq == null || chunk.seq === attachSeq,
+          );
+          if (kept.length > 0) this.deferredOutput.set(id, kept);
+          else this.deferredOutput.delete(id);
+        }
+      }
       // No event has identified the spawn yet (e.g. the terminal was
       // attached to a session that has been producing output before this
       // webview existed): the bookkeeping starts at the attach's spawn.
@@ -1350,8 +1379,15 @@ export class SessionManager {
       // hadn't been dispatched when it was taken (the backend queues each
       // `session-output` event on the main loop after pushing to its
       // scrollback) are dropped from the front of that queue so they aren't
-      // written twice. A snapshot behind what has already been written (the
-      // attach reply raced newer events) has no overlap to skip.
+      // written twice: `overlap` is how many bytes of this spawn's stream the
+      // snapshot covers beyond what was already dispatched before the call.
+      // The parked chunks of this spawn cover what arrived during the await;
+      // whatever overlap is left after them (`remainder`) belongs to events
+      // still in flight — later chunks of this spawn — and is skipped from
+      // their front (`live.skip`). It can never exceed those in-flight
+      // bytes: everything above `receivedAtCall` is either parked here or
+      // not yet delivered. A snapshot behind what has already been written
+      // (the attach reply raced newer events) clamps to no overlap.
       const snapshotBytes = attach.total_output ?? receivedAtCall;
       const overlap = Math.max(0, snapshotBytes - receivedAtCall);
       // Only chunks of this attach's spawn take part in the overlap: a stale
@@ -1373,6 +1409,9 @@ export class SessionManager {
       );
       if (other.length > 0) this.deferredOutput.set(id, other);
       else this.deferredOutput.delete(id);
+      // The overlap left after the parked chunks: bytes in the snapshot
+      // whose events are still in flight, dropped from their front as they
+      // arrive (see `LiveStream.skip`).
       if (remainder > 0) live.skip += remainder;
       const attached = this.entries.get(id);
       if (attached) attached.attaching = false;

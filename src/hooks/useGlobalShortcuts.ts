@@ -31,10 +31,12 @@ function handleShortcut(e: KeyboardEvent): void {
   }
 
   if (e.shiftKey && e.key.toLowerCase() === "d") {
-    // A diagnostic file write, not a navigation key: leave it to the focused
-    // field/dialog instead of swallowing the chord (Settings search, the
-    // file find bar, a rename input…) and writing a dump from there.
-    if (isTextEntryTarget(e.target)) return;
+    // A diagnostic file write, not a navigation key: leave the chord to any
+    // focused text field or open modal dialog instead of swallowing it and
+    // writing a dump from there (a dialog's focus may sit on its backdrop or
+    // a button, not only a field).
+    if (isTextEntryTarget(e.target) || document.querySelector("dialog[open]"))
+      return;
     e.preventDefault();
     // Key repeat on a held chord would write a dump per repeat tick.
     if (!e.repeat) void s.sessionMgr?.dumpActive();
