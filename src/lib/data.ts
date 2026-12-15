@@ -4,7 +4,6 @@ import { wtId } from "../utils";
 import {
   clearSelection,
   isRenaming,
-  selectWorktree,
   syncSelectedWorktree,
   unpinWorktrees,
 } from "./actions";
@@ -46,9 +45,9 @@ export async function loadAll(): Promise<void> {
       // fileTab (that reset is for genuine user-initiated selection
       // changes, see `selectWorktree`).
       syncSelectedWorktree(selectedId);
-    } else if (worktrees.length) {
-      selectWorktree(wtId(worktrees[0]));
     } else {
+      // Nothing selected (startup), or the selected worktree vanished from
+      // the list: the homepage, not whichever worktree sorts first.
       clearSelection();
     }
   } catch (err) {

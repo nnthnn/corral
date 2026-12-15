@@ -3,11 +3,13 @@ import {
   Bell,
   FolderGit2,
   FolderPlus,
+  House,
   RefreshCw,
   Search,
   Settings,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { goHome } from "../lib/actions";
 import { loadAll } from "../lib/data";
 import { addProject, openNewProjectDialog } from "../lib/projects";
 import { toggleSetting } from "../lib/settings";
@@ -28,6 +30,7 @@ export function toggleSidebar(): void {
 
 export function Sidebar() {
   const attentionOnly = useStore((s) => s.attentionOnly);
+  const onHome = useStore((s) => s.selectedId === null);
   const sidebarCollapsed = useStore((s) => s.settings.sidebar_collapsed);
   const runningCount = useStore(runningSessionCount);
   // Kept local (not bound straight to `store.filterText`) so the visible box
@@ -74,6 +77,18 @@ export function Sidebar() {
         data-tauri-drag-region
       >
         <div className="flex gap-1">
+          <Tooltip label="Home (Ctrl/Cmd Shift H)">
+            <Button
+              variant="ghost"
+              icon
+              active={onHome}
+              className="size-7 p-0 flex items-center justify-center"
+              aria-label="Home"
+              onClick={() => goHome()}
+            >
+              <House size={14} />
+            </Button>
+          </Tooltip>
           <Tooltip label="Command palette (Ctrl/Cmd K)">
             <Button
               variant="ghost"

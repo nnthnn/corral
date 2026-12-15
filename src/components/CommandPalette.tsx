@@ -3,6 +3,7 @@ import {
   Code,
   FolderGit2,
   FolderPlus,
+  House,
   Pencil,
   Pin,
   PinOff,
@@ -23,7 +24,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { selectWorktree } from "../lib/actions";
+import { goHome, selectWorktree } from "../lib/actions";
 import { agentButtonLabel, startAgent, stopAgent } from "../lib/agent-actions";
 import { loadAll } from "../lib/data";
 import { openIn, openWithTargets } from "../lib/open-with";
@@ -73,6 +74,14 @@ interface Section {
  * it would actually open. */
 function appActions(ticketLabel: string): Action[] {
   return [
+    {
+      kind: "action",
+      key: "home",
+      label: "Home",
+      Icon: House,
+      keys: [shortcutLabel("⇧H")],
+      run: goHome,
+    },
     {
       kind: "action",
       key: "settings",

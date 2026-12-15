@@ -1,6 +1,6 @@
 import { sessionStatus, type TabId, useStore } from "../store";
 import type { Worktree } from "../types";
-import { adjacentWorktreeId, insertWorktree, wtId } from "../utils";
+import { insertWorktree, wtId } from "../utils";
 import { loadChanges } from "./changes";
 import { forgetChecksState, moveChecksState } from "./checks";
 import { refreshGithubCapability } from "./github";
@@ -97,6 +97,13 @@ export function clearSelection(): void {
   });
 }
 
+/** Goes to the homepage: nothing selected. The same as removing the selected
+ * worktree would; the home screen is reachable from the sidebar mark, the
+ * command palette and its shortcut. */
+export function goHome(): void {
+  clearSelection();
+}
+
 export function closeTab(id: TabId): void {
   if (id === "file") useStore.setState({ fileTab: null });
   if (useStore.getState().activeTab === id)
@@ -109,40 +116,20 @@ export function closeTab(id: TabId): void {
  * transition in `styles.css`; keep them in step. */
 export const ROW_EXIT_MS = 200;
 
-/** Selects the worktree a user should be looking at instead of `id` — the
- * next one in sidebar order (or the previous, if `id` was last), or the
- * homepage when there is no other — and returns what it selected (or `null`
- * for the homepage), so a caller can tell later whether the user is still
- * where it left them. `selectWorktree` is the right primitive: it also clears
- * the ended worktree's open Diff/File tab, which would otherwise point into a
- * directory that is about to be deleted. */
-function focusAdjacentWorktree(id: string): string | null {
-  const s = useStore.getState();
-  if (s.selectedId !== id) return null;
-  // A worktree that is itself mid-removal must not be picked: its files are
-  // going away just like `id`'s.
-  const candidates = s.worktrees.filter((w) => !s.removingIds.has(wtId(w)));
-  const next =
-    candidates.length > 0
-      ? adjacentWorktreeId(
-          candidates,
-          s.projects,
-          s.settings.project_order,
-          id,
-          s.settings.pinned_worktrees,
-        )
-      : null;
-  if (next) {
-    selectWorktree(next);
-    return next;
-  }
-  clearSelection();
+/** Sends focus to the homepage when `id` is the selected (and now gone)
+ * worktree — you were looking at it, so there is nothing left to look at —
+ * and returns `null` (the homepage) so the caller knows where focus went.
+ * `clearSelection` is the right primitive: it also closes the ended
+ * worktree's open Diff/File tab, which would otherwise point into a directory
+ * that is about to be deleted. Removing a worktree you aren't looking at
+ * leaves the selection alone. */
+function focusHomepageIfSelected(id: string): null {
+  if (useStore.getState().selectedId === id) clearSelection();
   return null;
 }
 
-/** Removes a worktree optimistically. As soon as the user confirms, the focus
- * moves off it — to the next worktree, or the homepage if it was the only one
- * — *before* any deletion work starts, so neither the side panes nor the
+/** Removes a worktree optimistically. As soon as the user confirms, focus
+ * moves off it — to the homepage — *before* any deletion work starts, so neither the side panes nor the
  * center pane show a worktree that is going away (previously the Changes pane
  * kept listing the doomed worktree's files, which vanished one by one as git
  * deleted them). The sidebar row then collapses while the deletion (git
@@ -190,9 +177,10 @@ export async function removeWorktree(
   // its outcome — success toast or failure resurrection — so this one just
   // stops here.
   if (useStore.getState().removingIds.has(id)) return;
-  // Where the removal is about to send the user. If it fails, this is the one
-  // they were moved to — not a choice of their own — so focus may go back.
-  const focusMovedTo = focusAdjacentWorktree(id);
+  // Where the removal is about to send the user: the homepage if this is the
+  // one they were looking at. If the removal fails and focus is still on the
+  // homepage (`null`), it wasn't a choice of their own, so focus may go back.
+  const focusMovedTo = focusHomepageIfSelected(id);
   const removingIds = new Set(useStore.getState().removingIds);
   removingIds.add(id);
   useStore.setState({ removingIds });
@@ -373,7 +361,7 @@ function finishRowExit(id: string, flash: boolean): void {
   // row ignores clicks, so the only way to land back on `id` is a keyboard
   // shortcut or a reload re-asserting it. `flash` makes that visible.
   if (useStore.getState().selectedId === id) {
-    focusAdjacentWorktree(id);
+    focusHomepageIfSelected(id);
     if (flash) useStore.setState({ reselectFlash: true });
   }
 }

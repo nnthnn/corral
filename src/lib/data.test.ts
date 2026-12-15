@@ -99,15 +99,24 @@ describe("loadAll", () => {
     expect(useStore.getState().selectedId).toBe("corral/hulling");
   });
 
-  it("selects the first worktree when the previous selection is gone", async () => {
+  it("shows the homepage instead of picking a worktree on startup", async () => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce([wt("corral", "hulling")])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(["corral"]);
+    await loadAll();
+    expect(useStore.getState().selectedId).toBeNull();
+    expect(useStore.getState().worktrees).toHaveLength(1);
+  });
+
+  it("shows the homepage when the previous selection is gone", async () => {
     useStore.setState({ selectedId: "corral/gone" });
     vi.mocked(invoke)
       .mockResolvedValueOnce([wt("corral", "hulling")])
       .mockResolvedValueOnce([])
-      .mockResolvedValueOnce(["corral"])
-      .mockResolvedValueOnce({ base: null, files: [] });
+      .mockResolvedValueOnce(["corral"]);
     await loadAll();
-    expect(useStore.getState().selectedId).toBe("corral/hulling");
+    expect(useStore.getState().selectedId).toBeNull();
   });
 
   it("clears selection when there are no worktrees", async () => {

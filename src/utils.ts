@@ -404,29 +404,6 @@ export function insertWorktree(
   return [...worktrees, wt];
 }
 
-/** Picks what should become selected after `removedId` is removed — the
- * next worktree in the same sidebar order `WorktreeTree` renders (pinned
- * first, then projects via `orderProjects`, worktrees within a project in
- * their existing array order), falling back to the previous one if
- * `removedId` was last, or `null` if it was the only worktree (or isn't
- * found at all). */
-export function adjacentWorktreeId(
-  worktrees: Worktree[],
-  projects: string[],
-  projectOrder: string[],
-  removedId: string,
-  pinned: readonly string[] = [],
-): string | null {
-  const flattened = orderedWorktreeIds(worktrees, projects, projectOrder, {
-    pinned,
-  });
-  const index = flattened.indexOf(removedId);
-  if (index === -1) return null;
-  if (flattened[index + 1] !== undefined) return flattened[index + 1];
-  if (flattened[index - 1] !== undefined) return flattened[index - 1];
-  return null;
-}
-
 /** Moves `project` one spot up (-1) or down (+1) within `projects`, clamped
  * at the ends — the full list to persist as the new `project_order`. */
 export function moveProject(
