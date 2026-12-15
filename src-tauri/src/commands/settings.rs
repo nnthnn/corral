@@ -86,3 +86,109 @@ pub async fn linear_key_in_system_keychain() -> bool {
         false
     }
 }
+
+/// The macOS CLI link: whether `/usr/local/bin/corral` points at this app's
+/// bundled CLI, or what happens to be there instead.
+///
+/// `async` + `spawn_blocking`: this does filesystem calls (`symlink_metadata`,
+/// `read_link`, `canonicalize`, `access`), and a non-`async` command body runs
+/// inline on the GTK main thread (see `start_session`'s dispatch note).
+///
+/// Reads only: it never creates or changes anything. The link only exists
+/// after the user clicks Install (or runs the copied `sudo` command), the
+/// same consent model Zed's `cli` uses when you pick "Install CLI".
+#[tauri::command]
+pub async fn cli_link_status() -> corral_core::cli_install::CliLinkStatus {
+    tauri::async_runtime::spawn_blocking(cli_link_status_now)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("cli_link_status: task panicked: {e}");
+            unsupported_status()
+        })
+}
+
+/// Create or refresh `/usr/local/bin/corral` -> this app's bundled CLI. Only
+/// works when `/usr/local/bin` is writable by this process; a foreign regular
+/// file at the link path is left alone and reported in the message (see
+/// `corral_core::cli_install::install_in`).
+///
+/// Returns the fresh status alongside whether the link now points at this
+/// install, so the row updates on the answer rather than a second round trip
+/// racing the click.
+#[tauri::command]
+pub async fn install_cli_link() -> corral_core::cli_install::InstallOutcome {
+    tauri::async_runtime::spawn_blocking(install_cli_link_now)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("install_cli_link: task panicked: {e}");
+            corral_core::cli_install::InstallOutcome {
+                linked: false,
+                message: Some("Something broke on my end. Restart and try again.".into()),
+                status: unsupported_status(),
+            }
+        })
+}
+
+/// The status the app can honestly report on a platform without the action.
+fn unsupported_status() -> corral_core::cli_install::CliLinkStatus {
+    corral_core::cli_install::status_in(
+        std::path::Path::new(corral_core::cli_install::LINK_DIR),
+        None,
+        false,
+    )
+}
+
+/// Whether this platform has the link action at all: macOS only. Delegates
+/// to the one definition in `corral_core::cli_install::supported`, which
+/// `platform_defaults.cli_link_supported` reads too, so the row's visibility
+/// and these commands' behavior can't disagree.
+fn cli_link_supported() -> bool {
+    corral_core::cli_install::supported()
+}
+
+/// The status, split out from the command so it can be called from tests
+/// without a Tauri runtime.
+fn cli_link_status_now() -> corral_core::cli_install::CliLinkStatus {
+    let supported = cli_link_supported();
+    let target = supported
+        .then(corral_core::bin::bundled_cli)
+        .flatten()
+        .filter(|t| !t.as_os_str().is_empty());
+    corral_core::cli_install::status_in(
+        std::path::Path::new(corral_core::cli_install::LINK_DIR),
+        target.as_deref(),
+        supported,
+    )
+}
+
+fn install_cli_link_now() -> corral_core::cli_install::InstallOutcome {
+    if !cli_link_supported() {
+        return corral_core::cli_install::InstallOutcome {
+            linked: false,
+            message: Some("Installing the CLI link is only supported on macOS.".into()),
+            status: unsupported_status(),
+        };
+    }
+    let Some(target) = corral_core::bin::bundled_cli() else {
+        return corral_core::cli_install::InstallOutcome {
+            linked: false,
+            message: Some(
+                "This build has no bundled corral CLI to link. Build the CLI first \
+                 (just build), or install from a packaged app."
+                    .into(),
+            ),
+            status: cli_link_status_now(),
+        };
+    };
+    let dir = std::path::Path::new(corral_core::cli_install::LINK_DIR);
+    let message = match corral_core::cli_install::install_in(dir, &target) {
+        Ok(()) => None,
+        Err(e) => Some(e.to_string()),
+    };
+    let status = corral_core::cli_install::status_in(dir, Some(&target), true);
+    corral_core::cli_install::InstallOutcome {
+        linked: status.state == corral_core::cli_install::LinkState::Linked,
+        message,
+        status,
+    }
+}

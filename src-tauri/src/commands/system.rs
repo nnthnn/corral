@@ -392,6 +392,14 @@ pub struct PlatformDefaults {
     editor_command: &'static str,
     terminal_command: &'static str,
     terminal_presets: &'static [&'static str],
+    /// Whether this platform has the macOS `/usr/local/bin/corral` link
+    /// action (Settings' "CLI" row). A compile-time fact, like the presets,
+    /// so the webview never has to guess "am I on a Mac?" from a UA or
+    /// media-query — the same reason `window_chrome` lives in Rust. Kept here
+    /// rather than on `cli_link_status` so the row can decide whether to ask
+    /// at all: on Linux the answer is always "not applicable", and not
+    /// mounting the row there is simpler than rendering a disabled one.
+    cli_link_supported: bool,
 }
 
 #[tauri::command]
@@ -412,6 +420,7 @@ pub fn platform_defaults() -> PlatformDefaults {
         } else {
             &["alacritty", "ghostty", "kitty"]
         },
+        cli_link_supported: corral_core::cli_install::supported(),
     }
 }
 

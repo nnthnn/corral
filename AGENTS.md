@@ -909,6 +909,43 @@ for itself, not for the test.
   `bin::hook_cli_path()` returns `None` inside an AppImage, whose mount path
   changes every launch, and `merge_hooks` replaces a stale managed entry rather
   than accumulating another.
+  - **The macOS CLI link (`/usr/local/bin/corral` -> `Corral.app/Contents/
+    MacOS/corral`) is a Settings action, not bundle or launch-time behavior.**
+    A DMG is read-only and `/usr/local/bin` belongs to the user's machine (and
+    on a fresh Mac without Homebrew is root-owned), so `corral_core::
+    cli_install` only ever touches it when the user clicks **Settings > Editor
+    & Terminal > Command-line tool > Install CLI** (`install_cli_link`); the
+    status command is read-only. The target comes from `bin::bundled_cli()`
+    (sibling of `current_exe` only, **no `$PATH` fallback** — linking a
+    checkout's `corral` into `/usr/local/bin` would point the user's shell at
+    some other tree, and an unbundled build with no sibling reports no target
+    instead). A symlink at the path is replaced atomically (temp name beside
+    it, then `rename`; the swap is on one filesystem); a **regular file** there
+    is `Foreign` and is never overwritten — the row says so and offers a
+    copyable removal command from `CliLinkStatus.foreign_rm_command` (`sudo
+    rm`, or `sudo rm -r` for a directory, quoted backend-side by
+    `ForeignKind::rm_command`; `can_install` stays false over any `Foreign`
+    entry). Nothing ever replaces an existing entry by plain `rename(2)`:
+    a `Stale` destination is swapped with `renamex_np(RENAME_EXCHANGE)` (a
+    non-symlink that raced in is swapped back into place and reported), a
+    `Missing` destination is filled with `renamex_np(RENAME_EXCL)` (EEXIST
+    if anything appeared; a concurrent install's own link counts as
+    success, anything else is left alone). When `/usr/local/bin`
+    doesn't exist or isn't writable the row copies the `sudo mkdir -p
+    /usr/local/bin && sudo ln -sf` command (`cli_install::sudo_command_for`, which quotes
+    paths with spaces/apostrophes) rather than trying to escalate. The row
+    only mounts on macOS: `platform_defaults.cli_link_supported` is the
+    compile-time `cfg!(target_os = "macos")` the frontend reads, so a Linux
+    `.deb`/`.rpm` (which already ships `/usr/bin/corral`) never flashes "Not
+    on PATH". `classify_link` reports `Linked` only when the link actually
+    **resolves** to the target's canonical path: a symlinked spelling like
+    `/tmp` vs `/private/tmp` doesn't read as stale, but a dangling link (the
+    app moved and a new copy landed at the same path) does — otherwise the
+    row would show a green chip over a broken link and `install_in` would
+    short-circuit without repairing it. `bundled_cli()` answers only inside
+    a `.app` bundle (`Contents/MacOS/corral`): `just run`/`just build` compile
+    a `corral` beside `target/debug/corral-app`, and that debug binary must
+    not be linked into `/usr/local/bin`.
   **The staging script must stay bash-3.2-safe**, because on a Mac it runs
   under `/bin/bash` 3.2 (Apple's last GPLv2 build) even though the shebang says
   `env bash` and `just`/`fish` may hand it 5.x: under `set -u`, 3.2 aborts on

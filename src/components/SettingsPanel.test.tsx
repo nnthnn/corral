@@ -25,11 +25,13 @@ const PLATFORM_DEFAULTS = {
   editor_command: "zeditor",
   terminal_command: "ghostty",
   terminal_presets: ["alacritty", "ghostty", "kitty"],
+  cli_link_supported: false,
 };
 
 const MACOS_DEFAULTS = {
   editor_command: "zed",
   terminal_command: "open",
+  cli_link_supported: true,
   terminal_presets: [
     "alacritty",
     "ghostty",
@@ -1192,6 +1194,44 @@ describe("SettingsPanel", () => {
       expect(useStore.getState().settings.sound_enabled).toBe(false),
     );
     expect(useStore.getState().settings.sound_choice).toBe("moo");
+  });
+
+  it("shows the CLI link row on macOS and hides it elsewhere", async () => {
+    mockInvoke({
+      platform_defaults: async () => MACOS_DEFAULTS,
+      cli_link_status: async () => ({
+        supported: true,
+        target: "/Applications/Corral.app/Contents/MacOS/corral",
+        link: "/usr/local/bin/corral",
+        state: "linked",
+        current_target: "/Applications/Corral.app/Contents/MacOS/corral",
+        foreign_rm_command: null,
+        can_install: false,
+        sudo_command:
+          "sudo mkdir -p /usr/local/bin && sudo ln -sf /Applications/Corral.app/Contents/MacOS/corral /usr/local/bin/corral",
+      }),
+    });
+    useStore.setState({ settingsOpen: true });
+    const { unmount } = render(<SettingsPanel />);
+    expect(await screen.findByText("On your PATH")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Command-line tool" }),
+    ).toBeInTheDocument();
+    unmount();
+
+    // Linux (or any platform without the action): no row, no probe.
+    vi.mocked(invoke).mockReset();
+    mockInvoke({ platform_defaults: async () => PLATFORM_DEFAULTS });
+    render(<SettingsPanel />);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("platform_defaults", undefined),
+    );
+    expect(
+      screen.queryByRole("heading", { name: "Command-line tool" }),
+    ).not.toBeInTheDocument();
+    expect(
+      vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "cli_link_status"),
+    ).toBe(false);
   });
 
   it("opens directly on the deep-linked section", async () => {

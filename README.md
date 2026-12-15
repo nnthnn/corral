@@ -78,14 +78,24 @@ you can confirm each one is `x86_64 arm64`.
 
 The `.dmg` ships the `corral` CLI inside the app at
 `Corral.app/Contents/MacOS/corral`. Agents launched by corral get it on their
-PATH automatically; to use it from your own shell:
+PATH automatically; to use it from your own shell, open **Settings → Editor &
+Terminal → Command-line tool** and click **Install CLI**. That links
+`/usr/local/bin/corral` to the bundled binary — the same shape Zed uses for
+`/usr/local/bin/zed` — when `/usr/local/bin` exists and is writable, and
+otherwise shows the one-line `sudo mkdir -p /usr/local/bin && sudo ln -sf …`
+command to copy. The row reports a stale link (the app moved or was replaced,
+or the link is dangling) and never overwrites anything that isn't a symlink at
+that path.
+
+To do it by hand instead:
 
 ```sh
 sudo mkdir -p /usr/local/bin
 sudo ln -sf /Applications/Corral.app/Contents/MacOS/corral /usr/local/bin/corral
 ```
 
-Re-run the symlink if you move the app.
+Re-run the symlink if you move the app, or click **Install CLI** again to
+refresh a stale one.
 
 On macOS, corral reads your login shell's environment once at startup — the
 same way Terminal.app does — so Homebrew/nvm/pnpm binaries and anything you
@@ -180,8 +190,8 @@ cargo install --path crates/corral-cli
 The `.deb` and `.rpm` release bundles also ship it as `/usr/bin/corral`
 (the AppImage contains it at `usr/bin/corral`, but AppImages don't put
 anything on your PATH). The macOS `.dmg` ships it at
-`Corral.app/Contents/MacOS/corral` — see the Install note above for the
-`/usr/local/bin` symlink.
+`Corral.app/Contents/MacOS/corral`; Settings' **Install CLI** action links it
+into `/usr/local/bin` (see the Install note above).
 
 ## Status
 

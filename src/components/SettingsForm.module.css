@@ -580,6 +580,13 @@
   margin: 0;
 }
 
+/* Like `.field:last-child` and `.diagnostics:last-child`: the card's own
+   border closes the last row, so a divider here draws a second hairline
+   just above it. The CLI row is the last child of Editor & Terminal. */
+.githubSection:last-child {
+  border-bottom: 0;
+}
+
 .githubStatus {
   grid-column: 2;
   grid-row: 1;
@@ -612,6 +619,36 @@
   color: var(--color-warning);
   background: color-mix(in srgb, var(--color-warning) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--color-warning) 35%, transparent);
+}
+/* A neutral chip for "checking…" / not-a-verdict-yet states, same geometry as
+   the two verdict chips so a row doesn't jump when the answer lands. */
+.githubChipMuted {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-label);
+  font-weight: 500;
+  line-height: 1;
+  color: var(--color-muted);
+  background: color-mix(in srgb, var(--color-muted) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-muted) 30%, transparent);
+}
+
+/* A copyable shell command in the status column (the sudo fallback for a
+   non-writable /usr/local/bin, or the rm hint for a foreign file): the
+   command fills the row, the copy button sits flush right. */
+.cliCommandRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+.cliCommandRow > code {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 /* What's wrong and how to fix it, when `gh` isn't usable: a sentence, so the
