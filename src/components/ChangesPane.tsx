@@ -5,6 +5,7 @@ import {
   Check,
   ChevronRight,
   ChevronsDownUp,
+  ChevronsUpDown,
   CircleDot,
   Folder,
   FolderTree,
@@ -227,7 +228,7 @@ function setClosedDirs(worktreeId: string, dirs: ReadonlySet<string>): void {
   });
 }
 
-/** Every folder key in the groups' trees, for "Close all folders". Walks
+/** Every folder key in the groups' trees, for "Close/Open all folders". Walks
  * the same trees the pane renders, so the keys always match its rows.
  *
  * A folder's key is `group:path`, where `path` is its *deepest* path. For a
@@ -315,6 +316,11 @@ export function ChangesPane() {
       }).filter((g) => g.members.length > 0),
     [changedFiles],
   );
+  const dirKeys = useMemo(() => allDirKeys(groups), [groups]);
+  /** The header button closes every folder, or reopens them once all are
+   * closed. Stale keys in `closedDirs` (folders that are gone) don't count. */
+  const allClosed =
+    dirKeys.size > 0 && [...dirKeys].every((k) => closedDirs.has(k));
   const hasRemote = wt?.status?.has_remote ?? false;
   /** Path of the file whose discard confirmation is currently open. */
   const [revertPath, setRevertPath] = useState<string | null>(null);
@@ -686,19 +692,27 @@ export function ChangesPane() {
           )}
           {files.length > 0 && (
             <span className="ml-auto flex shrink-0 items-center gap-0.5">
-              {view === "tree" && (
-                <Tooltip label="Close all folders">
+              {view === "tree" && dirKeys.size > 0 && (
+                <Tooltip
+                  label={allClosed ? "Open all folders" : "Close all folders"}
+                >
                   <Button
                     variant="ghost"
                     square
                     className="size-6"
-                    aria-label="Close all folders"
+                    aria-label={
+                      allClosed ? "Open all folders" : "Close all folders"
+                    }
                     onClick={() =>
                       worktreeId &&
-                      setClosedDirs(worktreeId, allDirKeys(groups))
+                      setClosedDirs(worktreeId, allClosed ? NO_DIRS : dirKeys)
                     }
                   >
-                    <ChevronsDownUp size={13} />
+                    {allClosed ? (
+                      <ChevronsUpDown size={13} />
+                    ) : (
+                      <ChevronsDownUp size={13} />
+                    )}
                   </Button>
                 </Tooltip>
               )}

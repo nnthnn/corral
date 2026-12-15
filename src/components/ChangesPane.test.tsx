@@ -1485,6 +1485,12 @@ describe("ChangesPane folder tree", () => {
     expect(screen.getAllByText("deck.json")).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "Close all folders" }));
     expect(screen.queryAllByText("deck.json")).toHaveLength(0);
+    // Once everything is closed, the same button opens it all again.
+    fireEvent.click(screen.getByRole("button", { name: "Open all folders" }));
+    expect(screen.getAllByText("deck.json")).toHaveLength(2);
+    expect(
+      screen.getByRole("button", { name: "Close all folders" }),
+    ).toBeVisible();
   });
 
   it("keeps each group's folders separate, and the list ignores them", () => {
@@ -1511,6 +1517,13 @@ describe("ChangesPane folder tree", () => {
     // A closed folder hides nothing in the flat list.
     fireEvent.click(screen.getByRole("button", { name: "Show as a list" }));
     expect(document.querySelectorAll(".change")).toHaveLength(2);
+  });
+
+  it("has no close-all button when there are no folders", () => {
+    show(["README.md"]);
+    expect(
+      screen.queryByRole("button", { name: /all folders/ }),
+    ).not.toBeInTheDocument();
   });
 
   it("switches to the list and back, remembering the choice", () => {
