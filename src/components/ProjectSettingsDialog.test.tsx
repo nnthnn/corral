@@ -94,7 +94,7 @@ describe("ProjectSettingsDialog", () => {
     useStore.setState({ projectSettingsTarget: "corral" });
     render(<ProjectSettingsDialog />);
 
-    await screen.findByText("Save");
+    await screen.findByPlaceholderText(/pnpm dev/);
     fireEvent.change(screen.getByPlaceholderText(/pnpm dev/), {
       target: { value: "pnpm dev" },
     });
@@ -130,7 +130,10 @@ describe("ProjectSettingsDialog", () => {
     useStore.setState({ projectSettingsTarget: "corral" });
     render(<ProjectSettingsDialog />);
 
-    await screen.findByText("Save");
+    // Wait for the fetched settings to finish loading — "Save" is rendered
+    // both while the load is in flight and after, so it alone doesn't mean
+    // the form (and its placeholder text) is on screen yet.
+    await screen.findByPlaceholderText(/project-specific context/);
     fireEvent.change(screen.getByPlaceholderText(/project-specific context/), {
       target: { value: "This repo uses pnpm, not npm." },
     });
@@ -166,7 +169,7 @@ describe("ProjectSettingsDialog", () => {
     useStore.setState({ projectSettingsTarget: "corral" });
     render(<ProjectSettingsDialog />);
 
-    await screen.findByText("Save");
+    await screen.findByPlaceholderText(/API_KEY/);
     fireEvent.change(screen.getByPlaceholderText(/API_KEY/), {
       target: { value: "API_KEY=abc\n\nFEATURE_FLAGS=beta" },
     });
@@ -276,7 +279,7 @@ describe("ProjectSettingsDialog", () => {
     useStore.setState({ projectSettingsTarget: "corral" });
     render(<ProjectSettingsDialog />);
 
-    await screen.findByText("Save");
+    await screen.findByPlaceholderText(/extra linting tool/);
     fireEvent.change(screen.getByPlaceholderText(/extra linting tool/), {
       target: {
         value:

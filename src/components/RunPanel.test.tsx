@@ -683,7 +683,18 @@ describe("RunPanel", () => {
       return Promise.resolve(null);
     });
     render(<RunPanel wt={wt} />);
+    // Wait for both mount-time fetches: the reattach write AND the detached
+    // command prefill from `resolve_run_command`. The prefill's map update
+    // re-renders asynchronously (React 19 schedules it from the resolved
+    // promise), so waiting only for "h" can leave the component's `command`
+    // still empty (or stale) when the click lands — making Start a no-op and
+    // the probe never issue. Waiting for the prefill closes that window.
     await waitFor(() => expect(writtenText()).toBe("h"));
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText("e.g. pnpm dev")).toHaveValue(
+        "pnpm dev",
+      ),
+    );
 
     paused = true;
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
