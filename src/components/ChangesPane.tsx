@@ -13,7 +13,7 @@ import {
   ScanSearch,
   Undo2,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { revertFile } from "../lib/changes";
 import { buildChangeTree, type ChangeNode } from "../lib/changeTree";
 import { openFileView } from "../lib/diff";
@@ -227,9 +227,17 @@ function setClosedDirs(worktreeId: string, dirs: ReadonlySet<string>): void {
   });
 }
 
-/** Every folder key in the groups' trees, for "Close all folders". */
+/** Every folder key in the groups' trees, for "Close all folders". Walks
+ * the same trees the pane renders, so the keys always match its rows.
+ *
+ * A folder's key is `group:path`, where `path` is its *deepest* path. For a
+ * merged chain (`scripts/deck` shown as one row) that is `scripts/deck`, so
+ * the key survives the chain splitting when a sibling appears under
+ * `scripts/`: the `deck` row keeps its key and only the new `scripts` row is
+ * open by default. The reverse (a split folder merging back) loses only the
+ * parent's closed state, which is the row that disappears anyway. */
 function allDirKeys(
-  groups: { group: ChangeGroup; members: ChangedFile[] }[],
+  groups: { group: ChangeGroup; tree: ChangeNode[] }[],
 ): Set<string> {
   const keys = new Set<string>();
   const walk = (nodes: ChangeNode[], group: ChangeGroup) => {
@@ -239,8 +247,7 @@ function allDirKeys(
       walk(n.children, group);
     }
   };
-  for (const { group, members } of groups)
-    walk(buildChangeTree(members), group);
+  for (const { group, tree } of groups) walk(tree, group);
   return keys;
 }
 
@@ -296,10 +303,18 @@ export function ChangesPane() {
    * in the order to deal with it; empty groups are left out. Files keep the
    * backend's path order within a group. Conflicts lead, in their own red
    * group, in place of the banner that used to sit above the list. */
-  const groups = GROUP_ORDER.map((group) => ({
-    group,
-    members: files.filter((f) => changeGroup(f) === group),
-  })).filter((g) => g.members.length > 0);
+  const changedFiles = changes?.files;
+  const groups = useMemo(
+    () =>
+      GROUP_ORDER.map((group) => {
+        const members = (changedFiles ?? []).filter(
+          (f) => changeGroup(f) === group,
+        );
+        // Built once per change list, for both the rows and "Close all".
+        return { group, members, tree: buildChangeTree(members) };
+      }).filter((g) => g.members.length > 0),
+    [changedFiles],
+  );
   const hasRemote = wt?.status?.has_remote ?? false;
   /** Path of the file whose discard confirmation is currently open. */
   const [revertPath, setRevertPath] = useState<string | null>(null);
@@ -722,7 +737,7 @@ export function ChangesPane() {
               </div>
             )}
             {wt &&
-              groups.map(({ group, members }, index) => {
+              groups.map(({ group, members, tree }, index) => {
                 const GroupIcon = GROUP_ICON[group];
                 return (
                   <section
@@ -753,7 +768,7 @@ export function ChangesPane() {
                       )}
                     </h3>
                     {view === "tree"
-                      ? renderTree(buildChangeTree(members), group, 0)
+                      ? renderTree(tree, group, 0)
                       : members.map((f) => renderRow(f, group))}
                   </section>
                 );

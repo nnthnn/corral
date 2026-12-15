@@ -301,6 +301,28 @@ describe("removeWorktree", () => {
     }
   });
 
+  it("forgets a removed worktree's closed Changes folders", async () => {
+    vi.useFakeTimers();
+    try {
+      useStore.setState({
+        closedChangeDirs: new Map([
+          ["corral/hulling", new Set(["committed:src"])],
+          ["other/x", new Set(["committed:docs"])],
+        ]),
+      });
+      vi.mocked(invoke).mockResolvedValueOnce(undefined);
+      useStore.setState({ worktrees: [wt] });
+      const ok = removeWorktree(wt, true);
+      await vi.advanceTimersByTimeAsync(200);
+      await ok;
+      expect([...useStore.getState().closedChangeDirs.keys()]).toEqual([
+        "other/x",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says when git kept the branch it was asked to delete", async () => {
     vi.mocked(invoke).mockResolvedValueOnce("feat/hulling");
     useStore.setState({ worktrees: [wt] });
@@ -799,6 +821,17 @@ describe("moveWorktreeState", () => {
       "corral/shucking",
       "corral/b",
     ]);
+  });
+
+  it("carries a renamed worktree's closed Changes folders over", () => {
+    const closed = new Set(["committed:src"]);
+    useStore.setState({
+      closedChangeDirs: new Map([["corral/hulling", closed]]),
+    });
+    moveWorktreeState("corral/hulling", "corral/shucking");
+    const dirs = useStore.getState().closedChangeDirs;
+    expect(dirs.has("corral/hulling")).toBe(false);
+    expect(dirs.get("corral/shucking")).toBe(closed);
   });
 
   it("leaves the pins alone for an unpinned worktree", () => {
