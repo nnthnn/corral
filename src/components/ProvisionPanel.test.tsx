@@ -496,7 +496,6 @@ describe("ProvisionPanel terminal refit", () => {
       value: 152,
       configurable: true,
     });
-    el.style.height = "152px";
     vi.mocked(invoke).mockClear();
 
     triggerResize();
@@ -531,7 +530,6 @@ describe("ProvisionPanel terminal refit", () => {
       value: 152,
       configurable: true,
     });
-    el.style.height = "152px";
     vi.mocked(invoke).mockClear();
 
     act(() => {

@@ -182,6 +182,7 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   // without a fresh mount, and keying only on `state.output` would miss
   // creating the terminal for a worktree that already has retained output
   // by the time this component first mounts.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: id is in the deps on purpose — switching worktree must run this effect (to create the new terminal) before the resize effect below checks `termRef.current`, even when both worktrees have no state yet
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -198,10 +199,11 @@ export function RunPanel({ wt }: { wt: Worktree }) {
       });
       term.open(container);
       attachCopyOnCtrlC(term);
-      fit.fit();
-      invoke("resize_run", { key: id, rows: term.rows, cols: term.cols }).catch(
-        () => {},
-      );
+      // No fit/resize here: the layout effect below (or the ResizeObserver,
+      // once the pane is shown) applies the natural-width layout and is the
+      // one that tells the PTY its size. Fitting to a hidden (`display:
+      // none`) box here would measure 0×0 and tell the live run 2×1 for a
+      // frame before the layout corrects it.
       // The retained bytes the terminal currently holds, so the natural-width
       // layout can measure them when it adds new output (see
       // `NaturalLog`).
@@ -225,8 +227,8 @@ export function RunPanel({ wt }: { wt: Worktree }) {
       entry.term.write(delta.data);
     }
     entry.written = delta.next;
-    // New output may contain a line wider than anything seen so far; the
-    // layout pass is a no-op unless the needed width grew.
+    // New output may contain a line wider than anything seen so far; a pass
+    // whose target is unchanged is an arithmetic early-out in `NaturalLog`.
     entry.layout?.apply();
   }, [id, state]);
 
@@ -247,8 +249,9 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   // observing that would feed its own changes back as "the pane moved".
   //
   // This panel stays mounted while its tab is `hidden` (MainPane), where
-  // the box measures 0×0 — fitting then would resize the live Run PTY to
-  // xterm's 1×1 minimum for a frame. It refits when the tab is shown.
+  // the box measures 0×0 — `NaturalLog.apply()` declines then (it would
+  // resize the live Run PTY to xterm's minimum for a frame). It lays out
+  // when the tab is shown.
   useEffect(() => {
     const el = containerRef.current;
     const scroller = logRef.current;
@@ -273,6 +276,10 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     };
     const observer = new ResizeObserver(onResize);
     observer.observe(scroller);
+    // A visible tab gets its first layout now rather than waiting for the
+    // observer's initial report (which never comes for a hidden tab — the
+    // layout returns false until the pane is shown).
+    layout.apply();
     return () => {
       observer.disconnect();
       layout.dispose();

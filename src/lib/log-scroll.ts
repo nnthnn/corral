@@ -29,6 +29,11 @@ import { longestLineColumns } from "./log-text";
  * xterm's scrollbar (its `overviewRuler.width`, default 14). */
 const FITTER_GUTTER = 14;
 
+/** xterm's minimum column/row counts (see `@xterm/xterm`'s `MINIMUM_COLS` /
+ * `MINIMUM_ROWS`). */
+const MIN_COLS = 2;
+const MIN_ROWS = 1;
+
 export type NaturalLogOptions = {
   term: Terminal;
   fit: FitAddon;
@@ -46,6 +51,18 @@ export type NaturalLogOptions = {
   onResize: (rows: number, cols: number) => void;
 };
 
+/** A snapshot of everything the layout depends on. Two equal snapshots mean
+ * xterm and the PTY already have the size this pass would ask for, so the
+ * pass is a no-op. */
+type LayoutKey = {
+  cols: number;
+  rows: number;
+  cell: number;
+  cellHeight: number;
+  paddingX: number;
+  paddingY: number;
+};
+
 export class NaturalLog {
   private disposed = false;
   /** The size last reported to the PTY — a layout pass leaves the PTY alone
@@ -53,6 +70,8 @@ export class NaturalLog {
    * boundary, output that didn't widen anything). */
   private toldRows = 0;
   private toldCols = 0;
+  /** The snapshot of the last completed pass (see [`LayoutKey`]). */
+  private lastKey: LayoutKey | null = null;
 
   constructor(private readonly opts: NaturalLogOptions) {}
 
@@ -60,54 +79,75 @@ export class NaturalLog {
    * pane isn't measurable (a hidden tab measures 0×0) or xterm hasn't
    * measured its font yet: nothing is changed and a later call — the
    * ResizeObserver firing once the tab is shown, or after the font
-   * is measured — does the work. Safe to call as often as you like. */
+   * is measured — does the work. Safe to call as often as you like: a pass
+   * whose target has it unchanged costs a handful of arithmetic, no layout
+   * reads and no xterm resize (so a streaming log doesn't force a reflow
+   * per chunk). */
   apply(): boolean {
     if (this.disposed) return false;
-    const { term, fit, box, scroller, source } = this.opts;
+    const { term, fit, box, scroller } = this.opts;
     if (scroller.clientWidth === 0 || scroller.clientHeight === 0) {
       return false;
     }
+    let cell = cellWidth(term);
+    let cellH = cellHeight(term);
+    if (!cell || !cellH) {
+      // A fresh terminal may not have measured its font yet; the pane fit is
+      // what triggers that in xterm. It also wraps to the pane's width, which
+      // the target size below immediately replaces when the content is wider.
+      box.style.width = `${Math.max(0, scroller.clientWidth - boxPaddingX(box))}px`;
+      fit.fit();
+      cell = cellWidth(term);
+      cellH = cellHeight(term);
+      if (!cell || !cellH) return false;
+    }
 
-    // Fill the pane the ordinary way first: this is what measures xterm's
-    // cell grid on a fresh terminal (a zero-sized grid on the first frame
-    // measures nothing) and gives us the pane's own column count to floor
-    // against.
-    box.style.width = `${Math.max(0, scroller.clientWidth - boxPadding(box))}px`;
-    fit.fit();
-    const pane = fit.proposeDimensions();
-    const cell = cellWidth(term);
-    if (!pane || !cell) return false;
+    const key = this.targetKey(cell, cellH);
+    if (key && this.lastKey && sameKey(key, this.lastKey)) return true;
 
-    // The content's natural width. Never narrower than the pane: a short log
-    // should still fill it (and leave xterm's viewport no dead gutter).
-    const cols = Math.max(pane.cols, longestLineColumns(source()));
-
-    // The box width that makes FitAddon propose `cols` columns. Its formula
-    // (measured against xterm 6 / addon-fit 0.11) is:
-    //   cols = floor((getComputedStyle(box).width - FITTER_GUTTER) / cell)
-    // on the `content-box` box (see `.xterm-fit`), so `width` is the content
-    // width — padding is outside it and doesn't enter the formula. `+ 1`
-    // absorbs the floor: `cell` is a float (canvas width / cols), so an exact
-    // `cols * cell` could otherwise floor to `cols - 1`.
-    const width = Math.ceil(cols * cell) + FITTER_GUTTER + 1;
-    // Always re-apply: the pane-measure step above just reset the inline
-    // width to the pane's, even when `width` is the same as last pass.
+    // The box's *content* width that makes FitAddon propose `cols` columns.
+    // Its formula (measured against xterm 6 / addon-fit 0.11) is:
+    //   cols = floor((computedWidth - FITTER_GUTTER) / cell)
+    // on the `content-box` box (see `.xterm-fit`) — padding is outside the
+    // formula. `+ 1` absorbs the floor: `cell` is a float (canvas width /
+    // cols), so an exact `cols * cell` could otherwise floor to `cols - 1`.
+    // The inline `width` is that content width; the box's *outer* width,
+    // which is what the scroller pans over, is this plus its padding (the
+    // CSS box model adds it), so the right edge of the last column stays
+    // inside the scroll extent.
+    const width = Math.ceil(key.cols * cell) + FITTER_GUTTER + 1;
     box.style.width = `${width}px`;
 
     // The height is still the box's (the pane's): only width changed above.
-    // `proposeDimensions` now reads our width: cols comes out as `cols` and
-    // rows as whatever the pane's height allows.
-    const next = fit.proposeDimensions();
-    if (!next) return false;
-    if (term.cols !== next.cols || term.rows !== next.rows) {
-      term.resize(next.cols, next.rows);
+    if (term.cols !== key.cols || term.rows !== key.rows) {
+      term.resize(key.cols, key.rows);
     }
-    if (next.rows !== this.toldRows || next.cols !== this.toldCols) {
-      this.toldRows = next.rows;
-      this.toldCols = next.cols;
-      this.opts.onResize(next.rows, next.cols);
+    if (key.rows !== this.toldRows || key.cols !== this.toldCols) {
+      this.toldRows = key.rows;
+      this.toldCols = key.cols;
+      this.opts.onResize(key.rows, key.cols);
     }
+    this.lastKey = key;
     return true;
+  }
+
+  /** What the layout should be for the current pane and content. `cols` is
+   * the floored pane width vs. the content's natural width; `rows` comes
+   * from the pane's height and the cell height. */
+  private targetKey(cell: number, cellHeight: number): LayoutKey {
+    const { box, scroller, source } = this.opts;
+    const paddingX = boxPaddingX(box);
+    const paddingY = boxPaddingY(box);
+    const paneCols = Math.max(
+      MIN_COLS,
+      Math.floor((scroller.clientWidth - paddingX - FITTER_GUTTER) / cell),
+    );
+    const cols = Math.max(paneCols, longestLineColumns(source()));
+    const rows = Math.max(
+      MIN_ROWS,
+      Math.floor((scroller.clientHeight - paddingY) / cellHeight),
+    );
+    return { cols, rows, cell, cellHeight, paddingX, paddingY };
   }
 
   dispose(): void {
@@ -115,15 +155,36 @@ export class NaturalLog {
   }
 }
 
-/** The box's horizontal padding in CSS px (see `.xterm-fit`'s `px-2`), which
- * the pane's inner width must lose before it becomes the box's content
- * width. Read from computed style so a test's stand-in or a future class
- * change still works. */
-function boxPadding(box: HTMLElement): number {
+function sameKey(a: LayoutKey, b: LayoutKey): boolean {
+  return (
+    a.cols === b.cols &&
+    a.rows === b.rows &&
+    a.cell === b.cell &&
+    a.cellHeight === b.cellHeight &&
+    a.paddingX === b.paddingX &&
+    a.paddingY === b.paddingY
+  );
+}
+
+/** The box's horizontal padding in CSS px (`.xterm-fit`'s `px-2`) — what the
+ * pane's inner width must lose before it becomes the box's content width.
+ * Read from computed style so a future class change still works. */
+function boxPaddingX(box: HTMLElement): number {
   const cs = getComputedStyle(box);
-  const l = Number.parseFloat(cs.paddingLeft) || 0;
-  const r = Number.parseFloat(cs.paddingRight) || 0;
-  return l + r;
+  return (
+    (Number.parseFloat(cs.paddingLeft) || 0) +
+    (Number.parseFloat(cs.paddingRight) || 0)
+  );
+}
+
+/** Vertical padding (`py-1.5`), the height-side counterpart of
+ * [`boxPaddingX`]. */
+function boxPaddingY(box: HTMLElement): number {
+  const cs = getComputedStyle(box);
+  return (
+    (Number.parseFloat(cs.paddingTop) || 0) +
+    (Number.parseFloat(cs.paddingBottom) || 0)
+  );
 }
 
 /** The terminal's CSS cell width. FitAddon knows it but doesn't expose it;
@@ -136,6 +197,18 @@ function cellWidth(term: Terminal): number {
   if (typeof width === "number" && width > 0) return width;
   if (css?.canvas?.width > 0 && term.cols > 0) {
     return css.canvas.width / term.cols;
+  }
+  return 0;
+}
+
+/** Cell height, from the same internal dimensions as [`cellWidth`]. */
+function cellHeight(term: Terminal): number {
+  // biome-ignore lint/suspicious/noExplicitAny: xterm exposes the cell size only on its internal render service
+  const css = (term as any)?._core?._renderService?.dimensions?.css;
+  const height = css?.cell?.height;
+  if (typeof height === "number" && height > 0) return height;
+  if (css?.canvas?.height > 0 && term.rows > 0) {
+    return css.canvas.height / term.rows;
   }
   return 0;
 }

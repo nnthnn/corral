@@ -112,6 +112,7 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
   // arrive without a fresh mount, and keying only on `state?.output` would
   // miss creating the terminal for a worktree that already has retained
   // output by the time this tab is first opened. Mirrors `RunPanel`.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: id is in the deps on purpose — switching worktree must run this effect (to create the new terminal) before the resize effect below checks `termRef.current`, even when both worktrees have no state yet
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -128,13 +129,14 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
       });
       term.open(container);
       attachCopyOnCtrlC(term);
-      fit.fit();
-      invoke("resize_provision", {
-        key: id,
-        rows: term.rows,
-        cols: term.cols,
-      }).catch(() => {});
-      // Same natural-width log handling as `RunPanel` — see `NaturalLog`.
+      // No fit/resize here: the layout effect below (or the ResizeObserver,
+      // once the pane is shown) applies the natural-width layout and is the
+      // one that tells the PTY its size. Fitting to a hidden (`display:
+      // none`) box here would measure 0×0 and tell the live run 2×1 for a
+      // frame before the layout corrects it.
+      // The retained bytes the terminal currently holds, so the natural-width
+      // layout can measure them when it adds new output (see
+      // `NaturalLog`).
       termRef.current = { term, fit, written: 0, source: "", layout: null };
     }
 
@@ -155,19 +157,19 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
       entry.term.write(delta.data);
     }
     entry.written = delta.next;
-    // New output may contain a line wider than anything seen so far; the
-    // layout pass is a no-op unless the needed width grew.
+    // New output may contain a line wider than anything seen so far; a pass
+    // whose target is unchanged is an arithmetic early-out in `NaturalLog`.
     entry.layout?.apply();
   }, [id, state]);
 
   // A plain `window resize` listener misses the case that actually bit the
   // Run panel: this tab's pane is mounted while hidden (`display: none`)
-  // behind whatever tab was active on a worktree switch, so its first `fit()`
-  // measures 0×0 and xterm falls back to 80×24 — the garbled, wide-spaced
-  // rendering you get once the pane becomes visible. `ResizeObserver` fires on
-  // *any* box-size change, including a hidden→visible transition, so it
-  // self-heals. Also disposes the terminal whenever the worktree changes or
-  // the component unmounts.
+  // behind whatever tab was active on a worktree switch, so its first layout
+  // measures 0×0 and skips — the garbled, wide-spaced rendering you get once
+  // the pane becomes visible. `ResizeObserver` fires on *any* box-size
+  // change, including a hidden→visible transition, so it self-heals. Also
+  // disposes the terminal whenever the worktree changes or the component
+  // unmounts.
   //
   // Observed on the scroller (the pane's own box), not on the terminal box:
   // the natural-width layout changes the terminal box's width itself, and
@@ -193,6 +195,10 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     };
     const observer = new ResizeObserver(onResize);
     observer.observe(scroller);
+    // A visible tab gets its first layout now rather than waiting for the
+    // observer's initial report (which never comes for a hidden tab — the
+    // layout returns false until the pane is shown).
+    layout.apply();
     return () => {
       observer.disconnect();
       layout.dispose();

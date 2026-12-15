@@ -45,6 +45,8 @@ function harness(pane: { width: number; height: number }) {
           width: `${contentWidth}px`,
           paddingLeft: `${PADDING_X / 2}px`,
           paddingRight: `${PADDING_X / 2}px`,
+          paddingTop: "0px",
+          paddingBottom: "0px",
         } as CSSStyleDeclaration)
       : originalGetComputedStyle(el, ...rest)) as typeof getComputedStyle;
 
@@ -98,6 +100,9 @@ function harness(pane: { width: number; height: number }) {
     layout,
     box,
     term,
+    fit,
+    /** The inline content width plus the box's horizontal padding. */
+    outerWidth: () => contentWidth + PADDING_X,
     onResize,
     restore: () => {
       globalThis.getComputedStyle = originalGetComputedStyle;
@@ -132,9 +137,10 @@ describe("NaturalLog", () => {
     h.setSource("short line\n");
     expect(h.layout.apply()).toBe(true);
     expect(h.term.cols).toBe(76);
-    // Content width for 76 columns: 76 * 8 + 14 + 1 = 623px.
-    expect(h.box.style.width).toBe("623px");
-    expect(h.onResize).toHaveBeenCalledWith(24, 76);
+    // Content width for 76 columns: 76 * 8 + 14 + 1 = 623px; the outer box
+    // (what the scroller pans) adds the 16px padding.
+    expect(h.outerWidth()).toBe(623 + PADDING_X);
+    expect(h.onResize).toHaveBeenCalledWith(25, 76);
   });
 
   it("widens the box and the terminal's cols to the longest line, without wrapping", () => {
@@ -142,8 +148,8 @@ describe("NaturalLog", () => {
     h.setSource(`${"x".repeat(120)}\n`);
     expect(h.layout.apply()).toBe(true);
     expect(h.term.cols).toBe(120);
-    expect(h.box.style.width).toBe(`${120 * CELL_WIDTH + GUTTER + 1}px`);
-    expect(h.onResize).toHaveBeenLastCalledWith(24, 120);
+    expect(h.outerWidth()).toBe(120 * CELL_WIDTH + GUTTER + 1 + PADDING_X);
+    expect(h.onResize).toHaveBeenLastCalledWith(25, 120);
   });
 
   it("shrinks back to the pane's width once the pane grows past the content", () => {
@@ -157,20 +163,43 @@ describe("NaturalLog", () => {
     h.layout.apply();
     // (1280 - 16 - 14) / 8 = 156 columns, so the pane now wins.
     expect(h.term.cols).toBe(156);
-    expect(h.box.style.width).toBe(`${156 * CELL_WIDTH + GUTTER + 1}px`);
+    expect(h.outerWidth()).toBe(156 * CELL_WIDTH + GUTTER + 1 + PADDING_X);
   });
 
-  it("leaves the PTY alone on a pass that doesn't change the size", () => {
+  it("does no fit, DOM write or resize on a pass whose target is unchanged", () => {
     const h = make({ width: 640, height: 400 });
     h.setSource(`${"x".repeat(120)}\n`);
     h.layout.apply();
     h.onResize.mockClear();
     h.term.resize.mockClear();
-    // A second pass recomputes the same box width, so the fit still has to
-    // run for the pane-measure step; what must not move is the reported size.
+    h.fit.fit.mockClear();
+    h.fit.proposeDimensions.mockClear();
+    // The streaming-output path calls apply() on every chunk: same width,
+    // same pane, same cells must be a pure arithmetic early-out.
     h.layout.apply();
     expect(h.onResize).not.toHaveBeenCalled();
+    expect(h.fit.fit).not.toHaveBeenCalled();
+    expect(h.fit.proposeDimensions).not.toHaveBeenCalled();
+    expect(h.term.resize).not.toHaveBeenCalled();
     expect(h.term.cols).toBe(120);
+    expect(h.outerWidth()).toBe(120 * CELL_WIDTH + GUTTER + 1 + PADDING_X);
+  });
+
+  it("re-lays out after a font change (a different cell size invalidates the early-out)", () => {
+    const h = make({ width: 640, height: 400 });
+    h.setSource(`${"x".repeat(120)}\n`);
+    h.layout.apply();
+    expect(h.term.cols).toBe(120);
+    // A bigger font: 10×20 cells.
+    h.term._core._renderService.dimensions.css.cell = {
+      width: 10,
+      height: 20,
+    };
+    h.layout.apply();
+    // 120 cols * 10 + 14 + 1 + 16 padding.
+    expect(h.outerWidth()).toBe(120 * 10 + GUTTER + 1 + PADDING_X);
+    // 400px pane / 20px rows = 20 rows.
+    expect(h.onResize).toHaveBeenLastCalledWith(20, 120);
   });
 
   it("follows new output that gets wider than everything so far", () => {
@@ -181,7 +210,8 @@ describe("NaturalLog", () => {
     h.setSource(`ok\n${"y".repeat(200)}\n`);
     h.layout.apply();
     expect(h.term.cols).toBe(200);
-    expect(h.onResize).toHaveBeenLastCalledWith(24, 200);
+    // 400px pane / 16px rows = 25 rows.
+    expect(h.onResize).toHaveBeenLastCalledWith(25, 200);
   });
 
   it("does not touch anything after dispose", () => {

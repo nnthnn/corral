@@ -1103,7 +1103,6 @@ describe("RunPanel terminal refit", () => {
       value: 400,
       configurable: true,
     });
-    el.style.height = "400px";
     vi.mocked(invoke).mockClear();
 
     triggerResize();
@@ -1114,6 +1113,54 @@ describe("RunPanel terminal refit", () => {
       key: "corral/weeding",
       rows: 25,
       cols: 78,
+    });
+  });
+
+  it("widens the terminal to a line longer than the pane instead of wrapping it", () => {
+    // 120 'x's: wider than the 640px pane's 78 columns.
+    const long = Uint8Array.from(
+      "x"
+        .repeat(120)
+        .split("")
+        .map((c) => c.charCodeAt(0)),
+    );
+    useStore.setState({
+      run: new Map([
+        ["corral/weeding", { output: long, running: true, exit_code: null }],
+      ]),
+    });
+    render(<RunPanel wt={wt} />);
+    const el = screen.getByTestId("run-terminal");
+    const scroller = el.parentElement as HTMLElement;
+    Object.defineProperty(scroller, "clientWidth", {
+      value: 640,
+      configurable: true,
+    });
+    Object.defineProperty(scroller, "clientHeight", {
+      value: 400,
+      configurable: true,
+    });
+    vi.mocked(invoke).mockClear();
+
+    // Let the write effect run its layout pass (a fresh store entry is a
+    // fresh render, like the next output chunk would be).
+    act(() => {
+      useStore.setState((s) => ({
+        run: new Map(s.run).set("corral/weeding", {
+          output: new Uint8Array(long),
+          running: true,
+          exit_code: null,
+        }),
+      }));
+    });
+
+    // Natural width for 120 columns: 120 * 8 + 14 + 1 = 975px of content
+    // width — wider than the pane, so the scroller gets a scroll extent.
+    expect(el.style.width).toBe("975px");
+    expect(invoke).toHaveBeenCalledWith("resize_run", {
+      key: "corral/weeding",
+      rows: 25,
+      cols: 120,
     });
   });
 
@@ -1130,7 +1177,6 @@ describe("RunPanel terminal refit", () => {
       value: 400,
       configurable: true,
     });
-    el.style.height = "400px";
     vi.mocked(invoke).mockClear();
 
     // xterm re-measures and repaints itself on the option change; the panel
