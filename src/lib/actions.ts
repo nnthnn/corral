@@ -2,6 +2,7 @@ import { sessionStatus, type TabId, useStore } from "../store";
 import type { Worktree } from "../types";
 import { adjacentWorktreeId, insertWorktree, wtId } from "../utils";
 import { loadChanges } from "./changes";
+import { forgetChecksState, moveChecksState } from "./checks";
 import { refreshGithubCapability } from "./github";
 import { resetAlertLatch } from "./notifications";
 import { forgetPrState, movePrState } from "./pr";
@@ -312,6 +313,7 @@ function finishRowExit(id: string, flash: boolean): void {
   // still in flight for this id is stale rather than authoritative — see
   // `syncPr`'s guard.
   forgetPrState(id);
+  forgetChecksState(id);
   // Drop the latch *and* the banner id through the module that owns them. A
   // worktree recreated with the same `project/feature` must not inherit the
   // removed one's banner, or its first alert asks the daemon to replace a
@@ -349,6 +351,7 @@ function finishRowExit(id: string, flash: boolean): void {
     preparingPr: withoutKey(s.preparingPr, id),
     checksByWtId: withoutKey(s.checksByWtId, id),
     fetchedChecksIds: withoutMember(s.fetchedChecksIds, id),
+    checksErrors: withoutKey(s.checksErrors, id),
     provisioning: withoutKey(s.provisioning, id),
     run: withoutKey(s.run, id),
     fileTree: withoutKeyPrefix(s.fileTree, `${id}:`),
@@ -395,6 +398,7 @@ export function unpinWorktrees(ids: readonly string[]): void {
  * `movePrState`), then re-selects so the pane picks up the new id. */
 export function moveWorktreeState(from: string, to: string): void {
   movePrState(from, to);
+  moveChecksState(from, to);
   const pinned = useStore.getState().settings.pinned_worktrees;
   if (pinned.includes(from)) {
     toggleSetting(

@@ -846,4 +846,22 @@ describe("moveWorktreeState", () => {
     moveWorktreeState("corral/hulling", "corral/shucking");
     expect(useStore.getState().settings.pinned_worktrees).toBe(pinned);
   });
+
+  it("carries the check caches across the rename", () => {
+    const checks = [
+      { name: "build", workflow: "ci", bucket: "pass" as const, url: "u1" },
+    ];
+    useStore.setState({
+      checksByWtId: new Map([["corral/hulling", checks]]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+      checksErrors: new Map([["corral/hulling", "rate limit"]]),
+    });
+    moveWorktreeState("corral/hulling", "corral/shucking");
+    const state = useStore.getState();
+    expect(state.checksByWtId.get("corral/shucking")).toEqual(checks);
+    expect(state.checksByWtId.has("corral/hulling")).toBe(false);
+    expect(state.fetchedChecksIds.has("corral/shucking")).toBe(true);
+    expect(state.checksErrors.get("corral/shucking")).toBe("rate limit");
+    expect(state.checksErrors.has("corral/hulling")).toBe(false);
+  });
 });

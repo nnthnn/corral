@@ -467,6 +467,7 @@ pub async fn pr_read(
     details: Option<bool>,
 ) -> Result<Option<corral_core::pr::PrRead>, String> {
     let want_details = details.unwrap_or(true);
+    let who = format!("{project}/{feature}");
     let joined = tauri::async_runtime::spawn_blocking(move || {
         let path = corral_core::config::worktree_path(&project, &feature)?;
         if want_details {
@@ -477,6 +478,13 @@ pub async fn pr_read(
     })
     .await
     .map_err(|e| e.to_string())?;
+    if let Err(e) = &joined {
+        // The PR pane only says "couldn't refresh" for any failure, so a
+        // failure nobody looked at while it happened left no trace anywhere
+        // (no log line, no detail in the pane). Log it with the worktree it
+        // was for; the error text is what `gh` itself said.
+        tracing::warn!("pr_read failed for {who}: {e}");
+    }
     joined.str_err()
 }
 
@@ -521,12 +529,16 @@ pub async fn pr_checks(
     project: String,
     feature: String,
 ) -> Result<Vec<corral_core::checks::CheckRun>, String> {
+    let who = format!("{project}/{feature}");
     let joined = tauri::async_runtime::spawn_blocking(move || {
         let path = corral_core::config::worktree_path(&project, &feature)?;
         corral_core::checks::pr_checks(&path)
     })
     .await
     .map_err(|e| e.to_string())?;
+    if let Err(e) = &joined {
+        tracing::warn!("pr_checks failed for {who}: {e}");
+    }
     joined.str_err()
 }
 

@@ -500,6 +500,25 @@ export interface PrSyncResult {
    * is gone or a newer sync (or a forced refresh) started first — see the
    * generation guard on `syncPr`. */
   stored: boolean;
+  /** What the failed `pr_read` said, for a caller that wants to show *why*
+   * rather than the generic "check your connection or `gh` auth" sentence.
+   * Set only alongside `info: undefined`; `gh`'s own message (a timeout, a
+   * rate limit) or the transport error, shortened to one line. */
+  error?: string;
+}
+
+/** Reduces a rejected `invoke` (Tauri rejects with the command's `String`)
+ * to a short one-line description for the pane. Anything longer is cut so a
+ * multi-line `gh` error doesn't blow up the banner. */
+export function errorText(err: unknown): string {
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === "string"
+        ? err
+        : String(err);
+  const first = raw.trim().split(/\r?\n/)[0] ?? "";
+  return first.length > 240 ? `${first.slice(0, 237)}…` : first;
 }
 
 /** Per-worktree sequence number: every `syncPr` call takes the next one for
@@ -549,14 +568,20 @@ export function beginPrGeneration(id: string): number {
  * behind) keeps a fetch that was in flight across the rename from writing
  * under the old key. */
 export function movePrState(from: string, to: string): void {
-  const generation = generations.get(from);
-  if (generation !== undefined) {
-    generations.delete(from);
-    generations.set(to, Math.max(generation, generations.get(to) ?? 0));
-  }
-  // A sync in flight for the old id must not be shared with the new one
-  // either: it was issued for a record keyed `from`.
+  const fromGen = generations.get(from) ?? 0;
+  const toGen = generations.get(to) ?? 0;
+  // Bump both ids so no sync in flight for either can write under it after
+  // the rename: one started for `from` must not land on the old id, and one
+  // already in flight for `to` (a removed worktree's row-exit not yet fired,
+  // renamed onto) must not overwrite the record just carried across with a
+  // stale answer. Carry the higher counter to `to` so it doesn't restart
+  // from zero and match an old generation.
+  generations.set(from, fromGen + 1);
+  generations.set(to, Math.max(fromGen, toGen) + 1);
+  // A sync in flight for either id must not be shared with the other
+  // either: it was issued for a record keyed by the id it started under.
   for (const key of inFlightKeysFor(from)) inFlight.delete(key);
+  for (const key of inFlightKeysFor(to)) inFlight.delete(key);
   const s = useStore.getState();
   const entry = s.prByWtId.get(from);
   // Any running writer follows the record: it describes *this PR*, which
@@ -815,14 +840,26 @@ export function syncPr(
         // A failed read says nothing about the PR, so the record is left
         // exactly as it was — not overwritten, not cleared.
         console.error("syncPr failed:", err);
-        return { info: undefined, details: false, wantDetails, stored: false };
+        return {
+          info: undefined,
+          details: false,
+          wantDetails,
+          stored: false,
+          error: errorText(err),
+        };
       },
     )
     .catch((err) => {
       // Defensive: nothing in the chain above is expected to reject, but a
       // fire-and-forget caller must never get one.
       console.error("syncPr failed:", err);
-      return { info: undefined, details: false, wantDetails, stored: false };
+      return {
+        info: undefined,
+        details: false,
+        wantDetails,
+        stored: false,
+        error: errorText(err),
+      };
     })
     // Only the sync that currently owns its `inFlight` entry may clear it: an
     // older one settling late would otherwise drop the entry a newer caller

@@ -512,9 +512,27 @@ describe("syncPr", () => {
       details: false,
       stored: false,
       wantDetails: true,
+      error: "gh not authed",
     });
     // Still the good record — not cleared, not overwritten.
     expect(useStore.getState().prByWtId.get("corral/churning")).toEqual(record);
+  });
+
+  it("reports a failed read's reason as one shortened line", async () => {
+    // `gh` errors can span lines (the hint blocks `gh` prints) and can be
+    // long; the pane's banner only needs the first line, capped.
+    mockInvoke(() =>
+      Promise.reject(
+        new Error(
+          'gh failed: `gh pr view`: Post "https://api.github.com/graphql": TLS handshake timeout\nhint: retry later',
+        ),
+      ),
+    );
+    const result = await syncPr(wt);
+    expect(result.error).toBe(
+      'gh failed: `gh pr view`: Post "https://api.github.com/graphql": TLS handshake timeout',
+    );
+    expect(result.info).toBeUndefined();
   });
 
   it("never asks GitHub twice, so the status and details can't disagree", async () => {
@@ -1122,6 +1140,33 @@ describe("movePrState", () => {
     expect(useStore.getState().prDetailsParked.has(to as string)).toBe(true);
     expect(useStore.getState().prDetailsRefreshing.has("corral/new")).toBe(
       true,
+    );
+  });
+
+  it("drops a sync already in flight for the target id when a rename lands on it", async () => {
+    // A `pr_read` started for `to` before the rename (e.g. the removed
+    // worktree's row-exit not yet fired) must not overwrite the PR record
+    // the rename just carried across.
+    useStore.setState(useStore.getInitialState());
+    const oldWt = worktree({ feature: "old" });
+    const newWt = worktree({ feature: "new" });
+    useStore.setState({
+      worktrees: [oldWt, newWt],
+      prByWtId: new Map([["corral/old", { read: read({ number: 7 }) }]]),
+    });
+    let resolveTarget!: (value: PrRead | null) => void;
+    vi.mocked(invoke).mockReturnValueOnce(
+      new Promise<PrRead | null>((res) => {
+        resolveTarget = res;
+      }),
+    );
+    const targetSync = syncPr(newWt);
+    movePrState("corral/old", "corral/new");
+    resolveTarget(read({ number: 9 }, "Stale title"));
+    await targetSync;
+    // The carried-over record (PR #7) is still what's stored for `new`.
+    expect(useStore.getState().prByWtId.get("corral/new")?.read?.info).toEqual(
+      pr({ number: 7 }),
     );
   });
 

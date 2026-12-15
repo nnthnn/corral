@@ -60,6 +60,13 @@ import { Tooltip } from "./Tooltip";
  * zero `total` here as "no CI configured". */
 const ZERO_CHECKS: ChecksSummary = { total: 0, pending: 0, failed: 0 };
 
+/** Auto-retry schedule for a failed pane refresh: 2s, 4s, 8s, 16s, then give
+ * up and wait for a manual Refresh (or a new tab activation). Bounded so a
+ * genuinely broken `gh` doesn't become a `gh` storm; a transient network
+ * hiccup recovers without the user having to notice the banner. */
+const RETRY_BASE_MS = 2_000;
+const MAX_AUTO_RETRIES = 4;
+
 /** Round GitHub-style author avatar. We only have logins (no avatar URLs from
  * `gh`), so this renders the login's initials on a warm surface — enough to
  * make the timeline read like GitHub's. */
@@ -625,6 +632,12 @@ interface LastSync {
   noDetails: boolean;
   /** `fetchPrChecks` failed. */
   checksFailed: boolean;
+  /** What the failed `pr_read` said, when it said anything — shown beside
+   * the generic sentence so a timeout or rate limit isn't mistaken for a
+   * broken `gh` login. `null` when there is no message to add. */
+  prError?: string | null;
+  /** Same for a failed `pr_checks`. */
+  checksError?: string | null;
 }
 
 /** The part of `LastSync` `prDetailsState` reads — kept separate so tests can
@@ -756,6 +769,10 @@ export function PrPane({
   // counter rather than a fact about the worktree. `syncPr`'s generation guard
   // does the same job one layer down, for the store.
   const refreshSeq = useRef(0);
+  // How many automatic retries the current run of failures has used, and the
+  // pending retry timer — see the retry effect below.
+  const failures = useRef(0);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const timelineRef = useRef<HTMLElement>(null);
 
   /** The pane's only refresh path — mount/tab-activation and the Refresh
@@ -767,60 +784,94 @@ export function PrPane({
    *   answer whether or not the record looked current.
    * - `force: true` (the Refresh button): an explicit "ask GitHub again", so
    *   it doesn't join (or reuse) a sync that is already in flight.
+   * - `checksOnly: true` (the auto-retry while the polling hook has parked
+   *   the details retry): ask only for the check runs, leaving the parked
+   *   details backoff alone. The previous `last.statusFailed`/`noDetails`
+   *   are carried forward unchanged.
    *
    * Both flags reach `syncPr` through here and nowhere else, so the two
    * paths can't drift apart. A *rejected* fetch leaves whatever was cached in
    * place, so `PrSyncResult` is what says whether an answer arrived at all:
    * `info: undefined` for a failed read, `details: false` for a record whose
    * status answered but which has nothing to render. */
-  function refresh({ force = false }: { force?: boolean } = {}) {
+  function refresh({
+    force = false,
+    checksOnly = false,
+  }: {
+    force?: boolean;
+    checksOnly?: boolean;
+  } = {}) {
     const seq = ++refreshSeq.current;
     setRefreshing(true);
-    Promise.all([syncPrTracked(wt, { force }), fetchPrChecks(wt)]).then(
-      ([pr, checksOk]) => {
-        // A refresh superseded by a newer one says nothing about the pane's
-        // current state: recording it would show an old activation's failure
-        // over a newer success (and vice versa), and the spinner belongs to
-        // whichever refresh is newest too.
-        if (seq !== refreshSeq.current) return;
-        // Read the result into plain booleans *here*, not in render: this
-        // closure can run after the next render has begun (a fetch settling
-        // while the tab is still mounted), and reading `pr`'s fields later —
-        // or handing `pr` itself to `setLastSync` and reading it from the
-        // state object in render — ties the outcome to a mutable object's
-        // read timing. `statusFailed` + `noDetails` is everything the pane
-        // ever needs: `!pr.details` alone can't tell a failed read from a
-        // record that simply has none to show yet.
-        //
-        // A write *dropped* in favour of a newer sync's says nothing about
-        // the pane, so it records nothing — but a dropped write is not a
-        // failed read, which also stores nothing and is exactly what these
-        // captions exist for. Keep the two apart: a failed `pr_read` is
-        // reported with `info: undefined`, a dropped one with a real (or
-        // `null`) `info`. Known-PR booleans are all false without a PR, so
-        // one object covers "no PR", "no usable details" and "no answer yet"
-        // without a second state to forget to clear.
-        const statusFailed = pr.info === undefined;
-        // A status-only answer (`wantDetails: false`) means this call joined a
-        // `selectWorktree`/session-event read rather than doing its own. That
-        // is "the details are still on their way", not "the details failed":
-        // the polling hook's own fetch supplies them, so captioning this as a
-        // failure would put "Check your connection" over a healthy fetch.
-        // (`prDetailsState`'s `detailsFetch` is what says whether anything is
-        // still coming — a parked poll falls back to "couldn't load".)
-        const stillComing = !pr.wantDetails;
-        const dropped = !pr.stored && !statusFailed;
-        if (!dropped) {
-          setLastSync({
-            id,
-            statusFailed,
-            noDetails: pr.info != null && !pr.details && !stillComing,
-            checksFailed: !checksOk,
-          });
-        }
+    const details = checksOnly
+      ? Promise.resolve(null)
+      : syncPrTracked(wt, { force });
+    Promise.all([details, fetchPrChecks(wt)]).then(([pr, checksOk]) => {
+      // A refresh superseded by a newer one says nothing about the pane's
+      // current state: recording it would show an old activation's failure
+      // over a newer success (and vice versa), and the spinner belongs to
+      // whichever refresh is newest too.
+      if (seq !== refreshSeq.current) return;
+      const checksErrors = useStore.getState().checksErrors;
+      if (checksOnly) {
+        // A checks-only retry keeps the details half's outcome as it was —
+        // only the checks flag moves. It must never clear the details
+        // failure: the details read didn't succeed (it was skipped), it is
+        // still owed to the polling hook. The updater reads whatever `last`
+        // is when the fetch settles, since a details result may have landed
+        // in between.
+        setLastSync((prev) =>
+          prev?.id === id
+            ? {
+                ...prev,
+                checksFailed: !checksOk,
+                checksError: !checksOk ? (checksErrors.get(id) ?? null) : null,
+              }
+            : prev,
+        );
         setRefreshing(false);
-      },
-    );
+        return;
+      }
+      if (pr === null) return; // unreachable: `details` only resolves null for `checksOnly`
+      // Read the result into plain booleans *here*, not in render: this
+      // closure can run after the next render has begun (a fetch settling
+      // while the tab is still mounted), and reading `pr`'s fields later —
+      // or handing `pr` itself to `setLastSync` and reading it from the
+      // state object in render — ties the outcome to a mutable object's
+      // read timing. `statusFailed` + `noDetails` is everything the pane
+      // ever needs: `!pr.details` alone can't tell a failed read from a
+      // record that simply has none to show yet.
+      //
+      // A write *dropped* in favour of a newer sync's says nothing about
+      // the pane, so it records nothing — but a dropped write is not a
+      // failed read, which also stores nothing and is exactly what these
+      // captions exist for. Keep the two apart: a failed `pr_read` is
+      // reported with `info: undefined`, a dropped one with a real (or
+      // `null`) `info`. Known-PR booleans are all false without a PR, so
+      // one object covers "no PR", "no usable details" and "no answer yet"
+      // without a second state to forget to clear.
+      const statusFailed = pr.info === undefined;
+      // A status-only answer (`wantDetails: false`) means this call joined a
+      // `selectWorktree`/session-event read rather than doing its own. That
+      // is "the details are still on their way", not "the details failed":
+      // the polling hook's own fetch supplies them, so captioning this as a
+      // failure would put "Check your connection" over a healthy fetch.
+      // (`prDetailsState`'s `detailsFetch` is what says whether anything is
+      // still coming — a parked poll falls back to "couldn't load".)
+      const stillComing = !pr.wantDetails;
+      const dropped = !pr.stored && !statusFailed;
+      if (!dropped) {
+        setLastSync({
+          id,
+          statusFailed,
+          noDetails: pr.info != null && !pr.details && !stillComing,
+          checksFailed: !checksOk,
+          prError: statusFailed ? (pr.error ?? null) : null,
+          checksError: !checksOk ? (checksErrors.get(id) ?? null) : null,
+        });
+      }
+      setRefreshing(false);
+    });
   }
 
   // `active` (not just `id`): the pane stays mounted while its tab is hidden,
@@ -834,6 +885,7 @@ export function PrPane({
     // about the worktree the pane is showing now (a failure for the id it's
     // moving back to, on a switch away and back) must not stand in for the
     // fetch about to run.
+    failures.current = 0;
     setLastSync(null);
     refresh();
   }, [id, active]);
@@ -844,13 +896,81 @@ export function PrPane({
   // effect above's fetch answers for this worktree.
   const last = lastSync?.id === id ? lastSync : null;
 
+  const prDetailsParked = useStore((s) => s.prDetailsParked);
+
+  // Whether the pane's latest refresh left something on screen stale or in
+  // doubt (see the banner below for what it costs): a PR to show whose status
+  // or details failed to arrive, or a `pr_checks` failure. Only a PR that is
+  // actually rendered can be stale, so `prInfo` is the whole test — a failure
+  // with nothing heard of yet is the normal state of a worktree nobody has
+  // pushed, and must not show an error or start retrying.
+  const refreshFailed =
+    !!last &&
+    !!prInfo &&
+    (last.statusFailed || last.noDetails || last.checksFailed);
+
+  // A failed background refresh (a network hiccup, a rate-limit burst while
+  // several worktrees are refreshing at once) used to stay on screen until the
+  // user pressed Refresh or re-opened the tab. A failure is usually transient,
+  // so retry it on a short backoff while the pane stays open, and stop after a
+  // few tries so a genuinely broken `gh` doesn't turn into a `gh` storm. The
+  // cap resets on a successful refresh or a new activation.
+  //
+  // This defers to the polling hook's own retry where there is one: an open
+  // PR's missing details are retried by `usePrChecksPolling`, which parks a
+  // failed retry for several ticks (`prDetailsParked`). The effect is keyed on
+  // the refresh *outcome* (`last`) alone — NOT on the park state — so a park
+  // landing or clearing never reschedules the timer or resets the attempt
+  // budget; the decision is made when the timer fires: if the details half
+  // failed and the park is still set, retry only the checks half
+  // (`checksOnly`) and leave the park to the hook. `refreshRef` carries the
+  // current `refresh` closure (recreated every render).
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  const retryInputs = useRef({ wt, prInfo });
+  retryInputs.current = { wt, prInfo };
+  useEffect(() => {
+    if (!active || !last) return;
+    if (!refreshFailed) {
+      failures.current = 0;
+      return;
+    }
+    const detailsOwed = () => {
+      const { wt: w, prInfo: info } = retryInputs.current;
+      return !prDetailsParkedFor(w, info, useStore.getState().prDetailsParked);
+    };
+    const detailsFailed = last.statusFailed || last.noDetails;
+    // Nothing the pane should retry right now: the details half is parked
+    // (the polling hook retries it on its own backoff) and the checks half
+    // either succeeded or isn't failed.
+    if (detailsFailed && !detailsOwed() && !last.checksFailed) return;
+    if (failures.current >= MAX_AUTO_RETRIES) return;
+    const attempt = failures.current;
+    retryTimer.current = setTimeout(
+      () => {
+        // Re-check at fire time: the poll may have parked the details retry
+        // since this timer was armed. Then only the checks half is retried,
+        // leaving the park's backoff alone. If there is nothing to retry
+        // (parked details, checks fine), skip without spending a try.
+        const checksOnly = detailsFailed && !detailsOwed();
+        if (checksOnly && !last.checksFailed) return;
+        failures.current += 1;
+        refreshRef.current({ checksOnly });
+      },
+      RETRY_BASE_MS * 2 ** attempt,
+    );
+    return () => {
+      if (retryTimer.current !== null) clearTimeout(retryTimer.current);
+      retryTimer.current = null;
+    };
+  }, [active, last, refreshFailed]);
+
   // What the PR's details are doing — `prDetailsFetching` is the one rule for
   // "is anything coming?", fed by three things the pane can't see on its own:
   // the store's running-writer flag (other panes and the mutation paths),
   // whether the sidebar poll parked a failed retry, and `prDetailsMissing`.
   // Computed once: the caption, the title and the Comments column all read it.
   const prDetailsRefreshing = useStore((s) => s.prDetailsRefreshing);
-  const prDetailsParked = useStore((s) => s.prDetailsParked);
   const detailsFetch = prDetailsFetching(wt, prByWtId, prDetailsRefreshing, {
     pollParked: prDetailsParkedFor(wt, prInfo, prDetailsParked),
     // The pane's own last read ended without details, and nothing newer is
@@ -863,6 +983,21 @@ export function PrPane({
     last,
     detailsFetch,
   );
+  // The actual reason(s) behind a failed refresh, when the backend gave one:
+  // `gh`'s own sentence (a timeout, a rate limit) rather than only the
+  // generic "check your connection or `gh` auth". Both halves can fail for
+  // different reasons; list each distinct reason once.
+  const refreshErrorDetail = last
+    ? [
+        ...new Set(
+          [
+            (last.statusFailed || last.noDetails) && last.prError,
+            last.checksFailed && last.checksError,
+          ].filter((line): line is string => !!line),
+        ),
+      ].join(" · ")
+    : "";
+
   // Why there's no details card or comment list, in place of one — `null`
   // when there is nothing to say (nothing heard yet, a confirmed "no PR", or
   // a settled "nothing" answer). `failed` names the recovery (Refresh, `gh`
@@ -871,7 +1006,7 @@ export function PrPane({
   // read the same.
   const detailsCaption =
     detailsState === "failed"
-      ? "Couldn't load the description and comments. Check your connection and `gh` auth, then use Refresh."
+      ? `Couldn't load the description and comments.${refreshErrorDetail ? ` (${refreshErrorDetail})` : ""} Check your connection and \`gh\` auth, then use Refresh.`
       : detailsState === "fetching"
         ? "Loading the description and comments…"
         : null;
@@ -887,9 +1022,7 @@ export function PrPane({
   //
   // Only a PR that is actually rendered can be stale, so `prInfo` is the
   // whole test.
-  const refreshError =
-    !!last &&
-    ((!!prInfo && (last.statusFailed || last.noDetails)) || last.checksFailed);
+  const refreshError = refreshFailed;
 
   const failed = checkList.filter(
     (c) => c.bucket === "fail" || c.bucket === "cancel",
@@ -1356,7 +1489,10 @@ export function PrPane({
                 variant="ghost"
                 square
                 aria-label="Refresh"
-                onClick={() => refresh({ force: true })}
+                onClick={() => {
+                  failures.current = 0;
+                  refresh({ force: true });
+                }}
                 disabled={refreshing}
               >
                 {refreshing ? (
@@ -1381,6 +1517,12 @@ export function PrPane({
         {refreshError && (
           <p className="warn text-base">
             Couldn't refresh. Check your connection or `gh` auth and try again.
+            {refreshErrorDetail && (
+              <>
+                {" "}
+                <span className="text-muted">({refreshErrorDetail})</span>
+              </>
+            )}
           </p>
         )}
 

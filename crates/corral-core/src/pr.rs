@@ -10,7 +10,6 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -114,8 +113,11 @@ struct GhPrView {
     // How the PR ended, for the settled (merged/closed) pane's outcome line.
     // Defaulted like the rest of the details half so a status-only read (which
     // doesn't ask for these) parses as the same empty placeholder.
+    // `null`, not just absent, for an open PR (`gh` prints `"mergedAt":null`).
+    // `default` only covers a missing key, so this must be `Option` or the
+    // parse fails on every open PR whose answer includes the field.
     #[serde(rename = "mergedAt", default)]
-    merged_at: String,
+    merged_at: Option<String>,
     #[serde(rename = "mergedBy", default)]
     merged_by: Option<GhAuthor>,
     #[serde(rename = "mergeCommit", default)]
@@ -177,7 +179,7 @@ impl GhPrView {
             reviews: self.reviews,
             created_at: self.created_at,
             commits: self.commits,
-            merged_at: self.merged_at,
+            merged_at: self.merged_at.unwrap_or_default(),
             merged_by: self.merged_by.map(|a| a.login),
             merge_commit: self.merge_commit.map(|c| c.oid).unwrap_or_default(),
             base_ref: self.base_ref,
@@ -266,21 +268,13 @@ fn read_pr_impl(dir: &Path, with_details: bool) -> Result<Option<PrRead>> {
     } else {
         STATUS_FIELDS.to_string()
     };
-    let output = Command::new("gh")
-        .args(["pr", "view", "--json", &fields])
-        .current_dir(dir)
-        .output()?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if checks::is_no_pr_yet(&stderr) {
+    let stdout = match crate::github::run_bounded(dir, &["pr", "view", "--json", &fields]) {
+        Ok((stdout, _)) => stdout,
+        Err(crate::github::GhRunError::Failed(stderr)) if checks::is_no_pr_yet(&stderr) => {
             return Ok(None);
         }
-        return Err(Error::Gh {
-            command: "gh pr view".to_string(),
-            stderr: stderr.trim().to_string(),
-        });
-    }
-    let stdout = String::from_utf8(output.stdout)?;
+        Err(err) => return Err(err.into_error("gh pr view")),
+    };
     let (info, head_ref_oid, mut details) = pr_view_from_json(&stdout)?;
     if let Some(head) = head_ref_oid.as_deref()
         && !same_lineage(dir, head)
@@ -349,17 +343,10 @@ fn read_inline_comments(dir: &Path, info: &PrInfo, details: &mut PrDetails) -> R
 }
 
 fn gh_api_pages<T: DeserializeOwned>(dir: &Path, host: &str, endpoint: &str) -> Result<Vec<T>> {
-    let output = Command::new("gh")
-        .args(["api", "--hostname", host, "--paginate", endpoint])
-        .current_dir(dir)
-        .output()?;
-    if !output.status.success() {
-        return Err(Error::Gh {
-            command: format!("gh api {endpoint}"),
-            stderr: String::from_utf8_lossy(&output.stderr).trim().into(),
-        });
-    }
-    rest_array_pages(&output.stdout)
+    let stdout =
+        crate::github::run_bounded(dir, &["api", "--hostname", host, "--paginate", endpoint])
+            .map_err(|err| err.into_error(&format!("gh api {endpoint}")))?;
+    rest_array_pages(stdout.0.as_bytes())
 }
 
 fn rest_array_pages<T: DeserializeOwned>(stdout: &[u8]) -> Result<Vec<T>> {
@@ -656,8 +643,10 @@ mod tests {
 
         // A closed/unmerged PR: no actor, no merge commit — and the fields
         // serialise as `null`/empty rather than being omitted, matching the
-        // frontend's `string | null` / `string` shapes.
-        let json = r#"{"number":8,"url":"https://x","state":"CLOSED","isDraft":false,"mergedBy":null,"mergeCommit":null}"#;
+        // frontend's `string | null` / `string` shapes. `gh` prints explicit
+        // `null` for these on an unmerged PR (not just leaving them out), so
+        // a plain `String` field with `#[serde(default)]` rejects the answer.
+        let json = r#"{"number":8,"url":"https://x","state":"CLOSED","isDraft":false,"mergedAt":null,"mergedBy":null,"mergeCommit":null}"#;
         let (_, _, details) = pr_view_from_json(json).unwrap();
         assert_eq!(details.merged_at, "");
         assert_eq!(details.merged_by, None);
@@ -665,6 +654,15 @@ mod tests {
         assert_eq!(details.base_ref, "");
         let wire = serde_json::to_string(&details).unwrap();
         assert!(wire.contains(r#""merged_by":null"#), "{wire}");
+
+        // An open PR with the full field list: `gh` returns nulls for all
+        // three merge-outcome fields; this must parse, not error the read.
+        let json = r#"{"number":9,"url":"https://x","state":"OPEN","isDraft":false,"title":"t","body":"b","author":{"login":"a"},"comments":[],"mergedAt":null,"mergedBy":null,"mergeCommit":null,"baseRefName":"main"}"#;
+        let (info, _, details) = pr_view_from_json(json).unwrap();
+        assert_eq!(info.number, 9);
+        assert_eq!(details.merged_at, "");
+        assert_eq!(details.merged_by, None);
+        assert_eq!(details.merge_commit, "");
     }
 
     #[test]
