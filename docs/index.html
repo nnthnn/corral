@@ -6,7 +6,7 @@
     <title>Corral: run a whole herd of coding agents</title>
     <meta
       name="description"
-      content="A Linux desktop app for running Claude Code, OpenCode, and Pi side by side. Every agent gets its own git worktree, branch, and PTY."
+      content="A Linux and macOS desktop app for running Claude Code, OpenCode, and Pi side by side. Every agent gets its own git worktree, branch, and PTY."
     />
     <link rel="canonical" href="https://getcorral.app/" />
     <meta name="theme-color" content="#1a1510" />
@@ -45,9 +45,9 @@
         "@type": "SoftwareApplication",
         "name": "Corral",
         "url": "https://getcorral.app/",
-        "description": "A Linux desktop app for running Claude Code, OpenCode, and Pi side by side, each in its own git worktree.",
+        "description": "A Linux and macOS desktop app for running Claude Code, OpenCode, and Pi side by side, each in its own git worktree.",
         "applicationCategory": "DeveloperApplication",
-        "operatingSystem": "Linux",
+        "operatingSystem": ["Linux", "macOS"],
         "downloadUrl": "https://github.com/nnthnn/corral/releases/latest",
         "license": "https://github.com/nnthnn/corral/blob/main/LICENSE",
         "offers": {
@@ -84,7 +84,7 @@
     <main id="main">
       <section class="hero container">
         <div class="hero-copy">
-          <p class="eyebrow">Linux desktop app</p>
+          <p class="eyebrow">Linux &amp; macOS desktop app</p>
           <h1>Run a whole <span class="accent">herd</span> of coding agents.</h1>
           <p class="lede">
             Every agent gets its own git worktree, branch, and PTY. Corral
@@ -94,7 +94,7 @@
             <a
               class="button"
               href="https://github.com/nnthnn/corral/releases/latest"
-              >Download for Linux</a
+              >Download for Linux &amp; macOS</a
             >
             <a
               class="button button-ghost"
@@ -102,7 +102,10 @@
               >View on GitHub</a
             >
           </div>
-          <p class="meta">.deb &middot; .rpm &middot; .AppImage</p>
+          <p class="meta">
+            Linux: .deb &middot; .rpm &middot; .AppImage<br />
+            macOS: .dmg (Apple Silicon)
+          </p>
         </div>
         <div class="hero-art" aria-hidden="true">
           <div class="hero-glow"></div>
@@ -249,8 +252,8 @@
           <p class="eyebrow">Install</p>
           <h2>Get the herd moving.</h2>
           <p class="section-intro">
-            Download the latest release for Linux, or build from source and
-            install the CLI.
+            Download the latest release for Linux or macOS, or build from
+            source and install the CLI.
           </p>
           <div class="actions">
             <a
@@ -259,11 +262,29 @@
               >Download for Linux</a
             >
             <a
+              class="button"
+              href="https://github.com/nnthnn/corral/releases/latest"
+              >Download for macOS</a
+            >
+            <a
               class="button button-ghost"
               href="https://github.com/nnthnn/corral#develop"
               >Build from source</a
             >
           </div>
+          <ul class="install-notes">
+            <li>
+              <strong>Linux:</strong> pick the <code>.deb</code>,
+              <code>.rpm</code>, or <code>.AppImage</code> from the latest
+              release.
+            </li>
+            <li>
+              <strong>macOS (Apple Silicon):</strong> pick
+              <code>Corral_…_aarch64.dmg</code> from the latest release. The
+              build is unsigned, so the first launch needs right-click &rarr;
+              Open to get past Gatekeeper.
+            </li>
+          </ul>
         </div>
         <pre class="cli" aria-label="Corral CLI example"><code><span class="prompt">$</span> corral new farm-api oauth-login --no-agent
 <span class="out">&rarr; ~/corral/farm-api/oauth-login</span>
@@ -288,7 +309,7 @@ field-notes/export    <span class="branch">[feat/export]</span>
           <a href="https://github.com/nnthnn/corral#readme">README</a>
           <a href="https://github.com/nnthnn/corral/blob/main/LICENSE">License</a>
         </nav>
-        <p>Built for Linux. Free and open source.</p>
+        <p>Built for Linux and macOS. Free and open source.</p>
       </div>
     </footer>
   </body>
