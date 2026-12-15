@@ -195,6 +195,25 @@ pub struct PrDetails {
     /// before this field existed still reads.
     #[serde(default)]
     pub commits: Vec<PrCommit>,
+    /// When the PR was merged (`mergedAt`), ISO 8601 UTC; empty for an open
+    /// or closed PR, or when `gh` didn't say. The settled pane's outcome line
+    /// ("Merged ... ago") and the timeline's closing entry.
+    #[serde(default)]
+    pub merged_at: String,
+    /// GitHub login of whoever merged it (`mergedBy`, `None` when `gh`
+    /// reported no actor — auto-merge, a deleted account, or a non-merged
+    /// PR). Serialised even when absent, like `head_sha`: the frontend
+    /// declares `string | null`.
+    #[serde(default)]
+    pub merged_by: Option<String>,
+    /// The commit the PR was merged into (`mergeCommit.oid`), empty for a
+    /// closed/unmerged PR or a merge GitHub hasn't finished creating.
+    #[serde(default)]
+    pub merge_commit: String,
+    /// Branch the PR targets (`baseRefName`, e.g. `main`), empty when `gh`
+    /// didn't report one. Names the destination in "Merged into main".
+    #[serde(default)]
+    pub base_ref: String,
 }
 
 #[derive(Deserialize)]
@@ -279,6 +298,10 @@ pub(crate) struct GhPrDetailsWithComments {
     pub reviews: Vec<GhReview>,
     pub created_at: String,
     pub commits: Vec<GhCommit>,
+    pub merged_at: String,
+    pub merged_by: Option<String>,
+    pub merge_commit: String,
+    pub base_ref: String,
 }
 
 /// Maps the metadata fields of `gh pr view --json
@@ -369,6 +392,10 @@ pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
         reviews,
         created_at: raw.created_at,
         commits,
+        merged_at: raw.merged_at,
+        merged_by: raw.merged_by,
+        merge_commit: raw.merge_commit,
+        base_ref: raw.base_ref,
     }
 }
 

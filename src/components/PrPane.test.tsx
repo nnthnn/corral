@@ -990,12 +990,14 @@ describe("PrPane", () => {
         }}
       />,
     );
-    // The badge (lowercase) and the pane's verdict headline (a sentence).
+    // The badge and the outcome card's headline both say Merged; the verdict
+    // arm that would say "Checks failed" never runs.
     expect(document.querySelectorAll(".pr-status-badge.merged")).toHaveLength(
       1,
     );
-    expect(screen.getByText("Merged")).toBeInTheDocument();
+    expect(screen.getAllByText("Merged")).toHaveLength(2);
     expect(screen.queryByText("Checks failed")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Checks" })).toBeNull();
   });
 
   it("says Merged, not Open pull request, once a merged PR is known", () => {
@@ -1014,12 +1016,11 @@ describe("PrPane", () => {
         }}
       />,
     );
-    // Once in the status chip, once as the verdict headline.
-    // The badge (lowercase) and the pane's verdict headline (a sentence).
+    // The badge and the outcome card's headline both say Merged.
     expect(document.querySelectorAll(".pr-status-badge.merged")).toHaveLength(
       1,
     );
-    expect(screen.getByText("Merged")).toBeInTheDocument();
+    expect(screen.getAllByText("Merged")).toHaveLength(2);
     expect(screen.queryByText("Open pull request")).not.toBeInTheDocument();
   });
 
@@ -1108,13 +1109,11 @@ describe("PrPane", () => {
       ]),
     });
     render(<PrPane wt={wt} />);
-    // The status chip plus the verdict headline — `details` is present, so
-    // this also covers the merged arm winning over the empty-checks fallback.
-    // The badge (lowercase) and the pane's verdict headline (a sentence).
+    // The badge and the outcome card's headline both say Merged.
     expect(document.querySelectorAll(".pr-status-badge.merged")).toHaveLength(
       1,
     );
-    expect(screen.getByText("Merged")).toBeInTheDocument();
+    expect(screen.getAllByText("Merged")).toHaveLength(2);
   });
 
   it("manual refresh re-fetches checks and forces the PR", async () => {
@@ -1829,21 +1828,15 @@ describe("PrPane loading vs failed vs none", () => {
     unmount();
   });
 
-  it("drops the Comments column for a merged PR instead of loading it forever", async () => {
-    // Regression: a merged PR's details are withheld by `resolvePr` and never
-    // fetched (`syncPr` skips them), so the column had no answer to wait for
-    // and sat on "Loading…" indefinitely.
+  it("draws no verdict columns for a merged PR — its outcome card replaces them", async () => {
+    // A merged PR's Checks/Reviews/Comments verdict columns describe what is
+    // still actionable; the pane shows its read-only history instead, with
+    // the outcome up top and the timeline collapsed behind a count.
     const mergedInfo = { ...PR_INFO, state: "merged" as const };
     useStore.setState({
       prByWtId: new Map([
         ["corral/hulling", { read: { info: mergedInfo, details } }],
       ]),
-    });
-    vi.mocked(pr.syncPr).mockResolvedValue({
-      info: mergedInfo,
-      details: false,
-      stored: true,
-      wantDetails: true,
     });
     render(<PrPane wt={wt} />);
     await vi.waitFor(() => expect(pr.syncPr).toHaveBeenCalled());
@@ -1851,16 +1844,15 @@ describe("PrPane loading vs failed vs none", () => {
     expect(
       screen.queryByRole("button", { name: "Comments" }),
     ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Checks" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reviews" })).toBeNull();
     expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
-    // The whole comments section says nothing: nothing is owed, so no
-    // "Couldn't load" and no "No comments yet." either.
     expect(screen.queryByText(/Couldn't load/)).not.toBeInTheDocument();
-    expect(screen.queryByText("No comments yet.")).not.toBeInTheDocument();
   });
 
-  it("does not blame a failed refresh for details a merged PR never wanted", async () => {
-    // The merged PR's status answered; only its (never-requested) details are
-    // absent. That is not a refresh failure.
+  it("does not blame a failed refresh for details a merged PR's card already has", async () => {
+    // The merged PR's details are already on record; a refresh that answers
+    // `details: false` (a joined status-only read) is not a failure.
     const mergedInfo = { ...PR_INFO, state: "merged" as const };
     useStore.setState({
       prByWtId: new Map([
@@ -1932,18 +1924,10 @@ describe("prDetailsState", () => {
         "failed",
       ),
     ).toBe("failed");
-    // And nothing owed never turns a resolved PR or a present record into a
-    // failure.
+    // And nothing owed never turns a present record into a failure.
     expect(
       prDetailsState({ ...known, info: PR_INFO, details }, null, "failed"),
     ).toBe("ready");
-    expect(
-      prDetailsState(
-        { ...known, info: { ...PR_INFO, state: "merged" } },
-        null,
-        "idle",
-      ),
-    ).toBe("none");
   });
 
   it("reads a failed status or a details-less answer as failed", () => {
@@ -1961,13 +1945,21 @@ describe("prDetailsState", () => {
     ).toBe("failed");
   });
 
-  it("reads a merged or closed PR as none: its details are withheld by design", () => {
-    // `resolvePr` never exposes details for a resolved PR, so without this a
-    // PR merged while its tab was open would say "Loading…" indefinitely.
+  it("owes a merged or closed PR its history the same way an open PR's details are owed", () => {
+    // A settled PR's history is fetched once like any other version, so
+    // without a record it reads as still fetching — not "none", which would
+    // have left a PR merged while its tab was open with no history at all.
     for (const state of ["merged", "closed"] as const) {
       expect(
         prDetailsState({ ...known, info: { ...PR_INFO, state } }, null),
-      ).toBe("none");
+      ).toBe("fetching");
+      // With details on record it is ready.
+      expect(
+        prDetailsState(
+          { ...known, info: { ...PR_INFO, state }, details },
+          null,
+        ),
+      ).toBe("ready");
     }
   });
 
@@ -2150,5 +2142,146 @@ describe("PrPane timeline", () => {
     });
     render(<PrPane wt={wt} />);
     expect(screen.getByText(/first 100 commits/)).toBeInTheDocument();
+  });
+});
+
+describe("PrPane settled (merged/closed) history", () => {
+  const mergedDetails: PrDetails = {
+    ...details,
+    created_at: "2026-07-14T10:00:00Z",
+    merged_at: "2026-07-16T18:00:00Z",
+    merged_by: "sarah",
+    merge_commit: "abc1234deadbeef",
+    base_ref: "main",
+    commits: [
+      {
+        oid: "9c0e7d2bbbbbbbb",
+        headline: "Retire SyncIcon",
+        committed_at: "2026-07-15T03:00:00Z",
+        author: "octocat",
+      },
+    ],
+  };
+  const mergedInfo: PrInfo = {
+    ...PR_INFO,
+    state: "merged",
+    version: "9c0e7d2bbbbbbbb",
+  };
+
+  function renderSettled(
+    info: PrInfo = mergedInfo,
+    d: PrDetails = mergedDetails,
+  ) {
+    useStore.setState({
+      prByWtId: new Map([["corral/hulling", { read: { info, details: d } }]]),
+      checksByWtId: new Map([["corral/hulling", [passCheck, failCheck]]]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+    });
+    render(<PrPane wt={wt} />);
+  }
+
+  it("leads with the merge outcome and no live-PR chrome", () => {
+    renderSettled();
+    // Outcome card first: Merged into main by sarah, with the merge commit.
+    expect(screen.getByText(/Merged into main by/).textContent).toContain(
+      "sarah",
+    );
+    expect(screen.getByText("abc1234")).toBeInTheDocument();
+    // No Now marker, no Checks/Reviews/Comments verdict columns, no review
+    // decision chrome, no Ready-for-review button.
+    expect(screen.queryByText(/^Now/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Checks" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reviews" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Comments" })).toBeNull();
+    expect(screen.queryByText("1/1 checks passed")).toBeNull();
+    expect(screen.queryByText(/checks failed/)).toBeNull();
+    expect(screen.queryByText("Ready for review")).toBeNull();
+  });
+
+  it("starts with the history collapsed, and expands it to the timeline ending in Merged", () => {
+    renderSettled();
+    // Collapsed by default: the timeline events aren't shown, only the count.
+    const toggle = screen.getByRole("button", { name: /Show history/ });
+    expect(toggle.textContent).toContain("4 events");
+    expect(screen.queryByText("Retire SyncIcon")).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.textContent).toContain("Hide history");
+    const timeline = screen.getByRole("region", { name: "Timeline" });
+    const text = timeline.textContent ?? "";
+    // Oldest to newest, ending in the merge outcome rather than a Now marker.
+    const order = [
+      "opened this pull request",
+      "CI note",
+      "approved these changes",
+      "Retire SyncIcon",
+      "Merged into main",
+    ].map((s) => text.indexOf(s));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(text).not.toContain("Now ·");
+    // No Add-to-chat actions in settled history — it is a record, not a to-do.
+    expect(screen.queryByText("Add to chat")).toBeNull();
+    expect(screen.queryByText("Add all comments to chat")).toBeNull();
+  });
+
+  it("shows a closed PR's outcome and history the same way", () => {
+    const closedInfo: PrInfo = { ...PR_INFO, state: "closed" };
+    renderSettled(closedInfo, {
+      ...mergedDetails,
+      merged_at: "",
+      merged_by: null,
+      merge_commit: "",
+    });
+    expect(screen.getAllByText("Closed").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: /Show history/ }));
+    const timeline = screen.getByRole("region", { name: "Timeline" });
+    expect(timeline.textContent).toContain("Retire SyncIcon");
+    expect(timeline.textContent).not.toContain("Now ·");
+    // No "Merged into" claim for a PR that was closed without merging.
+    expect(timeline.textContent).not.toContain("Merged into");
+  });
+
+  it("falls back gracefully when the outcome fields are absent (an older record)", () => {
+    renderSettled(mergedInfo, { ...details, commits: [] });
+    // Still a Merged headline; no "by"/commit invented.
+    expect(screen.getAllByText("Merged")).toHaveLength(2);
+    expect(screen.queryByText(/Merged into/)).toBeNull();
+  });
+
+  it("offers no Ready for review button for a settled PR even if a stale record says draft", () => {
+    renderSettled({ ...mergedInfo, is_draft: true });
+    expect(screen.queryByText("Ready for review")).toBeNull();
+  });
+
+  it("collapses the history again for a different settled PR in the same pane", () => {
+    const { rerender } = render(<PrPane wt={wt} />);
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          { read: { info: mergedInfo, details: mergedDetails } },
+        ],
+      ]),
+    });
+    rerender(<PrPane wt={wt} />);
+    fireEvent.click(screen.getByRole("button", { name: /Show history/ }));
+    expect(screen.getByRole("button", { name: /Hide history/ })).toBeTruthy();
+    // A re-merged PR (different merge time) starts collapsed again.
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          {
+            read: {
+              info: mergedInfo,
+              details: { ...mergedDetails, merged_at: "2026-08-01T00:00:00Z" },
+            },
+          },
+        ],
+      ]),
+    });
+    rerender(<PrPane wt={wt} />);
+    expect(screen.getByRole("button", { name: /Show history/ })).toBeTruthy();
   });
 });

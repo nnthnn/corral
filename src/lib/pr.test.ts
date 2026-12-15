@@ -114,16 +114,16 @@ describe("resolvePr", () => {
     expect(matching.details).toEqual(details(7));
   });
 
-  it("withholds a resolved PR's details, and a status-only record's", () => {
+  it("exposes a settled PR's details as history, but still withholds a status-only record's", () => {
     const wt = worktree();
-    // Those details are what *drove* the merge; showing them beside "Merged"
-    // would invite acting on them.
+    // A merged PR keeps its details: the pane shows them read-only as the
+    // record of what happened (outcome first, no actionable chrome).
     const merged = resolvePr(
       wt,
       new Map([["corral/churning", { read: read({ state: "merged" }) }]]),
     );
     expect(merged.info).toEqual(pr({ state: "merged" }));
-    expect(merged.details).toBeNull();
+    expect(merged.details).toEqual(details(7));
 
     const statusOnly = resolvePr(
       wt,
@@ -263,17 +263,42 @@ describe("prDetailsMissing", () => {
     expect(prDetailsMissing(worktree(), new Map())).toBe(false);
   });
 
-  it("is false for a merged or closed PR, whose details are never shown", () => {
+  it("owes a merged or closed PR its history exactly once, like any other version", () => {
     for (const state of ["merged", "closed"] as const) {
+      // A record with real details is answered — nothing more to ask.
       expect(
         prDetailsMissing(
           worktree(),
           new Map([["corral/churning", { read: read({ state }) }]]),
         ),
       ).toBe(false);
-      // …including when the poll is the only source.
+      // A status-only record (or the poll alone) is still owed the history.
+      expect(
+        prDetailsMissing(
+          worktree(),
+          new Map([
+            ["corral/churning", { read: statusOnlyRead(pr({ state })) }],
+          ]),
+        ),
+      ).toBe(true);
       expect(
         prDetailsMissing(worktree({ pr_state: pr({ state }) }), new Map()),
+      ).toBe(true);
+      // A details-capable sync marks the settled version answered under
+      // `<number>:resolved`, so even a record without details is not asked again.
+      expect(
+        prDetailsMissing(
+          worktree(),
+          new Map([
+            [
+              "corral/churning",
+              {
+                read: statusOnlyRead(pr({ state })),
+                pendingFor: "7:resolved",
+              },
+            ],
+          ]),
+        ),
       ).toBe(false);
     }
   });
@@ -458,28 +483,23 @@ describe("syncPr", () => {
     ).toBe("Fresh title");
   });
 
-  it("withholds details once the PR is merged", async () => {
-    // The PR merged: a title/description/review decision beside "Merged"
-    // reads as a PR still awaiting action — those details are what *drove*
-    // the merge for a head GitHub has already merged. `resolvePr` withholds
-    // them and the poll stops owing them. With one read this still costs the
-    // single `gh pr view` any refresh costs; nothing is skipped.
+  it("keeps a merged PR's details as read-only history and marks it answered once", async () => {
+    // The PR merged: its history (description, timeline, who merged it) is
+    // what the pane shows read-only. It is fetched and stored like any other
+    // version, marked `<number>:resolved` so the poll never asks again.
     const open = { read: read(), pendingFor: "7:open:ready" };
     useStore.setState({ prByWtId: new Map([["corral/churning", open]]) });
     const merged = read({ state: "merged" });
     mockInvoke(() => Promise.resolve(merged));
     const result = await syncPr(wt);
-    // A resolved PR owes nothing: the retry has nothing left to do, which is
-    // what `details: true` means to a caller that backs off.
     expect(result.details).toBe(true);
-    // …but nothing is *shown* beside "Merged".
-    expect(resolvePr(wt, useStore.getState().prByWtId).details).toBeNull();
+    expect(resolvePr(wt, useStore.getState().prByWtId).details).toEqual(
+      details(7),
+    );
     expect(prDetailsMissing(wt, useStore.getState().prByWtId)).toBe(false);
-    // What the read answered is still on record, version mark included — it
-    // is simply not shown (`detailsKey` is undefined for a resolved PR).
     expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
       read: merged,
-      pendingFor: undefined,
+      pendingFor: "7:resolved",
     });
   });
 
@@ -791,7 +811,7 @@ describe("syncPr", () => {
     });
   });
 
-  it("a status-only sync that resolves the PR doesn't keep its details", async () => {
+  it("a status-only sync that resolves the PR stores the history it read, unmarked until a details-capable read answers", async () => {
     const previous = read();
     useStore.setState({
       prByWtId: new Map([
@@ -801,7 +821,32 @@ describe("syncPr", () => {
     const merged = read({ state: "merged" });
     mockInvoke(() => Promise.resolve(merged));
     const result = await syncPr(wt, { details: false });
-    // A resolved PR is owed no details and `resolvePr` withholds them.
+    // A status-only read of the now-merged PR keeps the retained history
+    // (same number, so it is still this PR's timeline) re-paired with the
+    // fresh status — the body is not blanked by the status-only placeholder.
+    // The record keeps the mark it carried: this version's details are on
+    // record, so the poll's details-capable read (if it happens first) just
+    // confirms `<number>:resolved`.
+    expect(result).toEqual({
+      info: pr({ state: "merged" }),
+      details: true,
+      stored: true,
+      wantDetails: false,
+    });
+    expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
+      read: { info: pr({ state: "merged" }), details: previous.details },
+      pendingFor: "7:open:ready",
+    });
+    // The retained details are this PR's history, so nothing is missing —
+    // the record is answered for the poll (once the hook's details-capable
+    // read lands it is marked `7:resolved`).
+    expect(prDetailsMissing(wt, useStore.getState().prByWtId)).toBe(false);
+  });
+
+  it("a status-only sync that carries a settled PR's history when nothing was retained stores it", async () => {
+    const merged = read({ state: "merged" });
+    mockInvoke(() => Promise.resolve(merged));
+    const result = await syncPr(wt, { details: false });
     expect(result).toEqual({
       info: pr({ state: "merged" }),
       details: true,
@@ -812,6 +857,40 @@ describe("syncPr", () => {
       read: merged,
       pendingFor: undefined,
     });
+  });
+
+  it("a details-capable sync of a merged PR marks it answered for good", async () => {
+    const merged = read({ state: "merged" });
+    mockInvoke(() => Promise.resolve(merged));
+    await syncPr(wt);
+    expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
+      read: merged,
+      pendingFor: "7:resolved",
+    });
+    expect(prDetailsMissing(wt, useStore.getState().prByWtId)).toBe(false);
+  });
+
+  it("a status-only sync of a settled PR keeps the cached history instead of a placeholder", async () => {
+    // A status-only read of an immutable merged PR comes back with the blank
+    // details placeholder. When the record already holds this same PR's
+    // history, it is kept rather than blanking the timeline the pane shows.
+    const previous = read({ state: "merged" });
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/churning", { read: previous, pendingFor: "7:resolved" }],
+      ]),
+    });
+    const statusOnly = statusOnlyRead(pr({ state: "merged" }));
+    mockInvoke(() => Promise.resolve(statusOnly));
+    const result = await syncPr(wt, { details: false });
+    expect(result.details).toBe(true);
+    expect(useStore.getState().prByWtId.get("corral/churning")).toEqual({
+      read: { info: statusOnly.info, details: previous.details },
+      pendingFor: "7:resolved",
+    });
+    expect(resolvePr(wt, useStore.getState().prByWtId).details).toEqual(
+      details(7),
+    );
   });
 
   it("a status-only sync with nothing retained stores what the one read answered", async () => {

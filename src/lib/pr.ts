@@ -79,15 +79,17 @@ export function settledPrInfo(
 
 /** Whether a `PrInfo` says its PR is still current — true unless the PR is
  * merged or closed. `is_draft` doesn't matter here: a draft is still live, and
- * only the version check (`detailsKey`) cares whether it's a draft. There is
- * nothing left for a concurrent fetch to answer once a PR is resolved, the
- * details included. */
-export function isLivePr(info: PrInfo | null): info is PrInfo {
+ * only the version check (`detailsKey`) cares whether it's a draft. It drives
+ * the actionable chrome only (Merge/Ready buttons, pending checks): a settled
+ * PR still has its history fetched once, and rendered read-only. */
+export function isLivePr(info: PrInfo | null): boolean {
   return !!info && info.state !== "merged" && info.state !== "closed";
 }
 
 /** The key `PrEntry.pendingFor` records — the identity of one *version* of a
- * PR: its number, its state, and whether it's a draft.
+ * PR: its number, its state, and whether it's a draft. `undefined` for a
+ * merged/closed PR — it is immutable, so `pendingKey` marks it
+ * `<number>:resolved` instead.
  *
  * Kept to the fields that genuinely *invalidate* an answer: the number (a
  * closed PR replaced by a new one), the state (a reopen resets the review
@@ -139,8 +141,9 @@ export function detailsKey(info: PrInfo): string | undefined {
  * title/body for a second `gh` round-trip and briefly show "Loading…" over a
  * PR whose prose did not change.
  *
- * A resolved (merged/closed) `fresh` keeps nothing: `resolvePr` withholds its
- * details anyway and nothing is owed for it. */
+ * A resolved (merged/closed) `fresh` is not versioned (`detailsKey` is
+ * `undefined`), so this is `false` for it — `syncPr` keeps a settled record's
+ * details through its own same-number check instead. */
 export function detailsAreCurrent(
   entry: PrEntry | undefined,
   fresh: PrInfo,
@@ -201,12 +204,10 @@ export interface ResolvedPr {
    * `wt.pr_state`, else `null`. May be `null` even when `known` — a
    * confirmed "there is no PR" — and may be a merged or closed PR. */
   info: PrInfo | null;
-  /** `info`'s details — only when `info` is still live (`isLivePr`). They
-   * always belong to `info` by construction, since one `gh pr view` produced
-   * both, but a title/body/review decision never stands beside a PR that is
-   * already resolved.
-   * `null` means "not available", which is also what a confirmed "no PR" and
-   * "not fetched yet" both look like here. */
+  /** `info`'s details — whenever the record is a real details answer
+   * (`detailsMatch`). A merged or closed PR keeps them too: the pane shows
+   * its history read-only. `null` means "not available", which is also what a
+   * confirmed "no PR" and "not fetched yet" both look like here. */
   details: PrDetails | null;
   /** Whether `info` is an answer rather than the absence of one: a live fetch
    * ran, or the poll knew. False only when nothing has been heard yet, so
@@ -254,18 +255,17 @@ export function hasDetails(read: PrRead | null): read is PrRead {
  * pane is still owed anything. Kept in one function so the two can't
  * disagree.
  *
- * The halves already belong together, so there is no number to compare. What
- * is left is whether the PR is still live: a merged or closed PR's
- * title/description/comments/review decision are what *drove* that outcome,
- * and hanging them beside "Merged" invites acting on a review decision for a
- * head commit GitHub has already merged. A status-only record has no details
- * to show yet. */
+ * The halves already belong together, so there is no number to compare. A
+ * status-only record has no details to show yet.
+ *
+ * A merged or closed PR keeps its details: the pane shows them as read-only
+ * history (description, timeline, outcome — never the live action chrome, see
+ * `PrPane`), and it is exactly when you want to look back at them. */
 function detailsMatch(
   read: PrRead | null,
 ): read is PrRead & { details: PrRead["details"] } {
   return (
     !!read &&
-    isLivePr(read.info) &&
     hasDetails(read) &&
     // Both halves come from one `gh pr view`, so this can only fail on a
     // record assembled by hand — but it is cheap, and it is the last guard
@@ -289,8 +289,10 @@ function detailsMatch(
  *   still counts as having a PR, so this is `true` — the PR tab can open from
  *   poll data alone, and its title/body/comments are worth reading then
  *   rather than waiting for `selectWorktree`'s live status fetch to land.
- * - a merged or closed PR needs no details either: `resolvePr` withholds
- *   them, and there is no verdict left to load — `false`.
+ * - a merged or closed PR is owed its history exactly once, like any other
+ *   version: once a details-capable sync has answered it (`pendingKey` is
+ *   `<number>:resolved`) this is `false`; until then (poll-only, or a
+ *   status-only record) it is `true` so the pane can show the timeline.
  *
  * `false` once any answer for this version of the PR has landed:
  * `PrEntry.pendingFor` records the versions a details-capable sync has
@@ -310,7 +312,7 @@ export function prDetailsMissing(
   const entry = prByWtId.get(prKey(wt));
   if (entry) {
     const read = entry.read;
-    if (!read || !isLivePr(read.info)) return false;
+    if (!read) return false;
     // This version of the PR has already been answered to a details-capable
     // caller, and asking again would only repeat it: the mark is written by a
     // sync that read the details (`syncPr`), so a record carrying it is
@@ -324,23 +326,41 @@ export function prDetailsMissing(
     // "no details to show" would never fire for the one form `syncPr` writes,
     // and `prDetailsMissing` would say "missing" forever — a permanent
     // "Loading…" in the pane plus one `gh pr view` every backoff window.
-    if (entry.pendingFor === detailsKey(read.info)) return false;
+    if (entry.pendingFor === pendingKey(read.info)) return false;
     return !detailsMatch(read);
   }
-  return isLivePr(wt.pr_state ?? null);
+  return wt.pr_state != null;
 }
 
-/** The `prDetailsParked` entry for one worktree — `<id>\0<detailsKey>`, so a
+/** The version a sync marks as answered in `PrEntry.pendingFor`, or
+ * `undefined` when no version should be marked.
+ *
+ * An open/draft PR is keyed by `detailsKey` (a reopen or a draft toggle is a
+ * new version). A merged/closed PR is immutable — its version is just its
+ * number (`resolved:`) — so its details are fetched exactly once and the mark
+ * stops `usePrChecksPolling` from ever re-asking. It also means a failed read
+ * for a settled PR parks its retry like any other failure (the hook's backoff
+ * is still bounded, and `syncPr` stores nothing on failure). */
+function pendingKey(info: PrInfo): string | undefined {
+  if (isLivePr(info)) return detailsKey(info);
+  // A settled PR only exists in the three-value `PrState` union, so this is
+  // always "merged" or "closed".
+  return `${info.number}:resolved`;
+}
+
+/** The `prDetailsParked` entry for one worktree — `<id>\0<version>`, so a
  * re-read that moves the PR's version (a reopen, `gh pr ready`) supersedes a
  * park recorded for the one before it. One definition, used by the poll that
  * writes the park and the pane that reads it, so the two can't key it
- * differently. `null` when the PR has no version to key on (resolved, or no
- * PR at all). */
+ * differently. `null` when there is no PR at all. A settled (merged/closed)
+ * PR is parked under its `pendingKey` (`<number>:resolved`): its details are
+ * fetched once like any other version, so a failed read of them is a real
+ * failure to report, not a version-less one. */
 export function prParkedKey(
   wt: Pick<Worktree, "project" | "feature">,
   info: PrInfo | null,
 ): string | null {
-  const key = info ? detailsKey(info) : undefined;
+  const key = info ? pendingKey(info) : undefined;
   return key === undefined ? null : `${prKey(wt)}\u0000${key}`;
 }
 
@@ -419,9 +439,9 @@ export function prDetailsFetching(
  * worktree with no record this app-run falls back to `wt.pr_state`.
  *
  * Details are exposed only when `detailsMatch(entry.read)` — the record was
- * read with them and the PR is still live — so a title/review
- * decision/comments never stand beside "Merged" as if still actionable.
- * Callers never decide this themselves.
+ * read with them. For a merged/closed PR they are history: the pane renders
+ * them read-only (outcome first, no Checks/Reviews verdicts, no actions);
+ * callers never decide this themselves.
  *
  * IMPORTANT: this returns a **fresh object every call**. Never call it inside
  * a zustand selector — zustand compares selector results with `Object.is`, so
@@ -457,8 +477,8 @@ export interface PrSyncResult {
    * call failed — in which case nothing at all was written. */
   info: PrInfo | null | undefined;
   /** Whether there is nothing left for a retrying caller (`usePrChecksPolling`)
-   * to do: usable details for a live `info`, or a resolved PR (merged/closed)
-   * that is owed none.
+   * to do: usable details for `info`, settled PRs included (their history is
+   * fetched once like any other version).
    *
    * `false` for "no PR", a status-only record, a status-only record whose
    * version was already answered, and a *failed* read — which is what callers
@@ -716,7 +736,7 @@ export function syncPr(
           const stored = store({ read: null });
           return { info: null, details: false, wantDetails, stored };
         }
-        const key = detailsKey(fresh.info);
+        const key = pendingKey(fresh.info);
         const cached = cachedEntry();
         // A status-only caller doesn't own the details half, so the record
         // keeps the details already stored when they still describe *this*
@@ -727,10 +747,20 @@ export function syncPr(
         // answer says. A push is deliberately not a new version (see
         // `detailsKey`), and the verdict it might change travels with the
         // status half, which this read just fetched.
+        //
+        // A merged/closed PR has no `detailsKey` (it is immutable, not
+        // versioned), but a status-only read of it can still have arrived
+        // without details (`gh` status fields only). When the cached record
+        // already holds this same PR's history, keep it rather than blanking
+        // a timeline the pane is showing with a placeholder status record.
+        const settledSame =
+          !isLivePr(fresh.info) &&
+          cached?.read?.info.number === fresh.info.number &&
+          detailsMatch(cached?.read ?? null);
         const kept: PrRead | undefined =
           !wantDetails &&
           hasDetails(cached?.read ?? null) &&
-          detailsAreCurrent(cached, fresh.info)
+          (detailsAreCurrent(cached, fresh.info) || settledSame)
             ? (cached?.read ?? undefined)
             : undefined;
         // `kept` re-pairs the fresh status with the retained body/comments, so
@@ -755,8 +785,20 @@ export function syncPr(
         // is still the right mark for `fresh` when the other three fields
         // match; `detailsAreCurrent` has established exactly that.
         //
-        // A resolved (merged/closed) PR has no `key`, so neither write applies;
-        // it is owed no details either way (`prDetailsMissing` short-circuits).
+        // A merged/closed PR's key is `<number>:resolved` (`pendingKey`), so a
+        // details-capable read marks it answered exactly like an open PR: its
+        // history is fetched once and the mark stops the poll re-asking.
+        //
+        // A status-only read keeps the mark only alongside the details it also
+        // kept (`kept`). It carries the details the cached record's history was
+        // read under — even a status-only `gh` read of this branch carries
+        // them (the backend's view asks for the full field set), so a record
+        // with details is not blanked by a placeholder and the mark can stay.
+        // On a record with no details to keep, the status-only answer may be
+        // the backend's real details (stored, ready for the tab) or the blank
+        // placeholder (stores nothing to show), and in neither case is this
+        // version *answered for the poll*: the mark stays off so the polling
+        // hook still fetches details when it wants them.
         const pendingFor = wantDetails
           ? key
           : kept
@@ -764,10 +806,8 @@ export function syncPr(
             : undefined;
         // A record that only answered the status has nothing to *show*, so
         // it is not "done" for a retrying caller; `prDetailsMissing` decides
-        // from the mark above whether asking again is worth it. A resolved
-        // (merged/closed) PR is owed nothing at all: there is no verdict left
-        // to load, and `resolvePr` withholds whatever was read for it.
-        const settled = detailsMatch(read) || !isLivePr(fresh.info);
+        // from the mark above whether asking again is worth it.
+        const settled = detailsMatch(read);
         const stored = store({ read, pendingFor });
         return { info: read.info, details: settled, wantDetails, stored };
       },
