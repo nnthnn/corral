@@ -28,9 +28,8 @@ import { agentButtonLabel, startAgent, stopAgent } from "../lib/agent-actions";
 import { loadAll } from "../lib/data";
 import { openIn, openWithTargets } from "../lib/open-with";
 import { addProject, openNewProjectDialog } from "../lib/projects";
-import { invoke } from "../lib/tauri";
+import { stopRun } from "../lib/run";
 import { useTicketSource } from "../lib/tickets";
-import { showError } from "../lib/toasts";
 import { openDeleteDialog, togglePin } from "../lib/worktrees";
 import { currentWt, useStore, visibleWorktreeIds } from "../store";
 import type { Worktree } from "../types";
@@ -161,10 +160,7 @@ function worktreeActions(
         key: "stop-run",
         label: "Stop run",
         Icon: Square,
-        run: () =>
-          invoke("stop_run", { key: id }).catch((err) =>
-            showError({ title: "Run didn't stop", subject: id, output: err }),
-          ),
+        run: () => stopRun(id),
       });
     }
   }

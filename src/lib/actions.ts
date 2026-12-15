@@ -354,6 +354,7 @@ function finishRowExit(id: string, flash: boolean): void {
     fileTree: withoutKeyPrefix(s.fileTree, `${id}:`),
     expandedDirs: withoutMemberPrefix(s.expandedDirs, `${id}:`),
     closedChangeDirs: withoutKey(s.closedChangeDirs, id),
+    paneErrors: withoutKey(s.paneErrors, id),
   });
 
   // Last-resort focus fix: `removeWorktree` moved it already, and an exiting
@@ -403,6 +404,15 @@ export function moveWorktreeState(from: string, to: string): void {
   }
   // Overwriting `to` is safe: the backend refuses a rename onto a live
   // worktree, and a removed one's entry went in `finishRowExit`.
+  const paneErrors = useStore.getState().paneErrors.get(from);
+  if (paneErrors) {
+    useStore.setState((s) => {
+      const next = new Map(s.paneErrors);
+      next.delete(from);
+      next.set(to, paneErrors);
+      return { paneErrors: next };
+    });
+  }
   const closed = useStore.getState().closedChangeDirs.get(from);
   if (closed) {
     useStore.setState((s) => {

@@ -1,10 +1,6 @@
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
-  ChevronDown,
-  ChevronRight,
   CircleCheck,
   CircleX,
-  Copy,
   Info,
   type LucideIcon,
   TriangleAlert,
@@ -22,6 +18,7 @@ import {
 } from "../lib/toasts";
 import { type Toast, type ToastKind, useStore } from "../store";
 import { Button } from "./Button";
+import { DetailsToggle, ErrorOutput } from "./ErrorDetails";
 import { Tooltip } from "./Tooltip";
 
 const KIND: Record<ToastKind, { icon: LucideIcon; tone: string }> = {
@@ -165,7 +162,9 @@ function ToastCard({ toast: t }: { toast: Toast }) {
               {t.detail}
             </div>
           )}
-          {t.output && showOutput && <Output text={t.output} />}
+          {t.output && showOutput && (
+            <ErrorOutput text={t.output} className="mt-2" />
+          )}
           {(t.action || t.output) && (
             <div className="mt-2 flex items-center gap-3">
               {t.action && (
@@ -180,19 +179,10 @@ function ToastCard({ toast: t }: { toast: Toast }) {
                 </Button>
               )}
               {t.output && (
-                <button
-                  type="button"
-                  aria-expanded={showOutput}
-                  className="inline-flex items-center gap-0.5 text-[12.5px] text-muted hover:text-text"
-                  onClick={() => setShowOutput(!showOutput)}
-                >
-                  {showOutput ? (
-                    <ChevronDown size={12} aria-hidden />
-                  ) : (
-                    <ChevronRight size={12} aria-hidden />
-                  )}
-                  {showOutput ? "Hide details" : "Show details"}
-                </button>
+                <DetailsToggle
+                  open={showOutput}
+                  onToggle={() => setShowOutput(!showOutput)}
+                />
               )}
             </div>
           )}
@@ -218,38 +208,6 @@ function ToastCard({ toast: t }: { toast: Toast }) {
           style={{ animationDuration: `${ms}ms` }}
         />
       )}
-    </div>
-  );
-}
-
-function Output({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const t = window.setTimeout(() => setCopied(false), 1500);
-    return () => window.clearTimeout(t);
-  }, [copied]);
-  return (
-    <div className="relative mt-2 rounded-sm border border-border bg-bg">
-      <pre className="max-h-40 overflow-auto py-2 pl-2.5 pr-8 font-mono text-[11.5px] leading-normal text-muted whitespace-pre-wrap [overflow-wrap:anywhere]">
-        {text}
-      </pre>
-      <Tooltip label={copied ? "Copied" : "Copy"}>
-        <Button
-          variant="ghost"
-          square
-          className="absolute top-1 right-1 size-5 p-0 text-muted"
-          aria-label="Copy details"
-          onClick={() => {
-            writeText(text).then(
-              () => setCopied(true),
-              () => {},
-            );
-          }}
-        >
-          <Copy size={12} />
-        </Button>
-      </Tooltip>
     </div>
   );
 }

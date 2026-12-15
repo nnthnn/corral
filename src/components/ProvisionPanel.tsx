@@ -12,6 +12,12 @@ import {
   outcomeUnknown,
   reconcileReattach,
 } from "../lib/output-buffer";
+import {
+  clearPaneError,
+  reportPaneError,
+  usePaneError,
+} from "../lib/pane-errors";
+import { missingLogDetail } from "../lib/run";
 import { invoke } from "../lib/tauri";
 import {
   applyTerminalFont,
@@ -19,19 +25,50 @@ import {
   createLinkedTerminal,
   resolveTerminalFontFamily,
 } from "../lib/terminal";
-import { showError } from "../lib/toasts";
 import { openProjectSettingsDialog } from "../lib/worktrees";
 import { THEME } from "../session";
-import { useStore } from "../store";
+import { type PaneError, useStore } from "../store";
 import type { Worktree } from "../types";
 import { wtId } from "../utils";
 import { Button } from "./Button";
+import { PaneErrorBanner, PaneErrorFill } from "./PaneError";
 import {
   PANE_BUTTON,
   PaneState,
   type PaneTone,
   PaneToolbar,
 } from "./PaneToolbar";
+
+/** Fetch `id`'s retained setup output when the store's entry is missing or
+ * may be stale (see the reattach effect's comment), and report a failure in
+ * the Setup pane. Module-level, so the pane's retry runs the same code as
+ * the mount. */
+function loadSetupOutput(id: string): void {
+  const before = useStore.getState().provisioning.get(id);
+  const needsFetch = !before || before.running || before.exit_code === null;
+  if (!needsFetch) return;
+  invoke("get_provision_output", { key: id })
+    .then((wire) => {
+      const next = reconcileReattach(
+        before,
+        useStore.getState().provisioning.get(id),
+        decodeSnapshot(wire),
+        MAX_PROVISION_OUTPUT_BYTES,
+      );
+      if (!next) return;
+      const provisioning = new Map(useStore.getState().provisioning);
+      provisioning.set(id, next);
+      useStore.setState({ provisioning });
+    })
+    .catch((err) =>
+      reportPaneError("setup", id, {
+        title: "Setup output didn't load",
+        detail: missingLogDetail("Setup", before),
+        output: err,
+        retry: "reload",
+      }),
+    );
+}
 
 /** The Setup tab's content for the currently selected worktree — a read-only
  * xterm.js terminal streaming the worktree's post-create setup command (e.g.
@@ -48,6 +85,7 @@ import {
 export function ProvisionPanel({ wt }: { wt: Worktree }) {
   const id = wtId(wt);
   const state = useStore((s) => s.provisioning.get(id));
+  const paneError = usePaneError("setup", id);
   const fontFamily = useStore((s) => s.settings.terminal_font_family);
   const fontSize = useStore((s) => s.settings.terminal_font_size);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -87,30 +125,7 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     // `reconcileReattach` drops the snapshot in that case. The snapshot's
     // output is base64 (see `decodeSnapshot`): the backend retains up to
     // 32 MB, which as JSON numbers would be a several-hundred-MB parse here.
-    const before = useStore.getState().provisioning.get(id);
-    const needsFetch = !before || before.running || before.exit_code === null;
-    if (needsFetch) {
-      invoke("get_provision_output", { key: id })
-        .then((wire) => {
-          const next = reconcileReattach(
-            before,
-            useStore.getState().provisioning.get(id),
-            decodeSnapshot(wire),
-            MAX_PROVISION_OUTPUT_BYTES,
-          );
-          if (!next) return;
-          const provisioning = new Map(useStore.getState().provisioning);
-          provisioning.set(id, next);
-          useStore.setState({ provisioning });
-        })
-        .catch((err) =>
-          showError({
-            title: "Setup output didn't load",
-            subject: id,
-            output: err,
-          }),
-        );
-    }
+    loadSetupOutput(id);
   }, [id]);
 
   // Create the terminal (once per worktree id) and write any newly-arrived
@@ -239,6 +254,7 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
   }
 
   async function handleRerun() {
+    clearPaneError("setup", id);
     resetLog();
     const provisioning = new Map(useStore.getState().provisioning);
     provisioning.set(id, {
@@ -260,15 +276,42 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
         exit_code: null,
       });
       useStore.setState({ provisioning: rolledBack });
-      showError({ title: "Setup didn't restart", subject: id, output: err });
+      reportPaneError("setup", id, {
+        title: "Setup didn't start",
+        output: err,
+        retry: "restart",
+      });
     }
   }
 
   async function handleStop() {
+    clearPaneError("setup", id);
     try {
       await invoke("stop_provision", { key: id });
     } catch (err) {
-      showError({ title: "Setup didn't stop", subject: id, output: err });
+      reportPaneError("setup", id, {
+        title: "Setup didn't stop",
+        detail: "It's still running.",
+        output: err,
+        retry: "stop",
+      });
+    }
+  }
+
+  /** The banner's retry, matched to what failed; resolved at render. */
+  function retry(error: PaneError): (() => void) | undefined {
+    switch (error.retry) {
+      case "restart":
+        return () => void handleRerun();
+      case "stop":
+        return () => void handleStop();
+      case "reload":
+        return () => {
+          clearPaneError("setup", id);
+          loadSetupOutput(id);
+        };
+      default:
+        return undefined;
     }
   }
 
@@ -298,7 +341,10 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
     };
   }, [hasCommand, wt.project, settingsOpenFor]);
 
-  const { tone, text: title } = setupState(hasCommand, state);
+  const { tone, text: title } =
+    paneError?.retry === "restart" && !state?.running
+      ? { tone: "failed" as const, text: "Setup didn't start" }
+      : setupState(hasCommand, state);
   // Never run, or it failed: running it is the thing to do, so it's the
   // pane's primary action. After a clean run it steps back to an outline.
   const runIsPrimary = !state || tone === "failed";
@@ -349,7 +395,22 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
           </>
         )}
       </PaneToolbar>
+      {paneError && paneError.retry !== "reload" && (
+        <PaneErrorBanner
+          error={paneError}
+          onRetry={retry(paneError)}
+          retryLabel={paneError.retry === "stop" ? "Stop again" : undefined}
+          onDismiss={() => clearPaneError("setup", id)}
+        />
+      )}
       <div ref={scrollerRef} className="log-scroll relative flex-1 min-h-0">
+        {paneError?.retry === "reload" && (
+          <PaneErrorFill
+            error={paneError}
+            onRetry={retry(paneError)}
+            onDismiss={() => clearPaneError("setup", id)}
+          />
+        )}
         <div
           ref={containerRef}
           data-testid="provision-terminal"

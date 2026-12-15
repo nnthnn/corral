@@ -9,6 +9,8 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OutputEntry } from "../lib/output-buffer";
+import { reportPaneError } from "../lib/pane-errors";
+import { stopRun } from "../lib/run";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { RunPanel } from "./RunPanel";
@@ -408,6 +410,72 @@ describe("RunPanel", () => {
       ]),
     });
   }
+
+  it("shows a failed start in the pane, and retries the same command", async () => {
+    useStore.setState({ selectedId: "corral/weeding", activeTab: "run" });
+    let fail = true;
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "resolve_run_command"
+        ? Promise.resolve("pnpm dev")
+        : cmd === "start_run" && fail
+          ? Promise.reject(new Error("boom"))
+          : Promise.resolve(null),
+    );
+    render(<RunPanel wt={wt} />);
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText("e.g. pnpm dev")).toHaveValue(
+        "pnpm dev",
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+
+    const banner = await screen.findByRole("alert");
+    expect(banner).toHaveTextContent("Run didn't start");
+    expect(screen.getByText("Didn't start")).toBeInTheDocument();
+    // In view, so no toast on top of it.
+    expect(useStore.getState().toasts).toEqual([]);
+
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(
+      vi.mocked(invoke).mock.calls.filter(([c]) => c === "start_run"),
+    ).toEqual([
+      [
+        "start_run",
+        { project: "corral", feature: "weeding", command: "pnpm dev" },
+      ],
+      [
+        "start_run",
+        { project: "corral", feature: "weeding", command: "pnpm dev" },
+      ],
+    ]);
+  });
+
+  it("toasts a failure in a Run pane that isn't on screen, with a way back", async () => {
+    useStore.setState({ selectedId: "corral/weeding", activeTab: "agent" });
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "stop_run"
+        ? Promise.reject(new Error("busy"))
+        : Promise.resolve(null),
+    );
+    await stopRun("corral/weeding");
+    const [toast] = useStore.getState().toasts;
+    expect(toast).toMatchObject({
+      title: "Run didn't stop",
+      subject: "corral/weeding",
+      output: "busy",
+    });
+    expect(
+      useStore.getState().paneErrors.get("corral/weeding")?.run,
+    ).toMatchObject({
+      title: "Run didn't stop",
+      retry: "stop",
+    });
+    toast.action?.run();
+    expect(useStore.getState().activeTab).toBe("run");
+  });
 
   it("shows an error toast when starting fails", async () => {
     vi.mocked(invoke).mockImplementation((cmd) =>
@@ -863,6 +931,47 @@ describe("RunPanel", () => {
     expect(log).not.toBeNull();
     expect(log?.contains(dev)).toBe(false);
     expect(log).toHaveAttribute("inert");
+  });
+
+  it("shows a failed output load instead of the recipes covering it", async () => {
+    useStore.setState({ selectedId: "corral/weeding", activeTab: "run" });
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "resolve_run_command") return Promise.resolve("");
+      if (cmd === "get_run_output") return Promise.reject(new Error("gone"));
+      if (cmd === "list_run_targets") {
+        return Promise.resolve({
+          source: "just",
+          targets: [
+            {
+              label: "dev",
+              command: "just dev",
+              doc: null,
+              required_params: [],
+            },
+          ],
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+    render(<RunPanel wt={wt} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Run output didn't load",
+    );
+    // Targets still load, as the chip row, not the full-pane list.
+    await screen.findByRole("button", { name: "dev" });
+    expect(screen.queryByText(/Recipes from/)).toBeNull();
+    expect(screen.queryByText(/Nothing running yet/)).toBeNull();
+  });
+
+  it("clears the pane's error when a stop from anywhere succeeds", async () => {
+    useStore.setState({ selectedId: "corral/weeding", activeTab: "agent" });
+    reportPaneError("run", "corral/weeding", {
+      title: "Run didn't start",
+      retry: "start",
+    });
+    vi.mocked(invoke).mockResolvedValue(undefined);
+    await stopRun("corral/weeding");
+    expect(useStore.getState().paneErrors.has("corral/weeding")).toBe(false);
   });
 
   it("lists run targets and runs one on click", async () => {
