@@ -7,12 +7,14 @@ import {
   Plus,
   TriangleAlert,
 } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import buckBodyFront from "../assets/buck/buck-body-front.png";
 import buckIcon from "../assets/buck/buck-icon.png";
 import { selectWorktree } from "../lib/actions";
 import {
   greeting,
   type HomeItem,
+  type HomeState,
   homeSections,
   type NeedReason,
 } from "../lib/home";
@@ -24,24 +26,32 @@ import { Button } from "./Button";
 import { AgentStateMark } from "./WorktreeRow";
 
 /** What the main pane shows with no worktree selected: what needs you,
- * what's working, and what you were last on, each row opening its worktree.
+ * what's running, and what you were last on, each row opening its worktree.
  * With no worktrees yet it's the first-launch steps instead. */
 export function Home() {
-  // Subscribed for re-renders only; `homeSections` reads the same state.
-  // (It builds fresh arrays, so it can't be a selector itself.)
-  const worktrees = useStore((s) => s.worktrees);
+  // Exactly the slices `homeSections` reads, compared field by field, so a
+  // change to any of them (and only them) re-renders the screen.
+  const state: HomeState = useStore(
+    useShallow((s) => ({
+      worktrees: s.worktrees,
+      sessions: s.sessions,
+      prByWtId: s.prByWtId,
+      checksByWtId: s.checksByWtId,
+      justMergedIds: s.justMergedIds,
+      selectedId: s.selectedId,
+      acknowledgedWaiting: s.acknowledgedWaiting,
+      seenCheckFailures: s.seenCheckFailures,
+    })),
+  );
   const projects = useStore((s) => s.projects);
-  useStore((s) => s.sessions);
-  useStore((s) => s.prByWtId);
-  useStore((s) => s.checksByWtId);
-  useStore((s) => s.justMergedIds);
+  const { worktrees } = state;
 
   if (worktrees.length === 0)
     return <FirstLaunch hasProject={projects.length > 0} />;
 
-  const { needs, working, recent } = homeSections(useStore.getState());
+  const { needs, running, recent } = homeSections(state);
   const counts = [
-    working.length > 0 && `${working.length} working`,
+    running.length > 0 && `${running.length} running`,
     needs.length > 0 &&
       `${needs.length} need${needs.length === 1 ? "s" : ""} you`,
     `${worktrees.length} worktree${worktrees.length === 1 ? "" : "s"} in ${projects.length} project${projects.length === 1 ? "" : "s"}`,
@@ -77,15 +87,21 @@ export function Home() {
             ))}
           </Section>
         )}
-        {working.length > 0 && (
-          <Section title="Working" count={working.length}>
-            {working.map((item) => (
+        {running.length > 0 && (
+          <Section title="Running" count={running.length}>
+            {running.map((item) => (
               <ItemRow
                 key={item.id}
                 item={item}
-                mark={<AgentStateMark mark="working" />}
-                state="Working"
-                stateClass="text-success"
+                mark={
+                  <AgentStateMark
+                    mark={item.seenWaiting ? "waiting" : "working"}
+                  />
+                }
+                // Waiting, but you've opened it since it asked: it's still
+                // waiting, it just isn't news.
+                state={item.seenWaiting ? "Waiting, seen" : "Working"}
+                stateClass={item.seenWaiting ? "text-muted" : "text-success"}
                 line={
                   item.summary ||
                   item.wt.status?.last_commit_message ||
@@ -95,9 +111,9 @@ export function Home() {
             ))}
           </Section>
         )}
-        {needs.length === 0 && working.length === 0 && (
+        {needs.length === 0 && running.length === 0 && (
           <p className="m-0 rounded-md border border-border bg-surface px-4 py-3 text-sub text-muted">
-            Nothing needs you, and no agent is working. Pick a worktree, or
+            Nothing needs you, and no agent is running. Pick a worktree, or
             start a new one.
           </p>
         )}
@@ -206,7 +222,7 @@ const REASON_STATE: Record<NeedReason, { text: string; cls: string }> = {
   exited: { text: "Agent exited", cls: "text-danger" },
   checks: { text: "Checks failed", cls: "text-danger" },
   conflict: { text: "Conflicts", cls: "text-danger" },
-  broken: { text: "Broken", cls: "text-muted" },
+  broken: { text: "Broken", cls: "text-danger" },
 };
 
 function NeedRow({ item }: { item: HomeItem }) {
@@ -217,11 +233,7 @@ function NeedRow({ item }: { item: HomeItem }) {
     ) : first === "exited" || first === "checks" ? (
       <CircleX size={14} className="text-danger" aria-hidden />
     ) : (
-      <TriangleAlert
-        size={14}
-        className={first === "broken" ? "text-muted" : "text-danger"}
-        aria-hidden
-      />
+      <TriangleAlert size={14} className="text-danger" aria-hidden />
     );
   // A waiting agent's own last message says what it wants; the other
   // reasons follow it.

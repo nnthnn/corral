@@ -4,6 +4,7 @@ import { adjacentWorktreeId, insertWorktree, wtId } from "../utils";
 import { loadChanges } from "./changes";
 import { forgetChecksState, moveChecksState } from "./checks";
 import { refreshGithubCapability } from "./github";
+import { markChecksSeen } from "./home";
 import { resetAlertLatch } from "./notifications";
 import { forgetPrState, movePrState } from "./pr";
 import { refreshReviewFindings } from "./review";
@@ -49,6 +50,11 @@ export function syncSelectedWorktree(id: string): void {
 }
 
 export function selectWorktree(id: string): void {
+  // Both the worktree you're leaving and the one you're opening: you've
+  // seen any failed checks on either, so the home screen can let them go.
+  const leaving = useStore.getState().selectedId;
+  if (leaving) markChecksSeen(leaving);
+  markChecksSeen(id);
   const s = useStore.getState();
   const unreadOutput = new Set(s.unreadOutput);
   unreadOutput.delete(id);
@@ -81,6 +87,8 @@ export function selectWorktree(id: string): void {
 }
 
 export function clearSelection(): void {
+  const leaving = useStore.getState().selectedId;
+  if (leaving) markChecksSeen(leaving);
   useStore.setState({
     selectedId: null,
     fileTab: null,
@@ -340,6 +348,7 @@ function finishRowExit(id: string, flash: boolean): void {
     sessions: withoutKey(s.sessions, id),
     unreadOutput: withoutMember(s.unreadOutput, id),
     acknowledgedWaiting: withoutMember(s.acknowledgedWaiting, id),
+    seenCheckFailures: withoutKey(s.seenCheckFailures, id),
     notifiedWaiting: withoutMember(s.notifiedWaiting, id),
     alertedWorktrees: withoutMember(s.alertedWorktrees, id),
     justMergedIds: withoutMember(s.justMergedIds, id),
@@ -408,6 +417,15 @@ export function moveWorktreeState(from: string, to: string): void {
   }
   // Overwriting `to` is safe: the backend refuses a rename onto a live
   // worktree, and a removed one's entry went in `finishRowExit`.
+  const seen = useStore.getState().seenCheckFailures.get(from);
+  if (seen) {
+    useStore.setState((s) => {
+      const next = new Map(s.seenCheckFailures);
+      next.delete(from);
+      next.set(to, seen);
+      return { seenCheckFailures: next };
+    });
+  }
   const paneErrors = useStore.getState().paneErrors.get(from);
   if (paneErrors) {
     useStore.setState((s) => {

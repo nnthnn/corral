@@ -1,5 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
 import type { GitStatus, Worktree } from "../types";
@@ -81,19 +81,52 @@ describe("Home", () => {
     });
     render(<Home />);
     expect(
-      screen.getByText("1 working · 1 needs you · 3 worktrees in 1 project"),
+      screen.getByText("1 running · 1 needs you · 3 worktrees in 1 project"),
     ).toBeInTheDocument();
     const needs = screen.getByRole("region", { name: "Needs you" });
     expect(needs).toHaveTextContent("waits");
     expect(needs).toHaveTextContent("“Regenerate the sheets too?”");
-    const working = screen.getByRole("region", { name: "Working" });
-    expect(working).toHaveTextContent("busy");
-    expect(working).toHaveTextContent("Add print sizes");
+    const running = screen.getByRole("region", { name: "Running" });
+    expect(running).toHaveTextContent("busy");
+    expect(running).toHaveTextContent("Add print sizes");
     const recent = screen.getByRole("region", { name: "Recent" });
     expect(recent).toHaveTextContent("No PR · 3 commits");
 
     fireEvent.click(within(recent).getByRole("button", { name: /quiet/ }));
     expect(useStore.getState().selectedId).toBe("corral/quiet");
+  });
+
+  it("opens a Needs you row, which then stops needing you", () => {
+    useStore.setState({
+      projects: ["corral"],
+      worktrees: [wt("waits")],
+      sessions: new Map([
+        [
+          "corral/waits",
+          {
+            id: "corral/waits",
+            project: "corral",
+            feature: "waits",
+            running: true,
+            exit_code: null,
+            killed: false,
+            waiting: true,
+            last_summary: null,
+          },
+        ],
+      ]),
+    });
+    render(<Home />);
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    fireEvent.click(within(needs).getByRole("button", { name: /waits/ }));
+    expect(useStore.getState().selectedId).toBe("corral/waits");
+
+    // Back on the home screen, it's still waiting but no longer news.
+    act(() => useStore.setState({ selectedId: null }));
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Running" })).toHaveTextContent(
+      "Waiting, seen",
+    );
   });
 
   it("says when nothing needs you", () => {
@@ -118,5 +151,7 @@ describe("Home", () => {
       "Make a worktree",
     );
     expect(screen.getByLabelText("Done")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /New worktree/ }));
+    expect(useStore.getState().worktreeNudgeTarget).toBe("corral");
   });
 });

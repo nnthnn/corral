@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { SessionInfo } from "../session";
 import { useStore } from "../store";
 import type { GitStatus, Worktree } from "../types";
+import { selectWorktree } from "./actions";
 import { greeting, homeSections, RECENT_LIMIT } from "./home";
 
 function status(over: Partial<GitStatus> = {}): GitStatus {
@@ -94,7 +95,7 @@ describe("homeSections", () => {
         ],
       ]),
     });
-    const { needs, working, recent } = sections();
+    const { needs, running, recent } = sections();
     expect(Object.fromEntries(needs.map((n) => [n.id, n.reasons]))).toEqual({
       "corral/waits": ["waiting"],
       "corral/crashed": ["exited"],
@@ -105,11 +106,11 @@ describe("homeSections", () => {
     expect(needs.find((n) => n.id === "corral/waits")?.summary).toBe(
       "Ship it?",
     );
-    expect(working).toEqual([]);
+    expect(running).toEqual([]);
     expect(ids(recent)).toEqual(["corral/quiet"]);
   });
 
-  it("puts a working agent in Working, unless something else needs you", () => {
+  it("puts a working agent in Running, unless something else needs you", () => {
     useStore.setState({
       worktrees: [
         wt("busy"),
@@ -122,8 +123,8 @@ describe("homeSections", () => {
         ["corral/busy-conflicts", session("busy-conflicts", {})],
       ]),
     });
-    const { needs, working } = sections();
-    expect(ids(working)).toEqual(["corral/busy"]);
+    const { needs, running } = sections();
+    expect(ids(running)).toEqual(["corral/busy"]);
     expect(ids(needs)).toEqual(["corral/busy-conflicts"]);
   });
 
@@ -151,6 +152,121 @@ describe("homeSections", () => {
       ],
     });
     expect(sections().needs).toEqual([]);
+  });
+});
+
+describe("homeSections, as the sidebar sees attention", () => {
+  const waiting = () =>
+    useStore.setState({
+      worktrees: [wt("waits")],
+      sessions: new Map([
+        ["corral/waits", session("waits", { waiting: true })],
+      ]),
+    });
+
+  it("moves a waiting agent you've opened to Running, marked seen", () => {
+    waiting();
+    useStore.setState({ acknowledgedWaiting: new Set(["corral/waits"]) });
+    const { needs, running } = sections();
+    expect(needs).toEqual([]);
+    expect(running).toEqual([
+      expect.objectContaining({ id: "corral/waits", seenWaiting: true }),
+    ]);
+  });
+
+  it("doesn't list the selected worktree's waiting agent as needing you", () => {
+    waiting();
+    useStore.setState({ selectedId: "corral/waits" });
+    expect(sections().needs).toEqual([]);
+  });
+
+  it("keeps a clean exit out of Needs you", () => {
+    useStore.setState({
+      worktrees: [wt("finished")],
+      sessions: new Map([
+        [
+          "corral/finished",
+          session("finished", { running: false, exit_code: 0 }),
+        ],
+      ]),
+    });
+    const { needs, recent } = sections();
+    expect(needs).toEqual([]);
+    expect(ids(recent)).toEqual(["corral/finished"]);
+  });
+
+  it("drops a merged worktree's conflict when GitHub says it's merged", () => {
+    useStore.setState({
+      worktrees: [
+        wt("merged", {
+          status: status({ conflicts_with_base: true, has_remote: true }),
+          pr_state: {
+            number: 3,
+            url: "",
+            state: "merged",
+            is_draft: false,
+            version: null,
+            review_decision: "",
+          },
+        }),
+      ],
+    });
+    expect(sections().needs).toEqual([]);
+  });
+});
+
+describe("homeSections, failed checks", () => {
+  const failing = (version: string, failed = 1) =>
+    wt("failing", {
+      pr_state: {
+        number: 7,
+        url: "",
+        state: "open",
+        is_draft: false,
+        version,
+        review_decision: "",
+      },
+      pr_checks: { total: 3, pending: 0, failed },
+    });
+
+  it("stop needing you once opened, until the checks change", () => {
+    useStore.setState({ worktrees: [failing("abc")] });
+    expect(ids(sections().needs)).toEqual(["corral/failing"]);
+
+    selectWorktree("corral/failing");
+    useStore.setState({ selectedId: null });
+    expect(sections().needs).toEqual([]);
+    expect(ids(sections().recent)).toEqual(["corral/failing"]);
+
+    // A push with new failures is news again.
+    useStore.setState({ worktrees: [failing("def")] });
+    expect(ids(sections().needs)).toEqual(["corral/failing"]);
+  });
+});
+
+describe("homeSections, order", () => {
+  it("ranks Needs you by its most urgent reason, then by newest", () => {
+    useStore.setState({
+      worktrees: [
+        wt("conflicts-new", {
+          status: status({ conflicts_with_base: true, last_commit_time: 900 }),
+        }),
+        wt("conflicts-old", {
+          status: status({ conflicts_with_base: true, last_commit_time: 100 }),
+        }),
+        wt("broken", { status: null, status_error: "gone" }),
+        wt("waits", { status: status({ last_commit_time: 1 }) }),
+      ],
+      sessions: new Map([
+        ["corral/waits", session("waits", { waiting: true })],
+      ]),
+    });
+    expect(ids(sections().needs)).toEqual([
+      "corral/waits",
+      "corral/broken",
+      "corral/conflicts-new",
+      "corral/conflicts-old",
+    ]);
   });
 });
 

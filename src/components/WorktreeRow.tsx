@@ -18,12 +18,9 @@ import { sessionStatus, useStore, wantsAttention } from "../store";
 import type { ChecksSummary, Worktree } from "../types";
 import {
   type AgentMark,
-  agentMark,
-  isMergeComplete,
   type RowPrMark,
-  rowDiff,
-  rowPrMark,
   shortcutLabel,
+  worktreeMarks,
   worktreeTitle,
   wtId,
 } from "../utils";
@@ -131,35 +128,24 @@ export function useWorktreeMarks(wt: Worktree) {
   const prByWtId = useStore((s) => s.prByWtId);
   const prInfo = resolvePr(wt, prByWtId).info;
   const justMerged = useStore((s) => s.justMergedIds.has(id));
-  const mergeComplete = isMergeComplete(wt.status, prInfo, justMerged);
   const sessionLabel = useStore((s) => sessionStatus(s, id)?.label);
   const sessionCls = useStore((s) => sessionStatus(s, id)?.cls);
-  const agent = agentMark(
-    sessionCls && sessionLabel
-      ? { cls: sessionCls, label: sessionLabel }
-      : null,
-    wt.has_resumable_session,
-  );
   const liveChecks = useStore((s) => s.checksByWtId.get(id));
   const checks: ChecksSummary | null = liveChecks
     ? summarizeChecks(liveChecks)
     : (wt.pr_checks ?? null);
-  const prMark = rowPrMark(prInfo, checks, mergeComplete);
-  return {
-    agent,
-    /** `sessionStatus`'s label for an error exit, as the mark's title. */
-    exitLabel:
-      agent === "exited" && sessionLabel ? `Agent ${sessionLabel}` : undefined,
-    mergeComplete,
-    prMark,
-    // No PR: the line counts, quietly, so unpushed work still shows.
-    diff: prMark ? null : rowDiff(wt.status),
-    // A `null` status reads as broken, as it always has in the sidebar
-    // (`deriveLifecycleState`'s "broken"; see `isUnregistered` for the
-    // stricter test other surfaces use): say so where the PR would be.
-    broken: wt.status === null,
-    conflict: !mergeComplete && !!wt.status?.conflicts_with_base,
-  };
+  // Primitive selectors above (a fresh object would re-render on every store
+  // write); the derivation itself is shared with the home screen.
+  return worktreeMarks({
+    wt,
+    prInfo,
+    checks,
+    justMerged,
+    session:
+      sessionCls && sessionLabel
+        ? { cls: sessionCls, label: sessionLabel }
+        : null,
+  });
 }
 
 /** The right-hand state of a row: broken, else the PR, else line counts. */

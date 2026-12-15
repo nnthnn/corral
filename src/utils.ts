@@ -573,6 +573,40 @@ export function rowPrMark(
   return { number, tone: "open" };
 }
 
+/** What a worktree's marks say, from already-read inputs: its agent, its PR
+ * (or, without one, its line counts), whether it's broken or would
+ * conflict. The single derivation behind the sidebar row and command palette
+ * (`useWorktreeMarks`) and the home screen (`homeSections`), so they can't
+ * disagree about a worktree's state. */
+export function worktreeMarks(input: {
+  wt: Worktree;
+  prInfo: PrInfo | null;
+  checks: ChecksSummary | null;
+  justMerged: boolean;
+  /** `sessionStatus` for the worktree. */
+  session: { cls: string; label: string } | null;
+}) {
+  const { wt, prInfo, checks, justMerged, session } = input;
+  const mergeComplete = isMergeComplete(wt.status, prInfo, justMerged);
+  const agent = agentMark(session, wt.has_resumable_session);
+  const prMark = rowPrMark(prInfo, checks, mergeComplete);
+  return {
+    agent,
+    /** `sessionStatus`'s label for an error exit, as the mark's title. */
+    exitLabel:
+      agent === "exited" && session ? `Agent ${session.label}` : undefined,
+    mergeComplete,
+    prMark,
+    // No PR: the line counts, quietly, so unpushed work still shows.
+    diff: prMark ? null : rowDiff(wt.status),
+    // A `null` status reads as broken, as it always has in the sidebar
+    // (`deriveLifecycleState`'s "broken"; see `isUnregistered` for the
+    // stricter test other surfaces use): say so where the PR would be.
+    broken: wt.status === null,
+    conflict: !mergeComplete && !!wt.status?.conflicts_with_base,
+  };
+}
+
 /** A global shortcut as the platform writes it: `⌘1` on macOS, `Ctrl+1`
  * elsewhere (`useGlobalShortcuts` takes either modifier). */
 export function shortcutLabel(key: string): string {
