@@ -500,6 +500,21 @@ kbd {
   margin-top: 8px;
 }
 
+.install-notes {
+  display: grid;
+  gap: 10px;
+  margin: 24px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.install-notes strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
 .cli {
   margin: 0;
   padding: 22px;
