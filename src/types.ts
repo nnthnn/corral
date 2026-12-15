@@ -299,6 +299,17 @@ export interface PrDetails {
   /** The PR's commits, oldest first, for the timeline. Optional for the same
    * reason as `created_at`. */
   commits?: PrCommit[];
+  /** When the PR was merged (ISO 8601 UTC); empty for an open or closed PR,
+   * or when `gh` didn't say. Optional for the same reason as `created_at`. */
+  merged_at?: string;
+  /** GitHub login of whoever merged it, or `null`/absent when `gh` reported
+   * no actor (auto-merge, deleted account, unmerged PR). */
+  merged_by?: string | null;
+  /** The commit the PR was merged into (`mergeCommit.oid`), empty for an
+   * unmerged PR. */
+  merge_commit?: string;
+  /** Branch the PR targets (`baseRefName`), empty when `gh` didn't say. */
+  base_ref?: string;
 }
 
 /** One commit on a PR (`gh pr view --json commits`). */

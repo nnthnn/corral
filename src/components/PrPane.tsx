@@ -400,7 +400,17 @@ function InlineCommentRow({
 
 /** A comment, or a review with a body or inline comments, as a card on the
  * timeline. */
-function CommentCard({ comment, wt }: { comment: PrComment; wt: Worktree }) {
+function CommentCard({
+  comment,
+  wt,
+  readOnly = false,
+}: {
+  comment: PrComment;
+  wt: Worktree;
+  /** Settled (merged/closed) PR history: no "Add to chat" — the PR is done,
+   * and reading its record doesn't imply there's something left to act on. */
+  readOnly?: boolean;
+}) {
   const inline = comment.inline_comments ?? [];
   const tone = reviewTone(comment.review_state);
   const isReview = comment.review_state !== "";
@@ -421,13 +431,15 @@ function CommentCard({ comment, wt }: { comment: PrComment; wt: Worktree }) {
               {ago(comment.created_at)}
             </span>
           </span>
-          <Button
-            variant="ghost"
-            className="ml-auto shrink-0 px-2 py-1 text-sub"
-            onClick={() => addCommentsToChat([comment])}
-          >
-            Add to chat
-          </Button>
+          {!readOnly && (
+            <Button
+              variant="ghost"
+              className="ml-auto shrink-0 px-2 py-1 text-sub"
+              onClick={() => addCommentsToChat([comment])}
+            >
+              Add to chat
+            </Button>
+          )}
         </header>
         {(hasBody || inline.length === 0) && (
           <div className="px-3.5 py-3">
@@ -485,7 +497,15 @@ function ReviewLine({ review }: { review: PrReview }) {
   );
 }
 
-function TimelineEntry({ item, wt }: { item: TimelineItem; wt: Worktree }) {
+function TimelineEntry({
+  item,
+  wt,
+  readOnly = false,
+}: {
+  item: TimelineItem;
+  wt: Worktree;
+  readOnly?: boolean;
+}) {
   switch (item.kind) {
     case "opened":
       return (
@@ -505,7 +525,7 @@ function TimelineEntry({ item, wt }: { item: TimelineItem; wt: Worktree }) {
     case "commits":
       return <CommitRun commits={item.commits} at={item.at} />;
     case "comment":
-      return <CommentCard comment={item.comment} wt={wt} />;
+      return <CommentCard comment={item.comment} wt={wt} readOnly={readOnly} />;
     case "review":
       return <ReviewLine review={item.review} />;
   }
@@ -628,8 +648,7 @@ type LastSyncOutcome = Pick<LastSync, "statusFailed" | "noDetails">;
  *   reads, so a parked failure is invisible in `last`. The one state that
  *   can't recover on its own gets its own caption instead of claiming to be
  *   loading forever.
- * - `none`: nothing is owed — a confirmed "no PR" (`known && info === null`),
- *   or a merged/closed one whose details `resolvePr` withholds by design.
+ * - `none`: nothing is owed — a confirmed "no PR" (`known && info === null`).
  * - `unknown`: nothing has heard anything yet.
  *
  * `details` itself is the source of truth wherever it exists, however old: a
@@ -656,13 +675,10 @@ export function prDetailsState(
   detailsFetch: DetailsFetch = "fetching",
 ): PrDetailsState {
   if (resolution.details) return "ready";
-  if (resolution.info && !isLivePr(resolution.info)) {
-    // Merged or closed: `resolvePr` withholds its details by design, so
-    // nothing is missing and nothing is on its way. Saying "Loading…" here is
-    // exactly the infinite spinner this branch set out to kill.
-    return "none";
-  }
   if (resolution.info) {
+    // A merged/closed PR's history is fetched once like an open PR's — it
+    // only has no verdict to render, which is the render's concern, not
+    // whether details are still owed.
     if (last?.statusFailed || last?.noDetails) return "failed";
     // Nothing is running for this version of the PR (the sidebar poll parked
     // a failed retry, or nothing fetched the details at all), so "Loading…"
@@ -848,10 +864,11 @@ export function PrPane({
     detailsFetch,
   );
   // Why there's no details card or comment list, in place of one — `null`
-  // when there is nothing to say (nothing owed yet heard, a merged/closed PR
-  // whose details are withheld by design, a confirmed "no PR", or a settled
-  // "nothing" answer). `failed` names the recovery (Refresh, `gh` auth);
-  // `fetching` is a fetch still on its way.
+  // when there is nothing to say (nothing heard yet, a confirmed "no PR", or
+  // a settled "nothing" answer). `failed` names the recovery (Refresh, `gh`
+  // auth); `fetching` is a fetch still on its way. A merged/closed PR owes
+  // its history exactly like an open one, so its loading and failure states
+  // read the same.
   const detailsCaption =
     detailsState === "failed"
       ? "Couldn't load the description and comments. Check your connection and `gh` auth, then use Refresh."
@@ -868,9 +885,7 @@ export function PrPane({
   // state of a worktree nobody has pushed — the header's own caption covers
   // it without an error tone.
   //
-  // One thing it deliberately doesn't claim: a merged/closed PR's missing
-  // details, which `resolvePr` withholds by design and `syncPr` never asks
-  // for. Only a PR that is actually rendered can be stale, so `prInfo` is the
+  // Only a PR that is actually rendered can be stale, so `prInfo` is the
   // whole test.
   const refreshError =
     !!last &&
@@ -1022,12 +1037,14 @@ export function PrPane({
     // First, ahead of every CI/review arm: a merged PR's check runs and review
     // decision are history (`wt.pr_checks` is a snapshot from while it was
     // open), and "Checks failed" next to a merged badge reads as something
-    // still to act on.
+    // still to act on. The settled card pairs this headline with the merge
+    // outcome line (`mergedInto`/`mergedBy`/`mergedWhen`/`mergeCommit`) in
+    // place of `subtitle`.
     headline = "Merged";
     subtitle = "This pull request has been merged.";
     tone = "success";
   } else if (prClosed) {
-    headline = "Closed without merging";
+    headline = "Closed";
     subtitle = "This pull request was closed and not merged.";
     tone = "muted";
   } else if (changesRequested) {
@@ -1148,17 +1165,9 @@ export function PrPane({
 
   // The Comments column's detail counts a *known* answer
   // only: before this PR's details land, or when their fetch failed, an empty
-  // list is not "0 comments" — say which it is instead. A merged/closed PR's
-  // details are never fetched or shown (`resolvePr` withholds them), so there
-  // is no answer coming and no failure to blame: the column is simply absent.
-  //
-  // Not derived from `detailsState`: that also reports `none` for a live PR
-  // whose version was *already* answered with nothing (`PrEntry.pendingFor`),
-  // and the pane has no way to tell that apart from "nothing owed" here. The
-  // column asks the narrower question instead — is this PR's details record a
-  // real answer worth counting? — and falls back to `detailsState` for the
-  // "still coming or not" wording, so the two can't disagree about whether
-  // anything is on its way.
+  // list is not "0 comments" — say which it is instead. Only drawn for a live
+  // PR (the summary card is skipped for a settled one, whose outcome card
+  // replaces the verdict columns).
   //
   // "Loading…" therefore only appears while `detailsState` says a fetch is
   // running (`prDetailsFetching`); once the sidebar poll parks a failed retry
@@ -1167,13 +1176,11 @@ export function PrPane({
   // state.
   const commentsCount = details
     ? String(commentCount)
-    : !isLivePr(prInfo)
-      ? null
-      : detailsState === "failed"
-        ? "Couldn't load"
-        : detailsState === "fetching"
-          ? "Loading…"
-          : null;
+    : detailsState === "failed"
+      ? "Couldn't load"
+      : detailsState === "fetching"
+        ? "Loading…"
+        : null;
   // Whether to draw a Comments column at all: one for a known count, one whose
   // fetch is on its way or failed, none when nothing is owed. Named separately
   // from "is there a PR" because the Approvals column decides on its own.
@@ -1186,13 +1193,34 @@ export function PrPane({
   // as "this PR has no checks" rather than "they're still loading".
   const showSummary = !!details || !!prInfo || checksKnown;
 
+  // A merged or closed PR is read-only history: the outcome card replaces
+  // the verdict banner (no Checks/Reviews/Comments verdict columns, which
+  // describe what is still actionable), and the timeline below is the
+  // history, expanded on demand.
+  const settled = !!prInfo && !isLivePr(prInfo);
+  // The merge outcome, from the same details answer as the timeline: "Merged
+  // into main by X, 2 days ago" and the merge commit. Each piece is optional
+  // (an older record has none of them), so the sentence degrades to what is
+  // known rather than inventing a destination or actor.
+  const mergedInto = details?.base_ref || null;
+  const mergedBy = details?.merged_by || null;
+  const mergedAt = details?.merged_at ?? "";
+  const mergeCommit = details?.merge_commit ?? "";
+  const mergedWhen = mergedAt ? ago(mergedAt).replace(/^ · /, "") : "";
   const timeline = details ? buildPrTimeline(details) : [];
   // `gh` asks GitHub for the first 100 commits and doesn't page, so a list
   // that long may be missing the newest ones (see `DETAILS_FIELDS`).
   const commitsCapped = (details?.commits?.length ?? 0) >= GH_COMMIT_LIMIT;
-  // Where the PR stands now, closing the timeline: the checks on its head
-  // commit. Only for an open PR (a merged/closed one has no timeline, its
-  // details are withheld) whose checks are known and exist.
+  // The settled history starts collapsed — a merged PR reads as done at a
+  // glance, its timeline one click away. Keyed by the worktree, the PR number
+  // and its merge/open time so a toggle doesn't carry over to a different
+  // worktree that happens to reuse the same id and PR number (a removed and
+  // re-created feature), or to a re-merged PR.
+  const historyKey = `${id}:${prInfo?.number ?? ""}:${mergedAt}:${details?.created_at ?? ""}`;
+  const [historyOpenKey, setHistoryOpenKey] = useState<string | null>(null);
+  const historyOpen = historyOpenKey === historyKey;
+  // Where the PR stands now, closing an open PR's timeline: the checks on its
+  // head commit. A settled PR instead ends in its outcome entry (`outcomeLine`).
   const headSha = prInfo?.version?.slice(0, 7);
   const nowLine =
     details && isLivePr(prInfo) && checksKnown && checksSummary.total > 0 ? (
@@ -1216,6 +1244,40 @@ export function PrPane({
             : `${passedCount}/${checksSummary.total} checks passed`}
         </span>
         {headSha && <span className="text-muted"> on {headSha}</span>}
+      </TimelineLine>
+    ) : null;
+  // A settled PR's timeline ends with what ended it — "Merged into main by X,
+  // 2 days ago" (or "Closed") rather than a Now marker, which would read as
+  // still in motion. The card at the top says the same thing; this row is the
+  // timeline's closing entry.
+  const outcomeLine =
+    settled && prInfo ? (
+      <TimelineLine
+        marker={
+          <TimelineMarker tone={merged ? "success" : "muted"}>
+            {merged ? <GitPullRequest size={13} /> : <CircleSlash size={13} />}
+          </TimelineMarker>
+        }
+      >
+        {merged ? (
+          <>
+            <span className={TONE_TEXT.success}>Merged</span>
+            {mergedInto && (
+              <span className="text-muted"> into {mergedInto}</span>
+            )}
+            {mergedBy && (
+              <span className="text-muted">
+                {" "}
+                by <span className="text-text">{mergedBy}</span>
+              </span>
+            )}
+            {mergedWhen && (
+              <span className="text-muted">{` · ${mergedWhen}`}</span>
+            )}
+          </>
+        ) : (
+          <span className="text-muted">{headline}</span>
+        )}
       </TimelineLine>
     ) : null;
 
@@ -1259,9 +1321,8 @@ export function PrPane({
               // A PR that exists, whose title hasn't arrived. Never "Loading…"
               // unconditionally: the number and status are already known, and
               // when the details fetch failed that is the recoverable state the
-              // caption below describes — and a merged/closed PR has no title
-              // coming at all (`resolvePr` withholds it), so it isn't loading
-              // either.
+              // caption below describes. A merged/closed PR's history is owed
+              // exactly like an open PR's, so it reads the same here.
               <h2 className="inline font-semibold">
                 {detailsState === "fetching" ? "Loading…" : "Pull request"}
                 <NumberAndBadge info={prInfo} />
@@ -1280,7 +1341,7 @@ export function PrPane({
             )}
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            {prInfo?.is_draft && (
+            {prInfo?.is_draft && !settled && (
               <Button
                 variant="ghost"
                 className="px-3 py-1.5 text-sub"
@@ -1323,7 +1384,49 @@ export function PrPane({
           </p>
         )}
 
-        {showSummary && (
+        {settled && prInfo && (
+          <section className="overflow-hidden rounded-md border border-border bg-surface">
+            {/* The outcome, not a verdict: what happened, where, by whom,
+                when. No Checks/Reviews/Comments columns — those describe
+                what is still actionable, and a merged/closed PR has nothing
+                left for them to gate. */}
+            <div className="flex items-center gap-2.5 px-4 py-3.5">
+              <span className={clsx("shrink-0", toneIconClass)}>
+                <SummaryIcon size={18} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="text-base font-semibold">{headline}</div>
+                {merged ? (
+                  <div className="text-sub text-muted">
+                    Merged{mergedInto && ` into ${mergedInto}`}
+                    {mergedBy && (
+                      <>
+                        {" "}
+                        by <span className="text-text">{mergedBy}</span>
+                      </>
+                    )}
+                    {mergedWhen && `, ${mergedWhen}`}
+                    {mergeCommit && (
+                      <>
+                        {" · "}
+                        <code className="font-mono">
+                          {mergeCommit.slice(0, 7)}
+                        </code>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <div className="text-sub text-muted">{subtitle}</div>
+                )}
+                <div className="mt-0.5 text-sub text-muted">
+                  Read-only history.
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {showSummary && !settled && (
           <section className="overflow-hidden rounded-md border border-border bg-surface">
             <div className="flex items-center gap-2.5 px-4 py-3.5">
               <span className={clsx("shrink-0", toneIconClass)}>
@@ -1339,11 +1442,9 @@ export function PrPane({
               </div>
             </div>
 
-            {/* Only the stats this PR has anything to say in: a merged or
-                closed PR's details are withheld, so a Comments stat would
-                sit on "Loading…" (or "Couldn't load") forever with no fetch
-                behind it. A PR with neither — a poll-only record, say — gets
-                no stat row at all rather than an empty one. */}
+            {/* Only the stats this PR has anything to say in. A PR with none
+                — a poll-only record, say — gets no stat row at all rather
+                than an empty one. */}
             {(showChecks || showComments || showApprovals) && (
               <div
                 className={clsx(
@@ -1468,10 +1569,10 @@ export function PrPane({
         ) : (
           // No description card to show: say why, rather than draw an empty
           // one. Only the two states with something to report get a line —
-          // a live PR whose details fetch failed, or one still on its way.
-          // With no PR, a confirmed "no PR", a merged/closed one, or a
-          // settled "nothing" answer (`detailsCaption` is null for those),
-          // there is nothing owed and the summary above is the whole story.
+          // a PR (live or settled) whose details fetch failed, or one still
+          // on its way. With no PR, or a confirmed "no PR" (`detailsCaption`
+          // is null for those), there is nothing owed and the summary above is
+          // the whole story.
           detailsCaption && (
             <p className="text-sub text-muted">{descriptionCaption}</p>
           )
@@ -1484,7 +1585,7 @@ export function PrPane({
         >
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-base font-semibold">Timeline</h3>
-            {comments.length > 0 && (
+            {details && !settled && comments.length > 0 && (
               <Button
                 variant="ghost"
                 className="px-3 py-1.5 text-sub"
@@ -1496,42 +1597,95 @@ export function PrPane({
           </div>
           {/* Only a known answer can be drawn. Until the details land (or
               once their fetch failed) an empty timeline is "not heard yet",
-              not "nothing happened". With no PR at all, a merged/closed one,
-              or a settled "nothing" answer, there is nothing owed, so this
-              stays silent. */}
+              not "nothing happened". With no PR at all there is nothing owed,
+              so this stays silent. */}
           {details ? (
-            <>
-              {/* Said even when a Now line follows: the old list said "No
-                  comments yet." here, and a lone Now line reads as a
-                  timeline that failed to draw. */}
-              {timeline.length === 0 && (
-                <p className="text-sub text-muted">No activity yet.</p>
-              )}
-              {(timeline.length > 0 || nowLine) && (
-                <div className="relative">
-                  <span
-                    aria-hidden
-                    className="absolute top-3 bottom-3 left-[11px] w-0.5 bg-border"
+            settled ? (
+              // Settled history: collapsed behind a count so the pane reads
+              // as done at a glance; expanded, the timeline runs below and
+              // closes with the outcome (merged/closed) in place of a Now
+              // marker. No "Add to chat" actions here — reading the record is
+              // the point; it is not a to-do list. The outcome card at the
+              // top is always visible.
+              <>
+                <Button
+                  variant="ghost"
+                  className="self-start px-0 py-0 text-sub"
+                  aria-expanded={historyOpen}
+                  onClick={() =>
+                    setHistoryOpenKey(historyOpen ? null : historyKey)
+                  }
+                >
+                  <ChevronRight
+                    size={14}
+                    className={clsx(
+                      "transition-transform",
+                      historyOpen && "rotate-90",
+                    )}
                   />
-                  <ol className="relative flex flex-col gap-4">
-                    {timeline.map((item) => (
-                      <TimelineEntry
-                        key={timelineKey(item)}
-                        item={item}
-                        wt={wt}
-                      />
-                    ))}
-                    {nowLine}
-                  </ol>
-                </div>
-              )}
-              {commitsCapped && (
-                <p className="text-sub text-muted">
-                  GitHub lists only this pull request's first {GH_COMMIT_LIMIT}{" "}
-                  commits, so later ones aren't shown.
-                </p>
-              )}
-            </>
+                  {historyOpen ? "Hide" : "Show"} history ({timeline.length}{" "}
+                  event{timeline.length === 1 ? "" : "s"})
+                </Button>
+                {historyOpen && (timeline.length > 0 || outcomeLine) && (
+                  <div className="relative">
+                    <span
+                      aria-hidden
+                      className="absolute top-3 bottom-3 left-[11px] w-0.5 bg-border"
+                    />
+                    <ol className="relative flex flex-col gap-4">
+                      {timeline.map((item) => (
+                        <TimelineEntry
+                          key={timelineKey(item)}
+                          item={item}
+                          wt={wt}
+                          readOnly
+                        />
+                      ))}
+                      {outcomeLine}
+                    </ol>
+                  </div>
+                )}
+                {commitsCapped && historyOpen && (
+                  <p className="text-sub text-muted">
+                    GitHub lists only this pull request's first{" "}
+                    {GH_COMMIT_LIMIT} commits, so later ones aren't shown.
+                  </p>
+                )}
+              </>
+            ) : (
+              <>
+                {/* Said even when a Now line follows: the old list said "No
+                    comments yet." here, and a lone Now line reads as a
+                    timeline that failed to draw. */}
+                {timeline.length === 0 && (
+                  <p className="text-sub text-muted">No activity yet.</p>
+                )}
+                {(timeline.length > 0 || nowLine) && (
+                  <div className="relative">
+                    <span
+                      aria-hidden
+                      className="absolute top-3 bottom-3 left-[11px] w-0.5 bg-border"
+                    />
+                    <ol className="relative flex flex-col gap-4">
+                      {timeline.map((item) => (
+                        <TimelineEntry
+                          key={timelineKey(item)}
+                          item={item}
+                          wt={wt}
+                        />
+                      ))}
+                      {nowLine}
+                    </ol>
+                  </div>
+                )}
+                {commitsCapped && (
+                  <p className="text-sub text-muted">
+                    GitHub lists only this pull request's first{" "}
+                    {GH_COMMIT_LIMIT} commits, so later ones aren't shown.
+                  </p>
+                )}
+              </>
+            )
           ) : detailsCaption ? (
             <p className="text-sub text-muted">{detailsCaption}</p>
           ) : null}

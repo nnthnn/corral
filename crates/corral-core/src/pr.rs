@@ -111,6 +111,25 @@ struct GhPrView {
     created_at: String,
     #[serde(default)]
     commits: Vec<GhCommit>,
+    // How the PR ended, for the settled (merged/closed) pane's outcome line.
+    // Defaulted like the rest of the details half so a status-only read (which
+    // doesn't ask for these) parses as the same empty placeholder.
+    #[serde(rename = "mergedAt", default)]
+    merged_at: String,
+    #[serde(rename = "mergedBy", default)]
+    merged_by: Option<GhAuthor>,
+    #[serde(rename = "mergeCommit", default)]
+    merge_commit: Option<GhMergeCommit>,
+    #[serde(rename = "baseRefName", default)]
+    base_ref: String,
+}
+
+/// `mergeCommit` as `gh pr view --json mergeCommit` prints it: an object with
+/// an `oid`, or `null` for a PR that wasn't merged (closed, open).
+#[derive(Deserialize)]
+struct GhMergeCommit {
+    #[serde(default)]
+    oid: String,
 }
 
 /// `author`'s stand-in when a status-only read didn't ask for it. `login` is
@@ -158,6 +177,10 @@ impl GhPrView {
             reviews: self.reviews,
             created_at: self.created_at,
             commits: self.commits,
+            merged_at: self.merged_at,
+            merged_by: self.merged_by.map(|a| a.login),
+            merge_commit: self.merge_commit.map(|c| c.oid).unwrap_or_default(),
+            base_ref: self.base_ref,
         });
         (info, self.head_ref_oid, details)
     }
@@ -233,7 +256,11 @@ fn read_pr_impl(dir: &Path, with_details: bool) -> Result<Option<PrRead>> {
     // activation and Refresh, not on the background poll (`STATUS_FIELDS`
     // only). The pane says when it hit that cap, since what's cut is the
     // *newest* commits.
-    const DETAILS_FIELDS: &str = "title,body,author,comments,reviews,createdAt,commits";
+    // `mergedAt,mergedBy,mergeCommit,baseRefName` are the settled pane's
+    // outcome line ("Merged into main by X, 2 days ago" + merge commit) — tiny
+    // fields, read only alongside the details because that is when the pane
+    // renders history.
+    const DETAILS_FIELDS: &str = "title,body,author,comments,reviews,createdAt,commits,mergedAt,mergedBy,mergeCommit,baseRefName";
     let fields = if with_details {
         format!("{STATUS_FIELDS},{DETAILS_FIELDS}")
     } else {
@@ -616,6 +643,28 @@ mod tests {
             commits,
             vec![("aaa", "First", "nnthnn"), ("bbb", "Second", "Nathan")]
         );
+    }
+
+    #[test]
+    fn pr_view_from_json_reads_the_merge_outcome_fields() {
+        let json = r#"{"number":7,"url":"https://x","state":"MERGED","isDraft":false,"title":"t","body":"b","author":{"login":"a"},"comments":[],"mergedAt":"2026-12-13T20:00:00Z","mergedBy":{"login":"sarah"},"mergeCommit":{"oid":"abc1234"},"baseRefName":"main"}"#;
+        let (_, _, details) = pr_view_from_json(json).unwrap();
+        assert_eq!(details.merged_at, "2026-12-13T20:00:00Z");
+        assert_eq!(details.merged_by.as_deref(), Some("sarah"));
+        assert_eq!(details.merge_commit, "abc1234");
+        assert_eq!(details.base_ref, "main");
+
+        // A closed/unmerged PR: no actor, no merge commit — and the fields
+        // serialise as `null`/empty rather than being omitted, matching the
+        // frontend's `string | null` / `string` shapes.
+        let json = r#"{"number":8,"url":"https://x","state":"CLOSED","isDraft":false,"mergedBy":null,"mergeCommit":null}"#;
+        let (_, _, details) = pr_view_from_json(json).unwrap();
+        assert_eq!(details.merged_at, "");
+        assert_eq!(details.merged_by, None);
+        assert_eq!(details.merge_commit, "");
+        assert_eq!(details.base_ref, "");
+        let wire = serde_json::to_string(&details).unwrap();
+        assert!(wire.contains(r#""merged_by":null"#), "{wire}");
     }
 
     #[test]

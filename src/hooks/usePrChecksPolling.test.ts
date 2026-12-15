@@ -285,6 +285,44 @@ describe("usePrChecksPolling", () => {
     expect(pr.syncPr).toHaveBeenCalledTimes(3);
   });
 
+  it("fetches a merged PR's history once and never retries it", async () => {
+    // A settled PR is immutable. The hook's job for it is one details read;
+    // once that lands it is marked `<number>:resolved`, and however long the
+    // checks stay pending, no further `gh pr view` is issued for it.
+    const mergedInfo: PrInfo = { ...prInfo(7), state: "merged" };
+    // A status-only record for the merged PR: nothing fetched yet.
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(mergedInfo) }],
+      ]),
+      checksByWtId: new Map([["corral/hulling", [pendingCheck]]]),
+    });
+    // What the real `syncPr` writes for a details-capable read of it.
+    vi.mocked(pr.syncPr).mockImplementation((worktree) => {
+      const key = `${worktree.project}/${worktree.feature}`;
+      const prByWtId = new Map(useStore.getState().prByWtId);
+      prByWtId.set(key, {
+        read: { info: mergedInfo, details: prDetails(7) },
+        pendingFor: "7:resolved",
+      });
+      useStore.setState({ prByWtId });
+      return Promise.resolve({
+        info: mergedInfo,
+        details: true,
+        stored: true,
+        wantDetails: true,
+      });
+    });
+    renderHook(() => usePrChecksPolling(wt, true));
+    await act(async () => {});
+    expect(pr.syncPr).toHaveBeenCalledTimes(1);
+    // Many ticks later — checks still pending, so the interval keeps firing —
+    // the history is never re-asked for.
+    act(() => vi.advanceTimersByTime(12_000 * 10));
+    await act(async () => {});
+    expect(pr.syncPr).toHaveBeenCalledTimes(1);
+  });
+
   it("stops polling once every check is resolved", async () => {
     renderHook(() => usePrChecksPolling(wt, true));
     useStore.setState({
