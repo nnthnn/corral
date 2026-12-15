@@ -278,6 +278,42 @@ describe("reloadFileView (DEV-14)", () => {
     });
   });
 
+  it("clears the stale body and shows the error when an in-place reload fails", async () => {
+    // An image/markdown/SVG preview renders from `fileContent` without
+    // checking `fileError` (FilePreview.tsx's image/markdown branches), so a
+    // failed reload must not leave the old body up — it would paint the old
+    // file as if nothing happened.
+    vi.mocked(invoke).mockResolvedValueOnce({
+      kind: "image",
+      mime: "image/png",
+      data: "aGk=",
+    });
+    await openFile(wt, "logo.png", "preview");
+    useStore.setState({ activeTab: "agent" });
+
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("gone"));
+    await reloadFileView(wt, "logo.png");
+
+    expect(useStore.getState().fileError).toBe("Error: gone");
+    expect(useStore.getState().fileContent).toBeNull();
+    expect(useStore.getState().activeTab).toBe("agent");
+  });
+
+  it("clears a previous error when a reload lands", async () => {
+    useStore.setState({ fileTab: { path: "src/a.ts", body: "preview" } });
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("locked"));
+    await reloadFileView(wt, "src/a.ts");
+    expect(useStore.getState().fileError).toBe("Error: locked");
+
+    vi.mocked(invoke).mockResolvedValueOnce({ kind: "text", text: "ok" });
+    await reloadFileView(wt, "src/a.ts");
+    expect(useStore.getState().fileError).toBeNull();
+    expect(useStore.getState().fileContent).toEqual({
+      kind: "text",
+      text: "ok",
+    });
+  });
+
   it("leaves a different file open alone", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       if (cmd === "is_image_file") return false;

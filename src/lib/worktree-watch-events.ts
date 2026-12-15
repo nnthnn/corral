@@ -15,10 +15,12 @@ interface WorktreeChangedPayload {
    * so they skip that (expensive) refresh. */
   git_changed: boolean;
   /** Working-tree paths (relative to the worktree root) the burst touched.
-   * Absent/empty on events from older backends that don't send it, in which
-   * case the open file is reloaded regardless (the conservative choice).
-   * With it, an edit elsewhere in the worktree leaves the open diff/preview
-   * alone instead of re-fetching and re-rendering it. */
+   * An empty list means a git-metadata-only burst (or an event with no
+   * working-tree path); an *absent* field means an older backend that doesn't
+   * send the list at all, in which case the open file is reloaded regardless
+   * (the conservative choice). With a list, an edit elsewhere in the worktree
+   * leaves the open diff/preview alone instead of re-fetching and
+   * re-rendering it. */
   paths?: string[];
 }
 
@@ -61,7 +63,9 @@ export function openFileTouched(
   gitChanged: boolean,
 ): boolean {
   if (gitChanged) return true;
-  if (!paths) return true;
+  // An absent list is an older backend (see `WorktreeChangedPayload.paths`);
+  // an empty list is a git-only burst that touched no working-tree path.
+  if (paths === undefined) return true;
   return paths.includes(path);
 }
 

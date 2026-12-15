@@ -99,7 +99,7 @@ fn worker_loop(app: AppHandle, rx: mpsc::Receiver<Msg>, tx: mpsc::Sender<Msg>) {
                 let mut git_changed =
                     corral_core::watch::is_git_metadata_event(&event, &cur.git_paths);
                 let mut paths = relative_paths(&event, &cur.root);
-                match drain_burst(&rx, &cur.root, &cur.git_paths) {
+                match drain_burst(&rx, &cur.root, &cur.git_paths, &cur.ignore) {
                     Burst::Switch {
                         project,
                         feature,
@@ -155,7 +155,12 @@ enum Burst {
 /// Changes-pane refresh (ordinary edits) and a full status refresh (commits),
 /// and which working-tree paths changed so the frontend can leave an unrelated
 /// open file alone.
-fn drain_burst(rx: &mpsc::Receiver<Msg>, root: &std::path::Path, git_paths: &[PathBuf]) -> Burst {
+fn drain_burst(
+    rx: &mpsc::Receiver<Msg>,
+    root: &std::path::Path,
+    git_paths: &[PathBuf],
+    ignore: &Gitignore,
+) -> Burst {
     let mut git_changed = false;
     let mut paths: Vec<String> = Vec::new();
     loop {
@@ -171,12 +176,17 @@ fn drain_burst(rx: &mpsc::Receiver<Msg>, root: &std::path::Path, git_paths: &[Pa
                     root,
                 };
             }
-            // Deliberately not re-checked against `is_relevant` here: sustained irrelevant
-            // churn (e.g. a build writing to a gitignored `target/`) can keep resetting this
-            // timer and delay (never drop or duplicate) the eventual emit until it pauses.
+            // Deliberately not re-checked to *end* the burst on irrelevant events:
+            // sustained irrelevant churn (e.g. a build writing to a gitignored
+            // `target/`) can keep resetting this timer and delay (never drop or
+            // duplicate) the eventual emit until it pauses. Its paths are not
+            // recorded as changed, though — a gitignored save shouldn't look like
+            // a working-tree change to the frontend.
             Ok(Msg::Fs(event)) => {
                 git_changed |= corral_core::watch::is_git_metadata_event(&event, git_paths);
-                paths.extend(relative_paths(&event, root));
+                if corral_core::watch::is_relevant(&event, root, git_paths, ignore) {
+                    paths.extend(relative_paths(&event, root));
+                }
                 continue;
             }
             Err(_) => {
@@ -197,11 +207,21 @@ fn relative_paths(event: &notify::Result<notify::Event>, root: &std::path::Path)
     if matches!(event.kind, notify::EventKind::Access(_)) {
         return Vec::new();
     }
+    // Compare against the canonical root too: macOS's FSEvents watcher
+    // reports canonicalized paths, so a symlinked worktree root (or a
+    // symlinked `HOME`) would make every event fail `strip_prefix` and leave
+    // `paths` empty — the frontend would then never reload the open file.
+    // `WatchedWorktree` stores a canonical root, so `root` is normally
+    // already canonical; the fallback covers a root that vanished since.
+    let canonical = root.canonicalize().ok();
     event
         .paths
         .iter()
         .filter_map(|path| {
-            let rel = path.strip_prefix(root).ok()?;
+            let rel = match path.strip_prefix(root) {
+                Ok(rel) => rel,
+                Err(_) => path.strip_prefix(canonical.as_deref()?).ok()?,
+            };
             let rel = rel.to_str()?;
             // Skip the root itself (a directory-level create/remove event) and
             // anything under `.git` (the worktree's `.git` is a file, but a
@@ -220,6 +240,16 @@ fn start_watch(
     feature: String,
     root: PathBuf,
 ) -> WatchedWorktree {
+    // Canonicalize the root up front: macOS's FSEvents watcher (notify's
+    // `RecommendedWatcher`) reports canonical paths, so a root spelled through
+    // a symlink — a symlinked worktrees root, or a symlinked `HOME` — would
+    // otherwise never match the event paths: `is_relevant` would drop every
+    // event (`starts_with(root.join(".git"))` and the metadata checks),
+    // `relative_paths` would strip nothing, and the open file would never
+    // reload. Falling back to the given root if it can't be resolved (the
+    // worktree may have been removed between the switch and here) leaves the
+    // old behavior for that edge.
+    let root = root.canonicalize().unwrap_or(root);
     let ignore = corral_core::watch::build_gitignore(&root);
     // Resolved via `git rev-parse --git-path` (not `root.join(".git")`,
     // which is a *file* for a real worktree, not a directory) — see
@@ -278,10 +308,14 @@ mod tests {
         PathBuf::from("/tmp/root")
     }
 
+    fn no_ignore() -> Gitignore {
+        Gitignore::empty()
+    }
+
     #[test]
     fn no_messages_times_out_to_done_without_git_changes() {
         let (_tx, rx) = mpsc::channel();
-        match drain_burst(&rx, &root(), &[]) {
+        match drain_burst(&rx, &root(), &[], &no_ignore()) {
             Burst::Done { git_changed, paths } => {
                 assert!(!git_changed);
                 assert!(paths.is_empty());
@@ -295,7 +329,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         tx.send(fs()).unwrap();
         tx.send(fs()).unwrap();
-        match drain_burst(&rx, &root(), &[]) {
+        match drain_burst(&rx, &root(), &[], &no_ignore()) {
             Burst::Done { git_changed, .. } => assert!(!git_changed),
             _ => panic!("expected Done"),
         }
@@ -309,7 +343,7 @@ mod tests {
             Event::new(EventKind::Any).add_path(head.clone())
         )))
         .unwrap();
-        match drain_burst(&rx, &root(), &[head]) {
+        match drain_burst(&rx, &root(), &[head], &no_ignore()) {
             Burst::Done { git_changed, .. } => assert!(git_changed),
             _ => panic!("expected Done"),
         }
@@ -327,10 +361,36 @@ mod tests {
             Event::new(EventKind::Any).add_path(file.clone())
         )))
         .unwrap();
-        match drain_burst(&rx, &root(), &[]) {
+        match drain_burst(&rx, &root(), &[], &no_ignore()) {
             Burst::Done { paths, .. } => assert_eq!(paths, vec!["src/main.rs".to_string()]),
             _ => panic!("expected Done"),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_paths_match_a_canonical_event_against_a_symlinked_root() {
+        // macOS's FSEvents watcher reports canonical paths; `start_watch`
+        // canonicalizes the root it watches so the two line up. This covers
+        // both halves of that pairing: the canonical root matches the event,
+        // and the given symlinked spelling matches too (via the fallback).
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(real.join("src")).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let canonical = link.canonicalize().unwrap();
+        let event_path = canonical.join("src/main.rs");
+
+        let event = Ok(Event::new(EventKind::Any).add_path(event_path.clone()));
+        assert_eq!(
+            relative_paths(&event, &canonical),
+            vec!["src/main.rs".to_string()]
+        );
+        assert_eq!(
+            relative_paths(&event, &link),
+            vec!["src/main.rs".to_string()]
+        );
     }
 
     #[test]
@@ -354,7 +414,7 @@ mod tests {
             Event::new(EventKind::Any).add_path(PathBuf::from("/tmp/elsewhere.txt"))
         )))
         .unwrap();
-        match drain_burst(&rx, &root, &[head]) {
+        match drain_burst(&rx, &root, &[head], &no_ignore()) {
             Burst::Done { paths, .. } => assert!(paths.is_empty(), "got {paths:?}"),
             _ => panic!("expected Done"),
         }
@@ -364,7 +424,7 @@ mod tests {
     fn switch_returns_immediately() {
         let (tx, rx) = mpsc::channel();
         tx.send(switch("p")).unwrap();
-        match drain_burst(&rx, &root(), &[]) {
+        match drain_burst(&rx, &root(), &[], &no_ignore()) {
             Burst::Switch {
                 project,
                 feature,
@@ -384,7 +444,7 @@ mod tests {
         tx.send(fs()).unwrap();
         tx.send(fs()).unwrap();
         tx.send(switch("p2")).unwrap();
-        match drain_burst(&rx, &root(), &[]) {
+        match drain_burst(&rx, &root(), &[], &no_ignore()) {
             Burst::Switch { project, .. } => assert_eq!(project, "p2"),
             _ => panic!("switch should be returned"),
         }

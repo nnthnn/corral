@@ -209,21 +209,34 @@ export async function loadFileView(
         feature: wt.feature,
         path,
       });
-      if (isCurrent()) useStore.setState({ diffContent: diff });
+      if (isCurrent()) {
+        // `diffError` is what the body renders when present (see FileViewer),
+        // so a reload that lands must clear an earlier error, or the pane
+        // stays on "Couldn't load the diff" forever.
+        useStore.setState({ diffContent: diff, diffError: null });
+      }
     } else {
       const content = await invoke("read_worktree_file", {
         project: wt.project,
         feature: wt.feature,
         path,
       });
-      if (isCurrent()) useStore.setState({ fileContent: content });
+      if (isCurrent()) {
+        useStore.setState({ fileContent: content, fileError: null });
+      }
     }
   } catch (err) {
     if (!isCurrent()) return;
+    // Clearing the stale body along with announcing the error: the
+    // image/markdown/SVG branches of `FilePreview` render from `fileContent`
+    // without checking `fileError` (FilePreview.tsx:169–186), so a body left
+    // up on an in-place reload would paint the old file as if nothing failed.
+    // The error is what belongs on screen instead — as when an opening fetch
+    // fails.
     useStore.setState(
       resolvedBody === "diff"
-        ? { diffError: String(err) }
-        : { fileError: String(err) },
+        ? { diffError: String(err), diffContent: null }
+        : { fileError: String(err), fileContent: null },
     );
   }
 }
