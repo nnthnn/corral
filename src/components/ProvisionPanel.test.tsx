@@ -29,8 +29,25 @@ vi.mock("@xterm/xterm", () => ({
     rows = 24;
     cols = 80;
     options = { fontFamily: "", fontSize: 13 };
-    loadAddon() {}
-    open() {}
+    _core = {
+      _renderService: {
+        dimensions: { css: { cell: { width: 8, height: 16 } } },
+      },
+    };
+    element: { parentElement: Element | null } | null = null;
+    loadAddon(addon: {
+      proposeDimensions?: unknown;
+      activate?: (t: unknown) => void;
+    }) {
+      // Only the FitAddon stand-in needs the terminal reference; the other
+      // addons are the real packages and would touch APIs this stand-in lacks.
+      if (typeof addon.proposeDimensions === "function") {
+        addon.activate?.(this);
+      }
+    }
+    open(el: Element) {
+      this.element = { parentElement: el };
+    }
     write(data: Uint8Array) {
       writes.push(data);
     }
@@ -40,6 +57,11 @@ vi.mock("@xterm/xterm", () => ({
     reset() {
       resetMock();
     }
+    resize(cols: number, rows: number) {
+      this.cols = cols;
+      this.rows = rows;
+    }
+    refresh() {}
     attachCustomKeyEventHandler() {}
     unicode = { activeVersion: "6" };
   },
@@ -47,7 +69,35 @@ vi.mock("@xterm/xterm", () => ({
 
 vi.mock("@xterm/addon-fit", () => ({
   FitAddon: class {
-    fit() {}
+    private term: {
+      element?: { parentElement: Element | null } | null;
+      resize(cols: number, rows: number): void;
+    } | null = null;
+    activate(term: typeof this.term) {
+      this.term = term;
+    }
+    proposeDimensions() {
+      const el = this.term?.element?.parentElement as
+        | HTMLElement
+        | null
+        | undefined;
+      if (!el) return undefined;
+      const width = Number.parseFloat(
+        el.style.width || getComputedStyle(el).width,
+      );
+      const height = Number.parseFloat(
+        el.style.height || getComputedStyle(el).height,
+      );
+      if (!width || !height) return undefined;
+      return {
+        cols: Math.max(2, Math.floor((width - 14) / 8)),
+        rows: Math.max(1, Math.floor(height / 16)),
+      };
+    }
+    fit() {
+      const d = this.proposeDimensions();
+      if (d) this.term?.resize(d.cols, d.rows);
+    }
   },
 }));
 
@@ -437,22 +487,26 @@ describe("ProvisionPanel terminal refit", () => {
     const triggerResize = captureResizeObserver();
     render(<ProvisionPanel wt={wt} />);
     const el = screen.getByTestId("provision-terminal");
-    Object.defineProperty(el, "clientWidth", {
+    const scroller = el.parentElement as HTMLElement;
+    Object.defineProperty(scroller, "clientWidth", {
       value: 640,
       configurable: true,
     });
-    Object.defineProperty(el, "clientHeight", {
+    Object.defineProperty(scroller, "clientHeight", {
       value: 152,
       configurable: true,
     });
+    el.style.height = "152px";
     vi.mocked(invoke).mockClear();
 
     triggerResize();
 
+    // 640px pane, no padding in jsdom, 8px cells, 14px gutter -> 78 cols;
+    // 152px tall, 16px rows -> 9 rows.
     expect(invoke).toHaveBeenCalledWith("resize_provision", {
       key: "corral/weeding",
-      rows: 24,
-      cols: 80,
+      rows: 9,
+      cols: 78,
     });
   });
 
@@ -468,14 +522,16 @@ describe("ProvisionPanel terminal refit", () => {
     captureResizeObserver();
     render(<ProvisionPanel wt={wt} />);
     const el = screen.getByTestId("provision-terminal");
-    Object.defineProperty(el, "clientWidth", {
+    const scroller = el.parentElement as HTMLElement;
+    Object.defineProperty(scroller, "clientWidth", {
       value: 640,
       configurable: true,
     });
-    Object.defineProperty(el, "clientHeight", {
+    Object.defineProperty(scroller, "clientHeight", {
       value: 152,
       configurable: true,
     });
+    el.style.height = "152px";
     vi.mocked(invoke).mockClear();
 
     act(() => {
@@ -486,8 +542,8 @@ describe("ProvisionPanel terminal refit", () => {
 
     expect(invoke).toHaveBeenCalledWith("resize_provision", {
       key: "corral/weeding",
-      rows: 24,
-      cols: 80,
+      rows: 9,
+      cols: 78,
     });
   });
 

@@ -1080,19 +1080,25 @@ for itself, not for the test.
     reason.
   - A panel wrapper may stay mounted to own layout and `hidden`; the rule
     applies to its contents.
-- **The Run/Setup log viewers scroll horizontally by re-rendering, not by
-  panning.** xterm *wraps* at its column count (and `fit.fit()` pins the PTY's
-  `$COLUMNS` to the pane), so a long line isn't hidden past the edge — it
-  continues on the next display row, and no scroll container can reach it.
-  `attachHorizontalScroll` (`src/lib/terminal.ts`) therefore gives the two
-  read-only logs two gestures over the *retained bytes*: Shift+wheel (or a
-  trackpad swipe) shifts every logical line by N columns and repaints from the
-  caller's `source` snapshot; Shift+click toggles `log-wide` on the container
-  (widen past the pane inside the `.log-scroll` parent, auto-wrap off). The
-  panels must append through the entry's `source`, never write retained output
-  straight to the terminal, or a shift re-renders stale text.
-  Don't "fix" this by stopping the fit for these viewers: `$COLUMNS` has to
-  match what's on screen, and a fixed wide PTY just wraps differently.
+- **The Run/Setup log viewers are laid out at the content's natural width
+  and pan natively; the agent terminal is the one fitted to its pane.**
+  xterm *wraps* at its column count, and `fit.fit()` pins the agent PTY's
+  `$COLUMNS` to the pane — right for an interactive terminal, but for a log
+  it breaks long lines mid-URL and re-flows them whenever the pane resizes.
+  `NaturalLog` (`src/lib/log-scroll.ts`) instead sizes the xterm box to the
+  longest line in columns (`longestLineColumns` in `src/lib/log-text.ts`),
+  floored at the pane's own width, and lets the outer `.log-scroll` element
+  pan with native `overflow-x` (trackpad swipe, Shift+wheel, scrollbar). The
+  PTY's `$COLUMNS` is whatever `NaturalLog` reports to `resize_run` /
+  `resize_provision` — the natural width, not the pane's — and xterm's own
+  viewport keeps handling vertical scrollback. The panels' ResizeObserver
+  watches the *scroller* (the pane's box), not the terminal box: the layout
+  changes the box's width itself, so observing it would feed its own reflow
+  back as a pane resize. `NaturalLog.apply()` is idempotent and dedupes the
+  `onResize` call, so calling it after every write, font change and resize
+  is cheap. `.log-scroll` must set `overflow-y: hidden` — `overflow-x: auto`
+  makes `overflow-y` compute to `auto`, and the box's padding otherwise adds
+  a second, competing vertical scrollbar.
 - **Always use `clsx` for `className`, never string concatenation.** Enforced
   by a Biome GritQL plugin (`biome-plugins/no-classname-concat.grit`) that
   flags `className={... + ...}`.

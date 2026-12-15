@@ -887,19 +887,21 @@ body.suspend-hover * {
   box-sizing: content-box;
 }
 
-/* The read-only log viewers' "show all" layout, toggled by Shift+click (see
- * `attachHorizontalScroll`). The pane stops fitting the parent and takes the
- * width the content needs, and the parent scrolls to reveal it, so long lines
- * stay on one row instead of wrapping mid-URL. Deliberately not a global
- * layout: the agent terminal must keep the exact pane size (it drives the PTY
- * through FitAddon). */
+/* The read-only log viewers' (Run and Setup) outer box. The xterm inside is
+ * given the content's natural width — the longest line, in columns (see
+ * `NaturalLog` in `src/lib/log-scroll.ts`) — and this element does the
+ * horizontal panning with a native scrollbar, while xterm's own viewport
+ * keeps handling vertical scrollback. Deliberately not a global layout: the
+ * agent terminal is fitted to the pane (it drives the PTY through FitAddon)
+ * and wraps to the pane's column count. */
 .log-scroll {
   overflow-x: auto;
-}
-.log-wide {
-  right: auto;
-  min-width: 100%;
-  width: max-content;
+  /* The vertical axis is xterm's own viewport (scrollback); the outer box
+   * only pans horizontally. Without this, `overflow-x: auto` makes
+   * overflow-y compute to `auto` too, and the box's padding lets the outer
+   * box scroll by a few pixels vertically — a second, competing vertical
+   * scrollbar. */
+  overflow-y: hidden;
 }
 
 @layer components {
