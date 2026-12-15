@@ -1681,7 +1681,7 @@ describe("SessionManager terminal report", () => {
     dumpSessionTerminal.mockRejectedValueOnce(new Error("disk full"));
     expect(await mgr.dumpActive()).toBeNull();
     expect(
-      useStore.getState().toasts.some((t) => t.message.includes("disk full")),
+      useStore.getState().toasts.some((t) => t.output?.includes("disk full")),
     ).toBe(true);
   });
 

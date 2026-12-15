@@ -16,7 +16,7 @@ import {
   resolveTerminalFontFamily,
 } from "./lib/terminal";
 import { isTextEntryTarget } from "./lib/text-entry";
-import { showError, showInfo, showWarning } from "./lib/toasts";
+import { showError, showInfo, showSuccess, showWarning } from "./lib/toasts";
 import { useStore } from "./store";
 import "@xterm/xterm/css/xterm.css";
 
