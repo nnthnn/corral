@@ -328,7 +328,10 @@ export function FileViewer() {
   const language = useMemo(() => languageForPath(path), [path]);
 
   // git's file header lines (`diff --git`, `index`, `---`/`+++`, mode and
-  // rename lines) are summarized in the header above instead of drawn.
+  // rename lines) are summarized in the header above instead of drawn, and
+  // so aren't searched by Find either: it searches what's on screen. A hunk
+  // row keeps its raw `@@ … @@ section` text, so Find still reaches the
+  // function name its band shows.
   const diffLines = useMemo(
     () =>
       diffContent === null
@@ -519,7 +522,11 @@ export function FileViewer() {
   // clicking a row in the Changes list, so nothing is bound to that.
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (useStore.getState().activeTab !== "file") return;
+      const st = useStore.getState();
+      if (st.activeTab !== "file") return;
+      // A modal over the File tab owns the keyboard, focused input or not
+      // (the same guard the global Ctrl+Tab uses).
+      if (st.paletteOpen || st.settingsOpen) return;
       if (isEditableTarget(e)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "j") jumpTo(1);
@@ -962,7 +969,7 @@ export function FileViewer() {
                 if (row.fold !== undefined) {
                   return (
                     // biome-ignore lint/suspicious/noArrayIndexKey: whole list is replaced wholesale on every new diff load, never reordered.
-                    <span key={i} className="diff-fold" data-find-line={i}>
+                    <span key={i} className="diff-fold">
                       <FoldVertical size={13} aria-hidden />
                       {row.fold.toLocaleString()} unchanged line
                       {row.fold === 1 ? "" : "s"}

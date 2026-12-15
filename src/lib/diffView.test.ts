@@ -152,6 +152,11 @@ describe("wrapTextRange", () => {
   it("wraps plain text by character offset", () => {
     expect(W("let x = 1;", 4, 5)).toBe("let [x] = 1;");
   });
+  it("counts a literal `&amp;` in the source as five characters", () => {
+    // Source `a&amp;b` is escaped once by highlight.js: `a&amp;amp;b`.
+    // Marking source offsets 2..6 (`amp;`) must land on those characters.
+    expect(W("a&amp;amp;b", 2, 6)).toBe("a&amp;[amp;]b");
+  });
   it("counts an entity as one character", () => {
     expect(W("a &amp;&amp; b", 2, 4)).toBe("a [&amp;&amp;] b");
   });

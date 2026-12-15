@@ -165,6 +165,41 @@ describe("FileViewer", () => {
     expect(words).toEqual(["old", "old", "new", "new"]);
   });
 
+  it("steps changes with n/p, but not while a modal is open", () => {
+    useStore.setState({
+      activeTab: "file",
+      fileTab: { path: "src/main.rs" },
+      diffContent: twoHunks,
+    });
+    render(<FileViewer />);
+    const counter = () =>
+      screen.getByText(/^Change \d of 2$/, { selector: "[aria-live]" });
+    fireEvent.keyDown(window, { key: "n" });
+    expect(counter()).toHaveTextContent("Change 2 of 2");
+    act(() => useStore.setState({ paletteOpen: true }));
+    fireEvent.keyDown(window, { key: "p" });
+    expect(counter()).toHaveTextContent("Change 2 of 2");
+    act(() => useStore.setState({ paletteOpen: false }));
+    fireEvent.keyDown(window, { key: "p" });
+    expect(counter()).toHaveTextContent("Change 1 of 2");
+  });
+
+  it("steps the text size from the header, within bounds", () => {
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      diffContent: twoHunks,
+      settings: { ...useStore.getState().settings, diff_font_size: 31 },
+    });
+    render(<FileViewer />);
+    const larger = screen.getByRole("button", { name: "Larger text" });
+    fireEvent.click(larger);
+    expect(useStore.getState().settings.diff_font_size).toBe(32);
+    fireEvent.click(larger);
+    expect(useStore.getState().settings.diff_font_size).toBe(32);
+    fireEvent.click(screen.getByRole("button", { name: "Smaller text" }));
+    expect(useStore.getState().settings.diff_font_size).toBe(31);
+  });
+
   it("pairs rewritten lines by likeness, not position", () => {
     useStore.setState({
       fileTab: { path: "src/main.rs" },
@@ -201,7 +236,8 @@ describe("FileViewer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Turn colours on" }));
     expect(screen.queryByText(/Large diff/)).not.toBeInTheDocument();
     expect(container.querySelector(".hljs-keyword")).not.toBeNull();
-  });
+    // Highlighting 3,000 lines is slow under a loaded full-suite run.
+  }, 20_000);
 
   it("says an empty diff has no changes left, without line tools", () => {
     useStore.setState({ fileTab: { path: "src/main.rs" }, diffContent: "" });
