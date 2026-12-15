@@ -16,7 +16,7 @@ import {
   resolveTerminalFontFamily,
 } from "./lib/terminal";
 import { isTextEntryTarget } from "./lib/text-entry";
-import { showError, showSuccess } from "./lib/toasts";
+import { showError, showInfo, showWarning } from "./lib/toasts";
 import { useStore } from "./store";
 import "@xterm/xterm/css/xterm.css";
 
@@ -673,7 +673,7 @@ export class SessionManager {
     if (key === "c" && entry.term.hasSelection()) {
       e.preventDefault();
       writeText(entry.term.getSelection()).catch((err) =>
-        showError(`Wouldn't copy: ${err}`),
+        showError({ title: "Couldn't copy the selection", output: err }),
       );
       return false;
     }
@@ -695,7 +695,7 @@ export class SessionManager {
           });
           entry.term.paste(`"${path}" `);
         })
-        .catch((err) => showError(`Wouldn't paste: ${err}`));
+        .catch((err) => showError({ title: "Couldn't paste", output: err }));
       return false;
     }
     return true;
@@ -776,7 +776,10 @@ export class SessionManager {
     if (!entry) {
       // Not silently ignoring the drop (the old behavior): dropping files is
       // a deliberate gesture, so say why nothing happened.
-      showError("Start the agent first, then drop files to attach them.");
+      showInfo({
+        title: "Start the agent first",
+        detail: "Then drop the files again to attach them.",
+      });
       return;
     }
     entry.term.paste(`${paths.map((p) => `"${p}"`).join(" ")} `);
@@ -991,7 +994,7 @@ export class SessionManager {
     if (hint) {
       this.hintedSessions.add(id);
       this.hintBuffers.delete(id);
-      showError(hint, { sticky: true });
+      showWarning({ ...hint, subject: id });
     }
   }
 

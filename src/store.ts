@@ -65,10 +65,31 @@ export interface GithubSlot {
 
 export type TabId = "agent" | "run" | "setup" | "pr" | "file";
 
+/** How serious a toast is, which sets its icon and how long it stays:
+ * `error` until dismissed, the rest on a timer (see `lib/toasts.ts`). */
+export type ToastKind = "error" | "warning" | "info" | "success";
+
+/** The one next step a toast offers, as a button. Running it dismisses the
+ * toast. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
 export interface Toast {
   id: string;
-  message: string;
-  variant?: "error" | "success";
+  kind: ToastKind;
+  /** What happened, in a few words. */
+  title: string;
+  /** One line on what it means or what to do about it. */
+  detail?: string;
+  /** Worktree id the toast is about, shown when it isn't the selected one. */
+  subject?: string;
+  /** Raw output (git's, the backend's), shown on request in monospace. */
+  output?: string;
+  action?: ToastAction;
+  /** How many times this same toast has fired; shown as ×N past 1. */
+  count: number;
 }
 
 export interface PrPreparation {
@@ -328,8 +349,8 @@ export interface AppState {
    * the Run tab are independent processes that can both be live for the
    * same worktree at once. */
   run: Map<string, RunState>;
-  /** Non-blocking error toasts, shown by `ToastHost` and pushed via
-   * `lib/toasts.ts`'s `showError`. */
+  /** Non-blocking toasts, oldest first, shown by `ToastHost` and pushed via
+   * `lib/toasts.ts`. */
   toasts: Toast[];
   /** Worktree ids whose current waiting period has already been viewed —
    * keeps the fading bell attention cue cleared after you've selected a

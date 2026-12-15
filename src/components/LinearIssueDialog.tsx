@@ -500,7 +500,7 @@ export function LinearIssueDialog() {
         if (isSearchMode) setSearchError(message);
         else setRecentError(message);
       } else {
-        showError(`Couldn't fetch the ticket: ${message}`);
+        showError({ title: "Couldn't fetch the ticket", output: message });
       }
     } finally {
       setAttaching(null);

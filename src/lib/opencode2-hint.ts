@@ -6,17 +6,27 @@
  * fix here would just go stale against upstream).
  */
 
+/** A toast's title and line. */
+export interface Opencode2Hint {
+  title: string;
+  detail: string;
+}
+
 interface KnownError {
   /** The literal error substring to look for in decoded PTY output. */
   marker: string;
   /** Friendly hint to surface once, per session, when `marker` is seen. */
-  hint: string;
+  hint: Opencode2Hint;
 }
 
 const KNOWN_ERRORS: KnownError[] = [
   {
     marker: "Invalid opencode/openai-compatible-chat stream event",
-    hint: "OpenCode v2 hit a known upstream error (invalid stream event) — updating OpenCode v2 usually fixes it.",
+    hint: {
+      title: "OpenCode v2 hit a known upstream error",
+      detail:
+        "Its stream sent an invalid event. Updating OpenCode v2 usually fixes it.",
+    },
   },
 ];
 
@@ -29,7 +39,7 @@ const ANSI_RE = new RegExp(`${ESC}\\[[0-9;?]*[ -/]*[@-~]`, "g");
 
 /** Return a friendly "update opencode2" hint if `text` contains a known
  * upstream error, else `null`. Pure, so it's unit-testable without a PTY. */
-export function detectOpencode2Hint(text: string): string | null {
+export function detectOpencode2Hint(text: string): Opencode2Hint | null {
   const stripped = text.replace(ANSI_RE, "");
   for (const { marker, hint } of KNOWN_ERRORS) {
     if (stripped.includes(marker)) return hint;

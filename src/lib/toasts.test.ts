@@ -1,59 +1,170 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../store";
-import { dismissToast, showError, showSuccess } from "./toasts";
+import {
+  clearToasts,
+  dismissToast,
+  errorText,
+  pauseToasts,
+  resumeToasts,
+  showError,
+  showInfo,
+  showSuccess,
+  showWarning,
+} from "./toasts";
 
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
   vi.useFakeTimers();
 });
 
+afterEach(() => {
+  resumeToasts();
+  clearToasts();
+  vi.useRealTimers();
+});
+
+const toasts = () => useStore.getState().toasts;
+
 describe("showError", () => {
-  it("pushes an error toast with no variant", () => {
-    showError("boom");
-    const toasts = useStore.getState().toasts;
-    expect(toasts).toHaveLength(1);
-    expect(toasts[0]).toMatchObject({ message: "boom" });
-    expect(toasts[0].variant).toBeUndefined();
+  it("pushes an error toast with its parts", () => {
+    showError({
+      title: "Couldn't push",
+      detail: "Origin is ahead.",
+      subject: "corral/hulling",
+      output: new Error("! [rejected]"),
+    });
+    expect(toasts()).toEqual([
+      expect.objectContaining({
+        kind: "error",
+        title: "Couldn't push",
+        detail: "Origin is ahead.",
+        subject: "corral/hulling",
+        output: "! [rejected]",
+        count: 1,
+      }),
+    ]);
   });
 
-  it("auto-dismisses after the default delay", () => {
+  it("takes a bare title", () => {
     showError("boom");
-    vi.advanceTimersByTime(5000);
-    expect(useStore.getState().toasts).toHaveLength(0);
+    expect(toasts()[0]).toMatchObject({ kind: "error", title: "boom" });
+    expect(toasts()[0]).not.toHaveProperty("detail");
   });
 
-  it("stays past the default delay when sticky, but dismisses after 15s", () => {
-    showError("boom", { sticky: true });
-    vi.advanceTimersByTime(5000);
-    expect(useStore.getState().toasts).toHaveLength(1);
-    vi.advanceTimersByTime(10_000);
-    expect(useStore.getState().toasts).toHaveLength(0);
+  it("stays until dismissed", () => {
+    showError("boom");
+    vi.advanceTimersByTime(60_000);
+    expect(toasts()).toHaveLength(1);
   });
 });
 
-describe("showSuccess", () => {
-  it("pushes a success-variant toast", () => {
-    showSuccess("yay");
-    const toasts = useStore.getState().toasts;
-    expect(toasts).toHaveLength(1);
-    expect(toasts[0]).toMatchObject({ message: "yay", variant: "success" });
+describe("timed kinds", () => {
+  it.each([
+    [showSuccess, 4000],
+    [showInfo, 6000],
+    [showWarning, 8000],
+  ] as const)("leave after their delay", (show, ms) => {
+    show("note");
+    vi.advanceTimersByTime(ms - 1);
+    expect(toasts()).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(toasts()).toHaveLength(0);
   });
 
-  it("auto-dismisses after the default delay", () => {
+  it("tags each with its kind", () => {
+    showSuccess("a");
+    showInfo("b");
+    showWarning("c");
+    expect(toasts().map((t) => t.kind)).toEqual(["success", "info", "warning"]);
+  });
+});
+
+describe("pauseToasts", () => {
+  it("holds the timers, then lets them run out from where they stopped", () => {
     showSuccess("yay");
-    vi.advanceTimersByTime(5000);
-    expect(useStore.getState().toasts).toHaveLength(0);
+    vi.advanceTimersByTime(3000);
+    pauseToasts();
+    vi.advanceTimersByTime(10_000);
+    expect(toasts()).toHaveLength(1);
+    resumeToasts();
+    vi.advanceTimersByTime(999);
+    expect(toasts()).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(toasts()).toHaveLength(0);
+  });
+
+  it("starts a toast shown while paused on resume", () => {
+    pauseToasts();
+    showSuccess("yay");
+    vi.advanceTimersByTime(10_000);
+    expect(toasts()).toHaveLength(1);
+    resumeToasts();
+    vi.advanceTimersByTime(4000);
+    expect(toasts()).toHaveLength(0);
+  });
+});
+
+describe("repeats", () => {
+  it("counts the same toast instead of stacking it, and moves it last", () => {
+    showError({ title: "Couldn't fetch", subject: "a/b", output: "502" });
+    showError("Something else");
+    showError({ title: "Couldn't fetch", subject: "a/b", output: "503" });
+    expect(toasts().map((t) => [t.title, t.count])).toEqual([
+      ["Something else", 1],
+      ["Couldn't fetch", 2],
+    ]);
+    expect(toasts()[1].output).toBe("503");
+  });
+
+  it("restarts a timed toast's clock", () => {
+    showSuccess("Copied");
+    vi.advanceTimersByTime(3000);
+    showSuccess("Copied");
+    vi.advanceTimersByTime(3000);
+    expect(toasts()).toHaveLength(1);
+    vi.advanceTimersByTime(1000);
+    expect(toasts()).toHaveLength(0);
+  });
+
+  it("keeps toasts about different worktrees apart", () => {
+    showError({ title: "Run didn't stop", subject: "a/one" });
+    showError({ title: "Run didn't stop", subject: "a/two" });
+    expect(toasts()).toHaveLength(2);
   });
 });
 
 describe("dismissToast", () => {
   it("removes only the toast with the matching id", () => {
-    showError("first", { sticky: true });
-    showError("second", { sticky: true });
-    const [first, second] = useStore.getState().toasts;
+    showError("first");
+    showError("second");
+    const [first, second] = toasts();
     dismissToast(first.id);
-    const remaining = useStore.getState().toasts;
-    expect(remaining).toHaveLength(1);
-    expect(remaining[0].id).toBe(second.id);
+    expect(toasts().map((t) => t.id)).toEqual([second.id]);
+  });
+
+  it("stops a dismissed toast's timer from firing later", () => {
+    showSuccess("a");
+    const [a] = toasts();
+    dismissToast(a.id);
+    showSuccess("b");
+    vi.advanceTimersByTime(4000);
+    expect(toasts()).toHaveLength(0);
+  });
+});
+
+describe("clearToasts", () => {
+  it("removes every toast", () => {
+    showError("a");
+    showSuccess("b");
+    clearToasts();
+    expect(toasts()).toEqual([]);
+  });
+});
+
+describe("errorText", () => {
+  it("reads errors, strings and other values", () => {
+    expect(errorText(new Error("boom"))).toBe("boom");
+    expect(errorText("plain")).toBe("plain");
+    expect(errorText({ code: 1 })).toBe('{"code":1}');
   });
 });

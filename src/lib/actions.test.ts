@@ -260,8 +260,11 @@ describe("removeWorktree", () => {
       await promise;
       // The other worktree is untouched; only the removed row is gone.
       expect(useStore.getState().worktrees).toEqual([other]);
-      expect(useStore.getState().toasts.map((t) => t.message)).toContain(
-        "Cleared out.",
+      expect(useStore.getState().toasts).toContainEqual(
+        expect.objectContaining({
+          kind: "success",
+          title: "Cleared out hulling",
+        }),
       );
       // No reload: the only backend call is the removal itself.
       expect(invoke).toHaveBeenCalledTimes(1);
@@ -309,8 +312,12 @@ describe("removeWorktree", () => {
       const promise = removeWorktree(wt, true);
       await vi.advanceTimersByTimeAsync(200);
       await promise;
-      expect(useStore.getState().toasts.map((t) => t.message)).toEqual([
-        "Cleared out. The branch feat/hulling is still there: git wouldn't delete it.",
+      expect(useStore.getState().toasts).toEqual([
+        expect.objectContaining({
+          kind: "warning",
+          title: "Cleared out hulling",
+          detail: "Git kept the branch feat/hulling.",
+        }),
       ]);
     } finally {
       vi.useRealTimers();

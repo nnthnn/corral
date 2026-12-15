@@ -752,7 +752,7 @@ describe("SessionManager opencode2 update hint", () => {
     expect(
       useStore
         .getState()
-        .toasts.some((t) => t.message.includes("updating OpenCode v2")),
+        .toasts.some((t) => t.detail?.includes("Updating OpenCode v2")),
     ).toBe(true);
   });
 
@@ -778,7 +778,7 @@ describe("SessionManager opencode2 update hint", () => {
     const hintToasts = () =>
       useStore
         .getState()
-        .toasts.filter((t) => t.message.includes("updating OpenCode v2"));
+        .toasts.filter((t) => t.detail?.includes("Updating OpenCode v2"));
     expect(hintToasts()).toHaveLength(1);
 
     // Removing and re-creating the same <project>/<feature> reuses the id, so
@@ -787,7 +787,8 @@ describe("SessionManager opencode2 update hint", () => {
     await mgr.show("corral/hulling");
     fire("session-output", { id: "corral/hulling", data: KNOWN_ERROR_B64 });
 
-    expect(hintToasts()).toHaveLength(2);
+    // Fired again, so counted on the same toast rather than stacked.
+    expect(hintToasts()).toEqual([expect.objectContaining({ count: 2 })]);
   });
 });
 
@@ -1066,7 +1067,7 @@ describe("SessionManager terminal output", () => {
       expect(
         useStore
           .getState()
-          .toasts.some((t) => t.message.includes("updating OpenCode v2")),
+          .toasts.some((t) => t.detail?.includes("Updating OpenCode v2")),
       ).toBe(true);
     } finally {
       useStore.setState((s) => ({

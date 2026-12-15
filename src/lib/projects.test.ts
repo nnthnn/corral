@@ -54,9 +54,9 @@ describe("addProject", () => {
     vi.mocked(open).mockResolvedValueOnce("/home/user/source/my-repo");
     vi.mocked(invoke).mockRejectedValueOnce(new Error("not a git repository"));
     await addProject();
-    const messages = useStore.getState().toasts.map((t) => t.message);
-    expect(messages[0]).toContain("Couldn't add project");
-    expect(messages[0]).toContain("not a git repository");
+    const [toast] = useStore.getState().toasts;
+    expect(toast.title).toBe("Couldn't add the project");
+    expect(toast.output).toContain("not a git repository");
     expect(worktrees.createWorktree).not.toHaveBeenCalled();
   });
 
@@ -67,10 +67,12 @@ describe("addProject", () => {
       new Error("disk full"),
     );
     await addProject();
-    const messages = useStore.getState().toasts.map((t) => t.message);
-    expect(messages[0]).toContain("Project added");
-    expect(messages[0]).toContain("couldn't build the first pen");
-    expect(messages[0]).toContain("disk full");
+    const [toast] = useStore.getState().toasts;
+    expect(toast).toMatchObject({
+      kind: "warning",
+      title: "Added my-repo, but its first pen didn't build",
+      output: "disk full",
+    });
     expect(data.loadAll).toHaveBeenCalled();
   });
 });

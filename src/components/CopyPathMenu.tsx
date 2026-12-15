@@ -70,7 +70,7 @@ async function copy(value: string): Promise<void> {
     // The plugin rejecting is how a denied permission or a bundled-build
     // capability gap surfaces — never let it vanish into an unhandled
     // promise, or the button just reads as broken.
-    showError(`Wouldn't copy the path: ${err}`);
+    showError({ title: "Couldn't copy the path", output: err });
   }
 }
 

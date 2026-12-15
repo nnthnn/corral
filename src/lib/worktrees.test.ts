@@ -373,8 +373,8 @@ describe("mergeWorktree", () => {
     });
     const toasts = useStore.getState().toasts;
     expect(toasts).toHaveLength(1);
-    expect(toasts[0].variant).toBe("success");
-    expect(toasts[0].message).toContain("pushed");
+    expect(toasts[0].kind).toBe("success");
+    expect(toasts[0].title).toContain("pushed");
     expect(useStore.getState().justMergedIds.has("corral/hulling")).toBe(true);
     expect(data.loadAll).toHaveBeenCalled();
   });
@@ -386,14 +386,17 @@ describe("mergeWorktree", () => {
     });
     await mergeWorktree(wt);
     const toasts = useStore.getState().toasts;
-    expect(toasts[0].message).not.toContain("pushed");
+    expect(toasts[0].title).not.toContain("pushed");
   });
 
   it("surfaces a conflict as an error toast and still reloads", async () => {
     vi.mocked(invoke).mockResolvedValueOnce({ outcome: "conflict" });
     await mergeWorktree(wt);
-    expect(useStore.getState().toasts.map((t) => t.message)).toEqual([
-      expect.stringContaining("same ground"),
+    expect(useStore.getState().toasts).toEqual([
+      expect.objectContaining({
+        kind: "error",
+        title: "Two of them hit the same ground",
+      }),
     ]);
     expect(data.loadAll).toHaveBeenCalled();
   });
@@ -405,16 +408,15 @@ describe("mergeWorktree", () => {
       base: "main",
     });
     await mergeWorktree(wt);
-    const messages = useStore.getState().toasts.map((t) => t.message);
-    expect(messages[0]).toContain("wip");
-    expect(messages[0]).toContain("main");
+    const [toast] = useStore.getState().toasts;
+    expect(toast.title).toContain("wip");
+    expect(toast.detail).toContain("main");
   });
 
   it("shows an error toast and still reloads when invoke rejects", async () => {
     vi.mocked(invoke).mockRejectedValueOnce(new Error("network error"));
     await mergeWorktree(wt);
-    const messages = useStore.getState().toasts.map((t) => t.message);
-    expect(messages[0]).toContain("network error");
+    expect(useStore.getState().toasts[0].output).toBe("network error");
     expect(data.loadAll).toHaveBeenCalled();
   });
 
@@ -458,16 +460,19 @@ describe("rebaseWorktree", () => {
     });
     const toasts = useStore.getState().toasts;
     expect(toasts).toHaveLength(1);
-    expect(toasts[0].variant).toBe("success");
-    expect(toasts[0].message).toContain("Rebased");
+    expect(toasts[0].kind).toBe("success");
+    expect(toasts[0].title).toContain("Rebased");
     expect(data.loadAll).toHaveBeenCalled();
   });
 
   it("surfaces a conflict as an error toast and still reloads", async () => {
     vi.mocked(invoke).mockResolvedValueOnce({ outcome: "conflict" });
     await rebaseWorktree(wt);
-    expect(useStore.getState().toasts.map((t) => t.message)).toEqual([
-      expect.stringContaining("conflict"),
+    expect(useStore.getState().toasts).toEqual([
+      expect.objectContaining({
+        kind: "error",
+        title: "Rebase hit a conflict",
+      }),
     ]);
     expect(data.loadAll).toHaveBeenCalled();
   });
@@ -475,24 +480,23 @@ describe("rebaseWorktree", () => {
   it("surfaces dirty as an error toast", async () => {
     vi.mocked(invoke).mockResolvedValueOnce({ outcome: "dirty" });
     await rebaseWorktree(wt);
-    expect(useStore.getState().toasts.map((t) => t.message)).toEqual([
-      expect.stringContaining("Commit or stash"),
+    expect(useStore.getState().toasts).toEqual([
+      expect.objectContaining({ kind: "info", title: "Commit or stash first" }),
     ]);
   });
 
   it("surfaces no_base_branch as an error toast", async () => {
     vi.mocked(invoke).mockResolvedValueOnce({ outcome: "no_base_branch" });
     await rebaseWorktree(wt);
-    expect(useStore.getState().toasts.map((t) => t.message)).toEqual([
-      expect.stringContaining("base branch"),
+    expect(useStore.getState().toasts).toEqual([
+      expect.objectContaining({ title: "No base branch to rebase onto" }),
     ]);
   });
 
   it("shows an error toast and still reloads when invoke rejects", async () => {
     vi.mocked(invoke).mockRejectedValueOnce(new Error("network error"));
     await rebaseWorktree(wt);
-    const messages = useStore.getState().toasts.map((t) => t.message);
-    expect(messages[0]).toContain("network error");
+    expect(useStore.getState().toasts[0].output).toBe("network error");
     expect(data.loadAll).toHaveBeenCalled();
   });
 

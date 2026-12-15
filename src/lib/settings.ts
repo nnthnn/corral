@@ -48,7 +48,13 @@ export function scheduleSettingsSave(): void {
   if (settingsSaveTimer) clearTimeout(settingsSaveTimer);
   settingsSaveTimer = window.setTimeout(() => {
     settingsSaveTimer = null;
-    saveSettings().catch((err) => showError(`Settings wouldn't save: ${err}`));
+    saveSettings().catch((err) =>
+      showError({
+        title: "Settings didn't save",
+        detail: "Your change is still on screen. Change it again to retry.",
+        output: err,
+      }),
+    );
   }, 500);
 }
 

@@ -648,9 +648,9 @@ export function SettingsForm() {
         linear_api_key_set: false,
       }));
       announceLinearKeySaved();
-      showSuccess("Linear API key removed.");
+      showSuccess("Removed the Linear API key");
     } catch (err) {
-      showError(`Couldn't remove the Linear API key: ${err}`);
+      showError({ title: "Couldn't remove the Linear API key", output: err });
     }
   }
 

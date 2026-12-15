@@ -552,7 +552,7 @@ export function FileViewer() {
     try {
       await writeText(ref);
     } catch (err) {
-      showError(`Wouldn't copy ${ref}: ${err}`);
+      showError({ title: `Couldn't copy ${ref}`, output: err });
     }
   }
 

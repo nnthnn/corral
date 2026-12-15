@@ -9,7 +9,7 @@ import {
   unpinWorktrees,
 } from "./actions";
 import { invoke } from "./tauri";
-import { showError } from "./toasts";
+import { showWarning } from "./toasts";
 
 export async function loadAll(): Promise<void> {
   try {
@@ -69,7 +69,10 @@ async function ensureProjectIcons(projects: string[]): Promise<void> {
         const icon = await invoke("project_icon", { project });
         return [project, icon] as const;
       } catch (err) {
-        showError(`Icon wouldn't load for ${project}: ${err}`);
+        showWarning({
+          title: `${project}'s icon didn't load`,
+          output: err,
+        });
         return [project, null] as const;
       }
     }),

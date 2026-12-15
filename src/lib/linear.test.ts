@@ -13,7 +13,11 @@ import { invoke } from "./tauri";
 import * as toasts from "./toasts";
 
 vi.mock("./tauri", () => ({ invoke: vi.fn() }));
-vi.mock("./toasts", () => ({ showError: vi.fn(), showSuccess: vi.fn() }));
+vi.mock("./toasts", () => ({
+  showError: vi.fn(),
+  showInfo: vi.fn(),
+  showSuccess: vi.fn(),
+}));
 
 const issue: LinearIssue = {
   id: "uuid-1",
@@ -34,6 +38,7 @@ beforeEach(() => {
   vi.mocked(invoke).mockReset();
   vi.mocked(toasts.showError).mockReset();
   vi.mocked(toasts.showSuccess).mockReset();
+  vi.mocked(toasts.showInfo).mockReset();
 });
 
 describe("formatIssueAttachment", () => {
@@ -99,8 +104,8 @@ describe("attachIssueToAgent", () => {
 
     expect(await attachIssueToAgent(issue)).toBe(false);
     expect(toasts.showSuccess).not.toHaveBeenCalled();
-    expect(toasts.showError).toHaveBeenCalledWith(
-      "Start the agent first, then attach a ticket.",
+    expect(toasts.showInfo).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Start the agent first" }),
     );
   });
 
@@ -165,7 +170,7 @@ describe("attachGithubIssueToAgent", () => {
     expect(prompt).toContain("/tmp/corral-attach-2.txt");
     expect(prompt.endsWith(" ")).toBe(true);
     expect(toasts.showSuccess).toHaveBeenCalledWith(
-      "Attached #42 to the agent.",
+      "Attached #42 to the agent",
     );
   });
 
@@ -173,8 +178,8 @@ describe("attachGithubIssueToAgent", () => {
     vi.mocked(invoke).mockResolvedValue("/tmp/corral-attach-2.txt");
     useStore.setState({ sessionMgr: { insertToActive: () => false } as never });
     expect(await attachGithubIssueToAgent(ghIssue)).toBe(false);
-    expect(toasts.showError).toHaveBeenCalledWith(
-      "Start the agent first, then attach a ticket.",
+    expect(toasts.showInfo).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Start the agent first" }),
     );
 
     vi.mocked(invoke).mockRejectedValue("disk full");
@@ -182,7 +187,7 @@ describe("attachGithubIssueToAgent", () => {
     useStore.setState({ sessionMgr: { insertToActive } as never });
     expect(await attachGithubIssueToAgent(ghIssue)).toBe(false);
     expect(insertToActive).not.toHaveBeenCalled();
-    expect(toasts.showError).toHaveBeenCalledTimes(2);
+    expect(toasts.showError).toHaveBeenCalledTimes(1);
   });
 });
 

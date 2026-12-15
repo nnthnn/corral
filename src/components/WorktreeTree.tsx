@@ -305,9 +305,11 @@ export function WorktreeTree() {
                 data-project-add={project}
                 onClick={() =>
                   createWorktree(project).catch((err) =>
-                    showError(
-                      `Couldn't build the pen. Check the path and try again. (${err})`,
-                    ),
+                    showError({
+                      title: `Couldn't build a pen in ${project}`,
+                      detail: "Check the project's path, then try again.",
+                      output: err,
+                    }),
                   )
                 }
               >

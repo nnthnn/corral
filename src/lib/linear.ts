@@ -1,7 +1,7 @@
 import { useStore } from "../store";
 import type { GithubIssue, LinearIssue } from "../types";
 import { invoke } from "./tauri";
-import { showError, showSuccess } from "./toasts";
+import { showError, showInfo, showSuccess } from "./toasts";
 
 /** Window event fired after the Linear API key is added, replaced, or removed,
  * so the open dialog drops a result list that belongs to the old key. A DOM
@@ -91,7 +91,11 @@ async function attachToAgent(
   try {
     path = await invoke("save_text_attachment", { text });
   } catch (err) {
-    showError(`Couldn't write the ticket attachment: ${err}`);
+    showError({
+      title: "Couldn't attach the ticket",
+      detail: "Writing its text to a temp file failed.",
+      output: err,
+    });
     return false;
   }
 
@@ -101,10 +105,13 @@ async function attachToAgent(
   const inserted =
     useStore.getState().sessionMgr?.insertToActive(buildPrompt(path)) ?? false;
   if (!inserted) {
-    showError("Start the agent first, then attach a ticket.");
+    showInfo({
+      title: "Start the agent first",
+      detail: "Then attach the ticket again.",
+    });
     return false;
   }
-  showSuccess(`Attached ${label} to the agent.`);
+  showSuccess(`Attached ${label} to the agent`);
   return true;
 }
 

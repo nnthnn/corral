@@ -429,7 +429,8 @@ describe("RunPanel", () => {
     await waitFor(() =>
       expect(useStore.getState().toasts).toEqual([
         expect.objectContaining({
-          message: "Run wouldn't start: Error: boom",
+          title: "Run didn't start",
+          output: "boom",
         }),
       ]),
     );
@@ -796,7 +797,9 @@ describe("RunPanel", () => {
       expect(useStore.getState().toasts).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
-            message: "Couldn't check the current run: Error: boom",
+            title: "Run didn't start",
+            detail: "Couldn't tell whether a run is already going.",
+            output: "boom",
           }),
         ]),
       ),

@@ -1110,3 +1110,27 @@ body.suspend-hover * {
     animation: project-add-nudge 500ms ease-out 2;
   }
 }
+
+/* A toast's time left: the line shrinks to nothing as its timer runs, and
+ * stops while the pointer is over the stack, as the timer does
+ * (`pauseToasts`). */
+@keyframes toast-timer {
+  from {
+    width: 100%;
+  }
+  to {
+    width: 0;
+  }
+}
+.toast-timer {
+  animation: toast-timer linear forwards;
+}
+.toast-host:hover .toast-timer {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: reduce) {
+  .toast-timer {
+    animation: none;
+    width: 0;
+  }
+}

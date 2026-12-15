@@ -163,7 +163,7 @@ function worktreeActions(
         Icon: Square,
         run: () =>
           invoke("stop_run", { key: id }).catch((err) =>
-            showError(`Run wouldn't stop: ${err}`),
+            showError({ title: "Run didn't stop", subject: id, output: err }),
           ),
       });
     }

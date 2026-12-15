@@ -13,7 +13,7 @@ import {
 import { syncPr } from "./pr";
 import { toggleSetting } from "./settings";
 import { invoke } from "./tauri";
-import { showError, showSuccess } from "./toasts";
+import { showError, showInfo, showSuccess, showWarning } from "./toasts";
 
 /** Create a worktree with an auto-picked placeholder feature name — used by
  * the sidebar's per-group "+" button, which already knows the project and
@@ -28,7 +28,7 @@ export async function createWorktree(project: string): Promise<Worktree> {
   selectWorktree(wtId(wt));
   await loadAll();
   void startAgent(wt);
-  showSuccess("New pen's ready.");
+  showSuccess({ title: "New pen's ready", subject: wtId(wt) });
   return wt;
 }
 
@@ -89,7 +89,12 @@ export async function setWorktreeNote(
       note: trimmed,
     });
   } catch (err) {
-    showError(`Couldn't save note: ${err}`);
+    showError({
+      title: "Couldn't save the note",
+      detail: "It shows here, but will be gone after a restart.",
+      subject: id,
+      output: err,
+    });
   }
 }
 
@@ -138,45 +143,75 @@ export async function mergeWorktree(wt: Worktree): Promise<void> {
     });
     switch (result.outcome) {
       case "merged": {
-        showSuccess(
-          result.pushed
-            ? "Merged into main and pushed to origin."
-            : "Merged into main.",
-        );
+        showSuccess({
+          title: result.pushed
+            ? "Merged into main and pushed"
+            : "Merged into main",
+          subject: id,
+        });
         const justMergedIds = new Set(useStore.getState().justMergedIds);
         justMergedIds.add(id);
         useStore.setState({ justMergedIds });
         break;
       }
       case "conflict":
-        showError(
-          "Two of them hit the same ground. Resolve it in the terminal, then merge again.",
-        );
+        showError({
+          title: "Two of them hit the same ground",
+          detail:
+            "The merge conflicted. Resolve it in the terminal, then merge again.",
+          subject: id,
+        });
         break;
       case "dirty":
-        showError("Commit or stash changes before merging.");
+        showInfo({
+          title: "Commit or stash first",
+          detail:
+            "This worktree has uncommitted changes, so it can't merge yet.",
+          subject: id,
+        });
         break;
       case "no_base_branch":
-        showError("Couldn't find a base branch to merge into.");
+        showError({
+          title: "No base branch to merge into",
+          detail: "Set one in the project's settings.",
+          subject: id,
+          action: {
+            label: "Project settings",
+            run: () => openProjectSettingsDialog(wt.project),
+          },
+        });
         break;
       case "base_diverged":
-        showError(
-          `The main repo's "${result.base}" branch has drifted from its remote. Reconcile it there (e.g. git pull --rebase), then merge again.`,
-        );
+        showError({
+          title: `${result.base} has drifted from origin`,
+          detail: `Reconcile ${result.base} in the main repo (git pull --rebase), then merge again.`,
+          subject: id,
+        });
         break;
       case "merged_push_failed":
-        showError(
-          `Merged into main locally, but pushing to origin failed. See what's blocking it. (${result.error})`,
-        );
+        showWarning({
+          title: "Merged, but couldn't push",
+          detail:
+            "The merge is in main locally. Push it once git's complaint is fixed.",
+          subject: id,
+          output: result.error,
+        });
         break;
       case "not_on_base_branch":
-        showError(
-          `The main repo is on branch "${result.current}", not "${result.base}". Check out ${result.base} there first.`,
-        );
+        showError({
+          title: `Main repo is on ${result.current}`,
+          detail: `Check out ${result.base} there, then merge again.`,
+          subject: id,
+        });
         break;
     }
   } catch (err) {
-    showError(`Git pushed back. See what's blocking it. (${err})`);
+    showError({
+      title: "Merge didn't go through",
+      detail: "Git refused it. The details say why.",
+      subject: id,
+      output: err,
+    });
   } finally {
     const stillMerging = new Set(useStore.getState().mergingIds);
     stillMerging.delete(id);
@@ -198,22 +233,42 @@ export async function rebaseWorktree(wt: Worktree): Promise<void> {
     });
     switch (result.outcome) {
       case "rebased":
-        showSuccess("Rebased onto the base branch.");
+        showSuccess({ title: "Rebased onto the base branch", subject: id });
         break;
       case "conflict":
-        showError(
-          "Rebase hit a conflict. Resolve it manually, then try again.",
-        );
+        showError({
+          title: "Rebase hit a conflict",
+          detail: "Resolve it in the terminal, then rebase again.",
+          subject: id,
+        });
         break;
       case "dirty":
-        showError("Commit or stash changes before rebasing.");
+        showInfo({
+          title: "Commit or stash first",
+          detail:
+            "This worktree has uncommitted changes, so it can't rebase yet.",
+          subject: id,
+        });
         break;
       case "no_base_branch":
-        showError("Couldn't find a base branch to rebase onto.");
+        showError({
+          title: "No base branch to rebase onto",
+          detail: "Set one in the project's settings.",
+          subject: id,
+          action: {
+            label: "Project settings",
+            run: () => openProjectSettingsDialog(wt.project),
+          },
+        });
         break;
     }
   } catch (err) {
-    showError(`Git pushed back. See what's blocking it. (${err})`);
+    showError({
+      title: "Rebase didn't go through",
+      detail: "Git refused it. The details say why.",
+      subject: id,
+      output: err,
+    });
   } finally {
     const stillRebasing = new Set(useStore.getState().rebasingIds);
     stillRebasing.delete(id);
@@ -369,19 +424,28 @@ export async function askAgentToPreparePullRequest(
   // block this worktree's preparation.
   const cap = githubFor(initial.github, wt.project);
   if (cap && githubNeedsGh(cap)) {
-    showError(`${githubHeadline(cap)} — fix it in Settings, then try again.`);
+    showError({
+      title: githubHeadline(cap) ?? "GitHub isn't ready",
+      detail: "Fix it in Settings, then prepare the PR again.",
+    });
     openGithubSettings();
     return;
   }
   const session = initial.sessions.get(id);
   if (initial.selectedId !== id || !session?.running) {
-    showError("Start the agent for this worktree before preparing a PR.");
+    showInfo({
+      title: "Start the agent first",
+      detail: "The agent prepares the PR, so it needs to be running.",
+      subject: id,
+    });
     return;
   }
   if (!session.waiting) {
-    showError(
-      "Wait for the agent to finish its current task before preparing a PR.",
-    );
+    showInfo({
+      title: "Wait for the agent to finish",
+      detail: "It's mid-task. Prepare the PR once it's waiting.",
+      subject: id,
+    });
     return;
   }
   const token = ++nextPrPreparationToken;
@@ -415,22 +479,30 @@ export async function askAgentToPreparePullRequest(
   const current = useStore.getState();
   if (current.selectedId !== id || !current.sessions.get(id)?.running) {
     clearPrPreparation(id, token);
-    showError(
-      "PR preparation was cancelled because the active worktree changed.",
-    );
+    showInfo({
+      title: "PR preparation cancelled",
+      detail: "You switched worktrees before it started.",
+      subject: id,
+    });
     return;
   }
   useStore.setState({ activeTab: "agent" });
   if (!(await current.sessionMgr?.submitTo(id, prompt))) {
     clearPrPreparation(id, token);
-    showError("Couldn't send PR instructions to the active agent.");
+    showError({
+      title: "Couldn't reach the agent",
+      detail: "The PR instructions didn't send. Try again.",
+      subject: id,
+    });
     return;
   }
-  showSuccess(
-    kind === "update"
-      ? "Asked the agent to push updates to this pull request."
-      : "Asked the agent to prepare this pull request.",
-  );
+  showSuccess({
+    title:
+      kind === "update"
+        ? "Asked the agent to update the PR"
+        : "Asked the agent to prepare a PR",
+    subject: id,
+  });
 }
 
 /** Fetch and cache PR state for `wt`, keyed by `wtId`.

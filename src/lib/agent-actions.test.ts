@@ -124,9 +124,13 @@ describe("startAgent", () => {
   it("shows a toast on failure", async () => {
     vi.mocked(invoke).mockRejectedValueOnce(new Error("backend down"));
     await startAgent(wt);
-    expect(useStore.getState().toasts.map((t) => t.message)).toContain(
-      "Wouldn't start. Check your agent executable PATH. (Error: backend down)",
-    );
+    expect(useStore.getState().toasts).toEqual([
+      expect.objectContaining({
+        kind: "error",
+        title: "Agent didn't start",
+        output: "backend down",
+      }),
+    ]);
   });
 
   it("tracks startingIds while the invoke is in flight, and clears it after", async () => {

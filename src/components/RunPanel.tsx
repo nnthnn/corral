@@ -25,7 +25,7 @@ import {
   createLinkedTerminal,
   resolveTerminalFontFamily,
 } from "../lib/terminal";
-import { showError } from "../lib/toasts";
+import { showError, showWarning } from "../lib/toasts";
 import { THEME } from "../session";
 import { useStore } from "../store";
 import type { RunTarget, RunTargets, Worktree } from "../types";
@@ -145,7 +145,13 @@ export function RunPanel({ wt }: { wt: Worktree }) {
           run.set(id, next);
           useStore.setState({ run });
         })
-        .catch((err) => showError(`Run output wouldn't load: ${err}`));
+        .catch((err) =>
+          showError({
+            title: "Run output didn't load",
+            subject: id,
+            output: err,
+          }),
+        );
     }
     // Always refetch (not just when the map lacks `id`), so a justfile or
     // package.json edited since this worktree was last viewed shows up. Guard
@@ -173,7 +179,14 @@ export function RunPanel({ wt }: { wt: Worktree }) {
           prev.get(id) ? prev : new Map(prev).set(id, resolved),
         );
       })
-      .catch((err) => showError(`Couldn't resolve a run command: ${err}`));
+      .catch((err) =>
+        showWarning({
+          title: "Couldn't suggest a run command",
+          detail: "Type the command to run instead.",
+          subject: id,
+          output: err,
+        }),
+      );
   }, [id, wt.project, wt.feature]);
 
   // Create the terminal (once per worktree id) and write any newly-arrived
@@ -361,7 +374,12 @@ export function RunPanel({ wt }: { wt: Worktree }) {
       // Fail closed: if the backend can't say whether a run is already alive,
       // starting anyway would hit `start_run`'s "already running" and report
       // that instead of the real problem.
-      showError(`Couldn't check the current run: ${err}`);
+      showError({
+        title: "Run didn't start",
+        detail: "Couldn't tell whether a run is already going.",
+        subject: id,
+        output: err,
+      });
       return;
     }
     if (!probe.shouldStart) {
@@ -387,7 +405,7 @@ export function RunPanel({ wt }: { wt: Worktree }) {
         exit_code: null,
       });
       useStore.setState({ run: rolledBack });
-      showError(`Run wouldn't start: ${err}`);
+      showError({ title: "Run didn't start", subject: id, output: err });
     }
   }
 
@@ -455,7 +473,7 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     try {
       await invoke("stop_run", { key: id });
     } catch (err) {
-      showError(`Run wouldn't stop: ${err}`);
+      showError({ title: "Run didn't stop", subject: id, output: err });
     }
   }
 

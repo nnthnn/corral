@@ -128,14 +128,16 @@ export async function mergePr(wt: Worktree): Promise<void> {
       feature: wt.feature,
     });
     if (result.outcome === "merged") {
-      showSuccess("Merged the PR on GitHub.", { sticky: true });
+      showSuccess({ title: "Merged the PR on GitHub", subject: id });
     } else {
-      showError(`GitHub rejected the merge: ${result.reason}`, {
-        sticky: true,
+      showError({
+        title: "GitHub didn't merge the PR",
+        detail: result.reason,
+        subject: id,
       });
     }
   } catch (err) {
-    showError(`Merge failed: ${err}`, { sticky: true });
+    showError({ title: "Couldn't merge the PR", subject: id, output: err });
   } finally {
     await syncPrTracked(wt, { force: true });
     const stillMerging = new Set(useStore.getState().mergingPrIds);
@@ -157,9 +159,13 @@ export async function markPrReady(wt: Worktree): Promise<void> {
   useStore.setState({ markingPrReadyIds });
   try {
     await invoke("mark_pr_ready", { project: wt.project, feature: wt.feature });
-    showSuccess("Marked the PR ready for review.");
+    showSuccess({ title: "PR marked ready for review", subject: id });
   } catch (err) {
-    showError(`Couldn't mark the PR ready: ${err}`, { sticky: true });
+    showError({
+      title: "Couldn't mark the PR ready",
+      subject: id,
+      output: err,
+    });
   } finally {
     await syncPrTracked(wt, { force: true });
     const stillMarking = new Set(useStore.getState().markingPrReadyIds);
@@ -195,7 +201,13 @@ export async function addCheckToChat(
     useStore.setState({ activeTab: "agent" });
     useStore.getState().sessionMgr?.pasteToActive(prompt);
   } catch (err) {
-    showError(`Couldn't fetch the failing log: ${err}`);
+    showError({
+      title: "Couldn't fetch the failing log",
+      detail: `For ${check.name}. GitHub may be slow; try again.`,
+      subject: wtId(wt),
+      output: err,
+      action: { label: "Try again", run: () => void addCheckToChat(wt, check) },
+    });
   }
 }
 

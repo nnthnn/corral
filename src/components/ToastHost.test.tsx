@@ -1,0 +1,132 @@
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearToasts,
+  resumeToasts,
+  showError,
+  showInfo,
+  showSuccess,
+} from "../lib/toasts";
+import { useStore } from "../store";
+import { ToastHost } from "./ToastHost";
+
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: vi.fn(async () => {}),
+}));
+
+beforeEach(() => {
+  useStore.setState(useStore.getInitialState());
+});
+
+afterEach(() => {
+  resumeToasts();
+  clearToasts();
+});
+
+describe("ToastHost", () => {
+  it("renders nothing with no toasts", () => {
+    const { container } = render(<ToastHost />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("shows the title and line, and errors as alerts", () => {
+    render(<ToastHost />);
+    act(() => {
+      showError({ title: "Couldn't push", detail: "Origin is ahead." });
+      showInfo("Start the agent first");
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Couldn't pushOrigin is ahead.",
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Start the agent first",
+    );
+  });
+
+  it("names the worktree only when it isn't the selected one", () => {
+    useStore.setState({ selectedId: "corral/hulling" });
+    render(<ToastHost />);
+    act(() => {
+      showError({ title: "Run didn't stop", subject: "corral/hulling" });
+      showError({ title: "Run didn't stop", subject: "corral/shucking" });
+    });
+    expect(screen.queryByText("corral / hulling")).toBeNull();
+    expect(screen.getByText("corral / shucking")).toBeInTheDocument();
+  });
+
+  it("keeps raw output behind a toggle, with a copy button", async () => {
+    render(<ToastHost />);
+    act(() =>
+      showError({ title: "Merge didn't go through", output: "! [rejected]" }),
+    );
+    expect(screen.queryByText("! [rejected]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show details" }));
+    expect(screen.getByText("! [rejected]")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Copy details" }));
+    expect(writeText).toHaveBeenCalledWith("! [rejected]");
+    fireEvent.click(screen.getByRole("button", { name: "Hide details" }));
+    expect(screen.queryByText("! [rejected]")).toBeNull();
+  });
+
+  it("runs the action and dismisses the toast", () => {
+    const run = vi.fn();
+    render(<ToastHost />);
+    act(() =>
+      showError({
+        title: "Agent didn't start",
+        action: { label: "Open Settings", run },
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open Settings" }));
+    expect(run).toHaveBeenCalledOnce();
+    expect(useStore.getState().toasts).toEqual([]);
+  });
+
+  it("shows a repeat's count", () => {
+    render(<ToastHost />);
+    act(() => {
+      showError("Couldn't fetch the failing log");
+      showError("Couldn't fetch the failing log");
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("×2");
+  });
+
+  it("folds all but the newest three, and clears them all", () => {
+    render(<ToastHost />);
+    act(() => {
+      for (const n of [1, 2, 3, 4, 5]) showError(`Error ${n}`);
+    });
+    expect(screen.getAllByRole("alert").map((a) => a.textContent)).toEqual([
+      "Error 3",
+      "Error 4",
+      "Error 5",
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "2 earlier" }));
+    expect(screen.getAllByRole("alert")).toHaveLength(5);
+    fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+    expect(screen.getAllByRole("alert")).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+    expect(useStore.getState().toasts).toEqual([]);
+  });
+
+  it("holds timed toasts while the pointer is over the stack", () => {
+    vi.useFakeTimers();
+    try {
+      render(<ToastHost />);
+      act(() => showSuccess("Copied"));
+      fireEvent.mouseEnter(
+        screen.getByRole("region", { name: "Notifications" }),
+      );
+      act(() => vi.advanceTimersByTime(10_000));
+      expect(screen.getByRole("status")).toBeInTheDocument();
+      fireEvent.mouseLeave(
+        screen.getByRole("region", { name: "Notifications" }),
+      );
+      act(() => vi.advanceTimersByTime(4000));
+      expect(screen.queryByRole("status")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
