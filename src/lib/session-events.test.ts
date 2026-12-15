@@ -375,10 +375,7 @@ describe("onSessionStatus", () => {
       worktrees: [{ ...wt, status: dirtyStatus }],
       sessions: new Map([["corral/hulling", session({ waiting: false })]]),
       preparingPr: new Map([
-        [
-          "corral/hulling",
-          { token: 6, kind: "update", initialAhead: 0, waits: 0 },
-        ],
+        ["corral/hulling", { token: 6, kind: "update", initialAhead: 0 }],
       ]),
     });
     vi.mocked(invoke).mockImplementation(
@@ -387,10 +384,11 @@ describe("onSessionStatus", () => {
 
     onSessionStatus("corral/hulling", true);
     await vi.waitFor(() =>
-      expect(useStore.getState().preparingPr.get("corral/hulling")?.waits).toBe(
-        1,
-      ),
+      expect(
+        useStore.getState().preparingPr.get("corral/hulling")?.clarified,
+      ).toBe(true),
     );
+    expect(useStore.getState().preparingPr.has("corral/hulling")).toBe(true);
     // The turn's own `pr_read` has landed by the time the completion logic
     // ran; make sure the store agrees before the second turn refreshes it.
     await vi.waitFor(() =>
@@ -399,6 +397,85 @@ describe("onSessionStatus", () => {
       ).toBe(7),
     );
 
+    onSessionStatus("corral/hulling", false);
+    vi.mocked(invoke).mockImplementation(
+      byCommand({ pr, status: dirtyStatus }),
+    );
+    onSessionStatus("corral/hulling", true);
+    await vi.waitFor(() =>
+      expect(useStore.getState().preparingPr.has("corral/hulling")).toBe(false),
+    );
+  });
+
+  it("does not complete a dirty-only update from a mid-task pause with unpushed work", async () => {
+    // DEV-49: a pause that shows unpushed work (the agent committed and is
+    // still mid-task, maybe asking another question) must clear the
+    // clarification latch, so the next pause at ahead === 0 with a dirty tree
+    // is not mistaken for the agent finishing the dirty-only update.
+    const dirtyStatus = {
+      has_remote: true,
+      ahead: 0,
+      staged: 0,
+      modified: 1,
+      untracked: 0,
+    } as Worktree["status"];
+    const unpushedStatus = { ...dirtyStatus, ahead: 2 } as Worktree["status"];
+    const pr: PrInfo = {
+      number: 7,
+      url: "https://github.com/x/y/pull/7",
+      state: "open",
+      is_draft: false,
+      version: null,
+      review_decision: "",
+    };
+    useStore.setState({
+      worktrees: [{ ...wt, status: dirtyStatus }],
+      sessions: new Map([["corral/hulling", session({ waiting: false })]]),
+      preparingPr: new Map([
+        ["corral/hulling", { token: 11, kind: "update", initialAhead: 0 }],
+      ]),
+    });
+    // First pause: the agent asks before touching anything; the latch arms.
+    vi.mocked(invoke).mockImplementation(
+      byCommand({ pr, status: dirtyStatus }),
+    );
+    onSessionStatus("corral/hulling", true);
+    await vi.waitFor(() =>
+      expect(
+        useStore.getState().preparingPr.get("corral/hulling")?.clarified,
+      ).toBe(true),
+    );
+
+    // Second pause: the agent committed and is asking a mid-task question —
+    // unpushed work resets the latch and leaves the preparation active.
+    onSessionStatus("corral/hulling", false);
+    vi.mocked(invoke).mockImplementation(
+      byCommand({ pr, status: unpushedStatus }),
+    );
+    onSessionStatus("corral/hulling", true);
+    await vi.waitFor(() =>
+      expect(
+        useStore.getState().preparingPr.get("corral/hulling")?.clarified,
+      ).toBe(false),
+    );
+    expect(useStore.getState().preparingPr.has("corral/hulling")).toBe(true);
+
+    // Third pause: pushed (ahead === 0) but the tree is still dirty — the
+    // stale latch must not complete the preparation before the agent says
+    // it is done. (It arms again for the round-trip that follows.)
+    onSessionStatus("corral/hulling", false);
+    vi.mocked(invoke).mockImplementation(
+      byCommand({ pr, status: dirtyStatus }),
+    );
+    onSessionStatus("corral/hulling", true);
+    await vi.waitFor(() =>
+      expect(
+        useStore.getState().preparingPr.get("corral/hulling")?.clarified,
+      ).toBe(true),
+    );
+    expect(useStore.getState().preparingPr.has("corral/hulling")).toBe(true);
+
+    // Fourth pause: the user answered and the agent is done.
     onSessionStatus("corral/hulling", false);
     vi.mocked(invoke).mockImplementation(
       byCommand({ pr, status: dirtyStatus }),
