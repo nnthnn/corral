@@ -3,6 +3,7 @@ import type { PrInfo, Worktree } from "../types";
 import { orderProjects, togglePinned, wtId } from "../utils";
 import { selectWorktree } from "./actions";
 import { startAgent } from "./agent-actions";
+import { sendToAgent } from "./agent-chat";
 import { loadAll } from "./data";
 import {
   githubFor,
@@ -303,8 +304,8 @@ branch's other history was built.`;
  * rebase` and auto-aborts on the first conflict, leaving the worktree
  * untouched), this lets Claude actually work through conflicts. Only wired
  * up for `RebaseButton`'s `"chat"` mode (`ChangesPane`, always the active
- * worktree) — pasting into "the active session" isn't meaningful for a
- * worktree that isn't currently selected. Writes the how-to as a temp-file
+ * worktree) — asking the agent of a worktree that isn't selected would
+ * happen out of sight. Writes the how-to as a temp-file
  * attachment (see `addCheckToChat`'s doc comment for why: same reasoning
  * applies to a multi-step how-to as to a long log) and falls back to an
  * inline summary if that write fails. */
@@ -319,8 +320,7 @@ export async function askClaudeToRebase(
   const prompt = path
     ? `This branch has conflicts with its base branch (\`${base}\`). Please rebase it, resolving any conflicts that come up. See "${path}" for step-by-step instructions.`
     : `This branch has conflicts with its base branch (\`${base}\`). Please rebase onto it (\`git rebase origin/${base}\`), resolving any conflicts that come up, then force-push with lease if it already has a remote.`;
-  useStore.setState({ activeTab: "agent" });
-  useStore.getState().sessionMgr?.pasteToActive(prompt);
+  await sendToAgent(wt, prompt);
 }
 
 type PrPreparationKind = "create" | "update";

@@ -558,26 +558,6 @@ describe("SessionManager prompt submission", () => {
     document.body.appendChild(container);
   });
 
-  it("pastes text into the active session's terminal and submits it", async () => {
-    const mgr = new SessionManager({ container, fontSize: 13 });
-    await mgr.show("corral/hulling");
-    const term = FakeTerminal.instances[0];
-
-    mgr.pasteToActive("hello from a check");
-
-    expect(term.paste).toHaveBeenCalledWith("hello from a check");
-    expect(writeSession).toHaveBeenCalledWith({
-      id: "corral/hulling",
-      data: "\r",
-    });
-  });
-
-  it("does nothing when there's no active session", () => {
-    const mgr = new SessionManager({ container, fontSize: 13 });
-    expect(mgr.pasteToActive("no active session")).toBe(false);
-    expect(writeSession).not.toHaveBeenCalled();
-  });
-
   it("submits reliably to a specific session, echoing into that terminal only", async () => {
     const mgr = new SessionManager({ container, fontSize: 13 });
     await mgr.show("corral/hulling");

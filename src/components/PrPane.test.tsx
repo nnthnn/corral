@@ -593,7 +593,7 @@ describe("PrPane", () => {
     });
     render(<PrPane wt={wt} />);
     fireEvent.click(screen.getByText("Add to chat"));
-    expect(checks.addCommentsToChat).toHaveBeenCalledWith([
+    expect(checks.addCommentsToChat).toHaveBeenCalledWith(wt, [
       details.comments[0],
     ]);
   });
@@ -719,7 +719,10 @@ describe("PrPane", () => {
     });
     render(<PrPane wt={wt} />);
     fireEvent.click(screen.getByText("Add all comments to chat"));
-    expect(checks.addCommentsToChat).toHaveBeenCalledWith(twoComments.comments);
+    expect(checks.addCommentsToChat).toHaveBeenCalledWith(
+      wt,
+      twoComments.comments,
+    );
   });
 
   it("shows the PR status badge derived from prInfoByWtId, preferring draft over open", () => {
@@ -2072,7 +2075,7 @@ describe("PrPane timeline", () => {
     expect(card?.querySelectorAll("article")).toHaveLength(0);
     // One "Add to chat" per card, handing over the whole review.
     fireEvent.click(within(card as HTMLElement).getByText("Add to chat"));
-    expect(checks.addCommentsToChat).toHaveBeenCalledWith([
+    expect(checks.addCommentsToChat).toHaveBeenCalledWith(wt, [
       timelineDetails.comments[0],
     ]);
   });

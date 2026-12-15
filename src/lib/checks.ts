@@ -7,6 +7,7 @@ import type {
   Worktree,
 } from "../types";
 import { wtId } from "../utils";
+import { sendToAgent } from "./agent-chat";
 import { loadAll } from "./data";
 import { syncPr, syncPrTracked } from "./pr";
 import { invoke } from "./tauri";
@@ -198,8 +199,7 @@ export async function addCheckToChat(
     const prompt = path
       ? `Check "${check.name}" failed on this branch. See the failing job's log at "${path}" for details. Please diagnose and fix.`
       : `Check "${check.name}" failed on this branch. Here's the failing job's log:\n\n${log}\n\nPlease diagnose and fix.`;
-    useStore.setState({ activeTab: "agent" });
-    useStore.getState().sessionMgr?.pasteToActive(prompt);
+    await sendToAgent(wt, prompt);
   } catch (err) {
     showError({
       title: "Couldn't fetch the failing log",
@@ -222,10 +222,13 @@ export function formatPrCommentLocation(
 }
 
 /** Switches to the Agent tab, then pastes and submits one or more PR
- * comments into the active session's terminal — the per-row "Add to chat" /
+ * comments into `wt`'s agent (`sendToAgent`) — the per-row "Add to chat" /
  * bulk "Add all comments to chat" actions in `PrPane`. Multiple comments are
  * concatenated into a single paste rather than one paste per comment. */
-export function addCommentsToChat(comments: PrComment[]): void {
+export async function addCommentsToChat(
+  wt: Worktree,
+  comments: PrComment[],
+): Promise<void> {
   const feedback = comments.flatMap((comment) =>
     comment.inline_comments?.length
       ? [...(comment.body.trim() ? [comment] : []), ...comment.inline_comments]
@@ -242,6 +245,5 @@ export function addCommentsToChat(comments: PrComment[]): void {
       : `PR comments:\n\n${feedback
           .map((c) => `From ${c.author}:\n${body(c)}`)
           .join("\n\n")}\n\nPlease address this feedback.`;
-  useStore.setState({ activeTab: "agent" });
-  useStore.getState().sessionMgr?.pasteToActive(prompt);
+  await sendToAgent(wt, prompt);
 }
