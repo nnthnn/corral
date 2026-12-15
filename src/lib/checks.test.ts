@@ -10,7 +10,9 @@ import {
   checksBlockedNote,
   fetchPrChecks,
   fetchPrDetails,
+  forgetChecksState,
   mergePr,
+  moveChecksState,
   summarizeChecks,
 } from "./checks";
 import * as data from "./data";
@@ -144,6 +146,111 @@ describe("fetchPrChecks", () => {
     // tell the fetch failed off the resolved value.
     expect(await result).toBe(false);
     expect(showErrorSpy).not.toHaveBeenCalled();
+  });
+
+  it("remembers why the last fetch failed and forgets it on a success", async () => {
+    vi.mocked(invoke).mockRejectedValueOnce(
+      new Error("gh failed: `gh pr checks`: HTTP 429: rate limit exceeded"),
+    );
+    expect(await fetchPrChecks(wt)).toBe(false);
+    expect(useStore.getState().checksErrors.get("corral/hulling")).toBe(
+      "gh failed: `gh pr checks`: HTTP 429: rate limit exceeded",
+    );
+
+    vi.mocked(invoke).mockResolvedValueOnce([passCheck]);
+    expect(await fetchPrChecks(wt)).toBe(true);
+    expect(useStore.getState().checksErrors.has("corral/hulling")).toBe(false);
+  });
+
+  it("drops a fetch that resolves after the worktree was forgotten", async () => {
+    // `finishRowExit` bumps the generation; a `pr_checks` still in flight for
+    // the removed id must not repopulate its caches when it finally lands.
+    let resolve!: (checks: CheckRun[]) => void;
+    vi.mocked(invoke).mockReturnValueOnce(
+      new Promise<CheckRun[]>((res) => {
+        resolve = res;
+      }),
+    );
+    const pending = fetchPrChecks(wt);
+    forgetChecksState("corral/hulling");
+    resolve([passCheck]);
+    expect(await pending).toBe(false);
+    expect(useStore.getState().checksByWtId.has("corral/hulling")).toBe(false);
+    expect(useStore.getState().fetchedChecksIds.has("corral/hulling")).toBe(
+      false,
+    );
+  });
+
+  it("moves the check caches and clears the old id's in-flight call on rename", async () => {
+    useStore.setState({
+      checksByWtId: new Map([["corral/hulling", [passCheck]]]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+      checksErrors: new Map([["corral/hulling", "rate limit"]]),
+    });
+    moveChecksState("corral/hulling", "corral/hoeing");
+    const state = useStore.getState();
+    expect(state.checksByWtId.get("corral/hoeing")).toEqual([passCheck]);
+    expect(state.checksByWtId.has("corral/hulling")).toBe(false);
+    expect(state.fetchedChecksIds.has("corral/hoeing")).toBe(true);
+    expect(state.fetchedChecksIds.has("corral/hulling")).toBe(false);
+    expect(state.checksErrors.get("corral/hoeing")).toBe("rate limit");
+    expect(state.checksErrors.has("corral/hulling")).toBe(false);
+  });
+
+  it("drops a fetch already in flight for the target id when a rename lands on it", async () => {
+    // A `pr_checks` started for `to` before the rename (e.g. the removed
+    // worktree's row-exit hadn't fired) must not overwrite the renamed
+    // worktree's cache when it settles afterwards.
+    const target: Worktree = {
+      ...wt,
+      feature: "hoeing",
+      slug: "hoeing",
+      branch: "feat/hoeing",
+    };
+    let resolveTarget!: (checks: CheckRun[]) => void;
+    vi.mocked(invoke).mockReturnValueOnce(
+      new Promise<CheckRun[]>((res) => {
+        resolveTarget = res;
+      }),
+    );
+    const targetFetch = fetchPrChecks(target);
+    useStore.setState({
+      checksByWtId: new Map([["corral/hulling", [passCheck]]]),
+    });
+    moveChecksState("corral/hulling", "corral/hoeing");
+    resolveTarget([failCheck]);
+    expect(await targetFetch).toBe(false);
+    // The carried-over list is the one that stays.
+    expect(useStore.getState().checksByWtId.get("corral/hoeing")).toEqual([
+      passCheck,
+    ]);
+    // A fresh fetch for `to` after the rename still works.
+    vi.mocked(invoke).mockResolvedValueOnce([failCheck]);
+    expect(await fetchPrChecks(target)).toBe(true);
+    expect(useStore.getState().checksByWtId.get("corral/hoeing")).toEqual([
+      failCheck,
+    ]);
+  });
+
+  it("shares one in-flight fetch between callers asking for the same worktree", async () => {
+    // The polling hook and the PR pane's auto-retry can both ask at once;
+    // they are one question and must not spawn two `gh pr checks`.
+    let resolve!: (checks: CheckRun[]) => void;
+    vi.mocked(invoke).mockReturnValueOnce(
+      new Promise<CheckRun[]>((res) => {
+        resolve = res;
+      }),
+    );
+    const first = fetchPrChecks(wt);
+    const second = fetchPrChecks(wt);
+    expect(second).toBe(first);
+    resolve([passCheck]);
+    expect(await first).toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    // Once it settles, a later call starts a fresh fetch.
+    vi.mocked(invoke).mockResolvedValueOnce([passCheck]);
+    await fetchPrChecks(wt);
+    expect(invoke).toHaveBeenCalledTimes(2);
   });
 });
 

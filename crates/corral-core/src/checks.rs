@@ -5,7 +5,6 @@
 //! `pr_details_from_view`), so the status and the details can't disagree.
 
 use std::path::Path;
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
@@ -474,21 +473,17 @@ pub(crate) fn is_no_pr_yet(stderr: &str) -> bool {
 /// if there's no PR yet or it has no checks configured, rather than erroring
 /// (mirrors `pr::read_pr`'s "no PR yet" -> `Ok(None)` convention).
 pub fn pr_checks(dir: &Path) -> Result<Vec<CheckRun>> {
-    let output = Command::new("gh")
-        .args(["pr", "checks", "--json", "name,workflow,bucket,link"])
-        .current_dir(dir)
-        .output()?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if is_no_pr_yet(&stderr) {
+    let stdout = match crate::github::run_bounded(
+        dir,
+        &["pr", "checks", "--json", "name,workflow,bucket,link"],
+    ) {
+        Ok((stdout, _)) => stdout,
+        Err(crate::github::GhRunError::Failed(stderr)) if is_no_pr_yet(&stderr) => {
             return Ok(Vec::new());
         }
-        return Err(Error::Gh {
-            command: "gh pr checks".to_string(),
-            stderr: stderr.trim().to_string(),
-        });
-    }
-    checks_from_json(&String::from_utf8(output.stdout)?)
+        Err(err) => return Err(err.into_error("gh pr checks")),
+    };
+    checks_from_json(&stdout)
 }
 
 /// How many trailing lines of a failed check's log to keep — enough context
@@ -507,20 +502,9 @@ fn tail_lines(text: &str, n: usize) -> String {
 pub fn check_log(dir: &Path, check_url: &str) -> Result<String> {
     let run_id = run_id_from_check_url(check_url)
         .ok_or_else(|| Error::Other(format!("couldn't parse a run id out of {check_url:?}")))?;
-    let output = Command::new("gh")
-        .args(["run", "view", run_id, "--log-failed"])
-        .current_dir(dir)
-        .output()?;
-    if !output.status.success() {
-        return Err(Error::Gh {
-            command: "gh run view".to_string(),
-            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
-        });
-    }
-    Ok(tail_lines(
-        &String::from_utf8(output.stdout)?,
-        LOG_TAIL_LINES,
-    ))
+    let (stdout, _) = crate::github::run_bounded(dir, &["run", "view", run_id, "--log-failed"])
+        .map_err(|err| err.into_error("gh run view"))?;
+    Ok(tail_lines(&stdout, LOG_TAIL_LINES))
 }
 
 /// Merges the current branch's open PR — `gh pr merge --merge` (a merge
@@ -536,30 +520,26 @@ pub fn check_log(dir: &Path, check_url: &str) -> Result<String> {
 /// `--squash` used to be rejected outright. Following the repo's allowed
 /// methods instead of hardcoding one is tracked in Linear.
 pub fn merge_pr(dir: &Path) -> Result<MergePrResult> {
-    let output = Command::new("gh")
-        .args(["pr", "merge", "--merge"])
-        .current_dir(dir)
-        .output()?;
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    Ok(merge_pr_result_from_output(
-        output.status.success(),
-        &stderr,
-    ))
+    match crate::github::run_bounded(dir, &["pr", "merge", "--merge"]) {
+        Ok((_, stderr)) => Ok(merge_pr_result_from_output(true, &stderr)),
+        // `gh` ran and said no: GitHub rejected the merge with a message,
+        // the authoritative outcome. A failure to *run* it (missing `gh`, an
+        // unreadable worktree), a bare exit status/signal (`Exited`), or a
+        // request that timed out (`TimedOut`) is not a reported rejection —
+        // the merge may even have landed server-side — so surface it as an
+        // error rather than "GitHub didn't merge the PR".
+        Err(crate::github::GhRunError::Failed(stderr)) => {
+            Ok(merge_pr_result_from_output(false, &stderr))
+        }
+        Err(err) => Err(err.into_error("gh pr merge")),
+    }
 }
 
 /// Marks the current branch's draft PR as ready for review —
 /// `gh pr ready`.
 pub fn mark_pr_ready(dir: &Path) -> Result<()> {
-    let output = Command::new("gh")
-        .args(["pr", "ready"])
-        .current_dir(dir)
-        .output()?;
-    if !output.status.success() {
-        return Err(Error::Gh {
-            command: "gh pr ready".to_string(),
-            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
-        });
-    }
+    crate::github::run_bounded(dir, &["pr", "ready"])
+        .map_err(|err| err.into_error("gh pr ready"))?;
     Ok(())
 }
 

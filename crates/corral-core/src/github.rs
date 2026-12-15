@@ -450,6 +450,163 @@ pub fn capture_bounded(bin: &Path, args: &[&str], timeout: Duration) -> Result<S
     }
 }
 
+/// Why a [`run_bounded`] invocation failed.
+///
+/// `Spawn` keeps the underlying `io::Error` rather than flattening it to a
+/// string: the caller turns it back into `Error::Io`, which is what
+/// [`classify`] (and the pane's "GitHub CLI not found" notice, the cached
+/// probe invalidation) recognises, and keeps the error *kind* (not a
+/// misleading "gh failed: permission denied" for an unreadable `current_dir`).
+/// `Failed` is a process that *did* run and reported a failure on stderr (or
+/// non-JSON stdout). `Exited` is the fallback when it exited non-zero (or was
+/// signalled) without saying anything — an outcome that is *unknown* rather
+/// than a reported rejection. `TimedOut` is the deadline passing (or a
+/// grandchild keeping the output pipes open past it): likewise unknown.
+#[derive(Debug)]
+pub enum GhRunError {
+    Spawn(std::io::Error),
+    Failed(String),
+    Exited(String),
+    TimedOut(String),
+}
+
+impl std::fmt::Display for GhRunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GhRunError::Spawn(err) => write!(f, "{err}"),
+            GhRunError::Failed(text) | GhRunError::Exited(text) | GhRunError::TimedOut(text) => {
+                f.write_str(text)
+            }
+        }
+    }
+}
+
+impl GhRunError {
+    /// The `corral_core::Error` a caller should surface: spawn failures stay
+    /// `Error::Io` (so `classify` still sees `NotFound` as a missing `gh` and
+    /// drops the probe cache), process failures become `Error::Gh` with the
+    /// command and its message.
+    pub fn into_error(self, command: &str) -> Error {
+        match self {
+            GhRunError::Spawn(err) => Error::Io(err),
+            GhRunError::Failed(stderr)
+            | GhRunError::Exited(stderr)
+            | GhRunError::TimedOut(stderr) => Error::Gh {
+                command: command.to_string(),
+                stderr,
+            },
+        }
+    }
+}
+
+/// One `gh` invocation for a network request that wants stdout and stderr
+/// kept apart (`gh`'s JSON goes to stdout, its warnings/diagnostics to
+/// stderr), bounded by [`REQUEST_TIMEOUT`].
+///
+/// `stdin` is `/dev/null` on purpose: `gh` starts interactive prompts when
+/// it has a terminal, and a spawned child that inherits nothing still
+/// shouldn't be given a stream that can never answer one. `current_dir(dir)`
+/// is how `gh` finds the repository, so the caller passes the worktree.
+///
+/// Returns `(stdout, stderr)` on a zero exit, or a [`GhRunError`]: `Spawn`
+/// when the process couldn't start (missing `gh`, unreadable `dir`), `Failed`
+/// with the trimmed error text (stderr preferred, since that's where `gh`
+/// puts what went wrong) otherwise. A wedged connection fails at the deadline
+/// with a message naming the timeout instead of pinning a worker thread.
+pub fn run_bounded(dir: &Path, args: &[&str]) -> Result<(String, String), GhRunError> {
+    run_bounded_with(dir, "gh", args, REQUEST_TIMEOUT)
+}
+
+/// [`run_bounded`]'s body, parameterised on the binary and deadline so tests
+/// can exercise the timeout without waiting out the real one.
+fn run_bounded_with(
+    dir: &Path,
+    bin: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(String, String), GhRunError> {
+    use std::io::Read;
+    use std::sync::mpsc;
+
+    let mut child = std::process::Command::new(bin)
+        .args(args)
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(GhRunError::Spawn)?;
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    // Drain both pipes while the child runs: a wedged `gh` that writes past
+    // the pipe buffer would otherwise block on its own write until the
+    // deadline, and a fast one is never delayed by our read.
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.read_to_end(&mut out);
+        let _ = tx.send(out);
+    });
+    let (etx, erx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut err = Vec::new();
+        let _ = stderr.read_to_end(&mut err);
+        let _ = etx.send(err);
+    });
+
+    let deadline = Instant::now() + timeout;
+    let command = args.first().copied().unwrap_or_default();
+    let status = wait_bounded(&mut child, timeout)
+        .map_err(|e| GhRunError::TimedOut(format!("`{bin} {command}`: {e}")))?;
+    // The pipes share the *same* deadline as the wait: a grandchild that
+    // inherited stdout/stderr (a credential helper, a pager) can keep the
+    // pipe open after the child exited. Waiting another full timeout would
+    // double the bound, and treating the timeout as empty output would
+    // turn it into a confusing parse error — so it is an error of its own.
+    let remain = || deadline.saturating_duration_since(Instant::now());
+    let out = rx.recv_timeout(remain()).ok();
+    let err = erx.recv_timeout(remain()).ok();
+    let (Some(out), Some(err)) = (out, err) else {
+        return Err(GhRunError::TimedOut(format!(
+            "`{bin} {command}`: output still open {}s after it exited",
+            timeout.as_secs().max(1)
+        )));
+    };
+    let out = String::from_utf8_lossy(&out).trim().to_string();
+    let err = String::from_utf8_lossy(&err).trim().to_string();
+    if status.success() {
+        Ok((out, err))
+    } else if !err.is_empty() {
+        Err(GhRunError::Failed(err))
+    } else if !out.is_empty() && !(outputs_json_on_success(args) && looks_like_json_payload(&out)) {
+        // Some tools write their failure to stdout; keep it as the reason
+        // when there is no stderr. The one exception is a command whose
+        // *successful* stdout is JSON (`gh pr view --json`, `gh api`, …): a
+        // JSON-looking payload there is its answer shape, not a reason, so
+        // fall through to the exit status (its error, when it has one, is on
+        // stderr — which the branch above already preferred).
+        Err(GhRunError::Failed(out))
+    } else {
+        Err(GhRunError::Exited(match status.code() {
+            Some(code) => format!("exited with status {code}"),
+            None => "terminated by a signal".to_string(),
+        }))
+    }
+}
+
+/// Whether the command prints JSON on success, so that a JSON-looking stdout
+/// on a non-zero exit is its payload shape rather than a failure reason.
+fn outputs_json_on_success(args: &[&str]) -> bool {
+    args.contains(&"--json") || args.first() == Some(&"api")
+}
+
+/// Whether `text` begins like a JSON object or array — a payload shape
+/// rather than a free-text error message.
+fn looks_like_json_payload(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with('{') || t.starts_with('[')
+}
+
 /// `child.wait()` bounded by `timeout`, killing and reaping on expiry so no
 /// zombie is left behind.
 pub fn wait_bounded(
@@ -550,6 +707,181 @@ pub fn classify(err: &Error) -> Option<GhState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_bounded_keeps_stdout_and_stderr_apart() {
+        let dir = std::env::temp_dir();
+        // `sh -c` (not `gh`) through the shared runner: stdout is the answer,
+        // stderr is a warning that must not be merged into it.
+        let (out, err) = run_bounded_with(
+            &dir,
+            "sh",
+            &["-c", "echo '{\"ok\":true}'; echo 'warning' >&2"],
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(out, "{\"ok\":true}");
+        assert_eq!(err, "warning");
+    }
+
+    #[test]
+    fn run_bounded_reports_the_error_text_on_a_nonzero_exit() {
+        let dir = std::env::temp_dir();
+        let err = run_bounded_with(
+            &dir,
+            "sh",
+            &["-c", "echo 'nope' >&2; exit 1"],
+            Duration::from_secs(5),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(err, "nope");
+    }
+
+    #[test]
+    fn run_bounded_fails_at_the_deadline_instead_of_hanging() {
+        let dir = std::env::temp_dir();
+        let started = std::time::Instant::now();
+        let err = run_bounded_with(&dir, "sh", &["-c", "sleep 10"], Duration::from_millis(100))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no answer within"), "unexpected error: {err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn run_bounded_shares_one_deadline_when_a_grandchild_holds_the_pipe() {
+        // The child exits 0 immediately, but a background grandchild
+        // inherits stdout and sleeps on: the drain must not wait another
+        // full deadline (doubling the bound) and must report it as an error,
+        // not hand back the child's empty success output.
+        let dir = std::env::temp_dir();
+        let started = std::time::Instant::now();
+        let err = run_bounded_with(
+            &dir,
+            "sh",
+            &["-c", "sleep 5 & echo ok; exit 0"],
+            Duration::from_millis(200),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("still open"), "unexpected error: {err}");
+        assert!(started.elapsed() < Duration::from_millis(1500));
+    }
+
+    #[test]
+    fn run_bounded_does_not_present_stdout_json_as_an_error_message() {
+        // A non-zero exit with no stderr must not surface the JSON payload of
+        // a JSON-output command (`--json` / `api`) as the error text; fall
+        // back to the exit status instead. `--json` sits after the script as
+        // `$0` so the command still runs under `sh`.
+        let dir = std::env::temp_dir();
+        let err = run_bounded_with(
+            &dir,
+            "sh",
+            &["-c", "echo '{\"number\":42}'; exit 3", "--json"],
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        // A bare exit status is `Exited` (unknown outcome), not a `Failed`
+        // rejection with a message — callers like `merge_pr` treat the two
+        // differently.
+        assert!(matches!(err, GhRunError::Exited(_)), "{err:?}");
+        assert_eq!(err.to_string(), "exited with status 3");
+    }
+
+    #[test]
+    fn run_bounded_keeps_json_stdout_as_the_reason_for_a_non_json_command() {
+        // A command whose *successful* stdout is not JSON can report its
+        // failure as a JSON body on stdout (e.g. an API error payload); that
+        // text is the reason, not something to suppress.
+        let dir = std::env::temp_dir();
+        let err = run_bounded_with(
+            &dir,
+            "sh",
+            &["-c", "echo '{\"message\":\"Not Found\"}'; exit 1"],
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(matches!(err, GhRunError::Failed(_)), "{err:?}");
+        assert_eq!(err.to_string(), "{\"message\":\"Not Found\"}");
+    }
+
+    #[test]
+    fn run_bounded_keeps_non_json_stdout_as_the_reason_on_failure() {
+        let dir = std::env::temp_dir();
+        let err = run_bounded_with(
+            &dir,
+            "sh",
+            &["-c", "echo 'something went wrong'; exit 1"],
+            Duration::from_secs(5),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(err, "something went wrong");
+    }
+
+    #[test]
+    fn outputs_json_on_success_recognizes_the_json_commands() {
+        assert!(outputs_json_on_success(&["pr", "view", "--json", "number"]));
+        assert!(outputs_json_on_success(&["pr", "checks", "--json", "name"]));
+        assert!(outputs_json_on_success(&[
+            "api",
+            "--hostname",
+            "github.com"
+        ]));
+        assert!(!outputs_json_on_success(&["pr", "merge", "--merge"]));
+        assert!(!outputs_json_on_success(&["pr", "ready"]));
+        assert!(!outputs_json_on_success(&[
+            "run",
+            "view",
+            "1",
+            "--log-failed"
+        ]));
+    }
+
+    #[test]
+    fn run_bounded_keeps_spawn_failures_as_io_errors() {
+        // A binary that isn't there is a spawn failure (`NotFound`), not a
+        // `gh`-shaped failure: the caller turns it back into `Error::Io` so
+        // `classify` still reads it as `Missing` (and drops the cached probe).
+        let dir = std::env::temp_dir();
+        let err = run_bounded_with(&dir, "corral-no-such-binary", &[], Duration::from_secs(5))
+            .unwrap_err();
+        match err {
+            GhRunError::Spawn(io) => assert_eq!(io.kind(), ErrorKind::NotFound),
+            other => panic!("expected a spawn failure, got: {other}"),
+        }
+
+        // An unreadable `current_dir` is also a spawn failure (kept as its
+        // io kind), not a "gh failed: permission denied".
+        let missing = std::env::temp_dir().join("corral-run-bounded-no-such-dir");
+        let _ = std::fs::remove_dir_all(&missing);
+        let err =
+            run_bounded_with(&missing, "sh", &["-c", "true"], Duration::from_secs(5)).unwrap_err();
+        match err {
+            GhRunError::Spawn(io) => assert_eq!(io.kind(), ErrorKind::NotFound),
+            other => panic!("expected a spawn failure, got: {other}"),
+        }
+    }
+
+    #[test]
+    fn gh_run_error_into_error_preserves_the_failure_kind() {
+        let spawn = GhRunError::Spawn(std::io::Error::from(ErrorKind::NotFound));
+        assert!(matches!(spawn.into_error("gh pr view"), Error::Io(_)));
+        assert_eq!(
+            classify(&GhRunError::Spawn(std::io::Error::from(ErrorKind::NotFound)).into_error("x")),
+            Some(GhState::Missing)
+        );
+        let timed_out = GhRunError::TimedOut("no answer within 20s".to_string());
+        match timed_out.into_error("gh pr merge") {
+            Error::Gh { command, stderr } => {
+                assert_eq!(command, "gh pr merge");
+                assert_eq!(stderr, "no answer within 20s");
+            }
+            other => panic!("expected Error::Gh, got {other:?}"),
+        }
+    }
 
     fn git_run(dir: &Path, args: &[&str]) {
         let status = std::process::Command::new("git")

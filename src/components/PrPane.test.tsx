@@ -1280,6 +1280,367 @@ describe("PrPane", () => {
     expect(await screen.findByText(/Couldn't refresh/)).toBeInTheDocument();
   });
 
+  it("shows what the failed read said beside the generic refresh error", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
+      ]),
+    });
+    vi.mocked(pr.syncPr).mockResolvedValueOnce({
+      info: undefined,
+      details: false,
+      stored: false,
+      wantDetails: true,
+      error:
+        'gh failed: `gh pr view`: Post "https://api.github.com/graphql": TLS handshake timeout',
+    });
+    render(<PrPane wt={wt} />);
+    expect(await screen.findByText(/Couldn't refresh/)).toBeInTheDocument();
+    // The banner and the description caption both name the reason.
+    expect(
+      screen.getAllByText(/TLS handshake timeout/, { exact: false }).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("retries a failed refresh automatically and clears the banner once it recovers", async () => {
+    // A transient failure (a network hiccup while several worktrees refresh
+    // at once) used to stay until a manual Refresh. The pane now retries on a
+    // short backoff and clears the error on its own.
+    vi.useFakeTimers();
+    try {
+      useStore.setState({
+        prByWtId: new Map([
+          ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
+        ]),
+      });
+      vi.mocked(pr.syncPr)
+        .mockResolvedValueOnce({
+          info: undefined,
+          details: false,
+          stored: false,
+          wantDetails: true,
+          error: "TLS handshake timeout",
+        })
+        .mockImplementationOnce(() => {
+          // The real `syncPr` stores its answer; mirror that here.
+          useStore.setState((s) => {
+            const prByWtId = new Map(s.prByWtId);
+            prByWtId.set("corral/hulling", {
+              read: { info: PR_INFO, details },
+            });
+            return { prByWtId };
+          });
+          return Promise.resolve({
+            info: PR_INFO,
+            details: true,
+            stored: true,
+            wantDetails: true,
+          });
+        });
+      render(<PrPane wt={wt} />);
+      await act(async () => {});
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByText(/Couldn't refresh/)).toBeInTheDocument();
+      expect(pr.syncPr).toHaveBeenCalledTimes(1);
+
+      // First retry fires after 2s.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(pr.syncPr).toHaveBeenCalledTimes(2);
+      // The sync resolves and the refresh records its success; both settle
+      // as microtasks, so wait for them to land before reading the DOM.
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
+      expect(screen.getByText("Add feature")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops auto-retrying after a few failed attempts", async () => {
+    vi.useFakeTimers();
+    try {
+      useStore.setState({
+        prByWtId: new Map([
+          ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
+        ]),
+      });
+      const failed = {
+        info: undefined,
+        details: false,
+        stored: false,
+        wantDetails: true,
+        error: "gh not authed",
+      };
+      vi.mocked(pr.syncPr).mockResolvedValue(failed);
+      render(<PrPane wt={wt} />);
+      for (let i = 0; i < 10; i++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+      }
+      // The initial refresh plus MAX_AUTO_RETRIES (4) attempts, then silence.
+      expect(pr.syncPr).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stays quiet and doesn't retry a failed checks fetch when no PR is on screen", async () => {
+    // A worktree with no PR yet: nothing is rendered that could be stale, so a
+    // failed `pr_checks` must not show the banner or start retrying.
+    vi.useFakeTimers();
+    try {
+      vi.mocked(pr.syncPr).mockResolvedValue({
+        info: undefined,
+        details: false,
+        stored: false,
+        wantDetails: true,
+        error: "gh not authed",
+      });
+      vi.mocked(checks.fetchPrChecks).mockResolvedValue(false);
+      render(<PrPane wt={wt} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+      }
+      expect(pr.syncPr).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("doesn't auto-retry details while the polling hook has parked the retry", async () => {
+    // `usePrChecksPolling` parks a failed details retry for several ticks and
+    // retries on its own; the pane's auto-retry must not bypass that backoff.
+    vi.useFakeTimers();
+    try {
+      useStore.setState({
+        prByWtId: new Map([
+          ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
+        ]),
+        // The park key for PR #7 `open:ready`.
+        prDetailsParked: new Set(["corral/hulling\u00007:open:ready"]),
+      });
+      vi.mocked(pr.syncPr).mockResolvedValue({
+        info: undefined,
+        details: false,
+        stored: false,
+        wantDetails: true,
+        error: "gh not authed",
+      });
+      render(<PrPane wt={wt} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(pr.syncPr).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+      }
+      expect(pr.syncPr).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still retries a failed checks fetch while the details retry is parked — checks only", async () => {
+    // A parked details retry must not suppress the checks half's auto-retry:
+    // with both halves failed, the retry asks only for the checks, leaving
+    // the hook's details backoff alone.
+    vi.useFakeTimers();
+    try {
+      useStore.setState({
+        prByWtId: new Map([
+          ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
+        ]),
+        prDetailsParked: new Set(["corral/hulling\u00007:open:ready"]),
+        checksErrors: new Map([["corral/hulling", "rate limit"]]),
+      });
+      vi.mocked(pr.syncPr).mockResolvedValue({
+        info: undefined,
+        details: false,
+        stored: false,
+        wantDetails: true,
+        error: "gh not authed",
+      });
+      vi.mocked(checks.fetchPrChecks).mockResolvedValue(false);
+      render(<PrPane wt={wt} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(pr.syncPr).toHaveBeenCalledTimes(1);
+      expect(checks.fetchPrChecks).toHaveBeenCalledTimes(1);
+      // Both failures' reasons are on the banner before the retry.
+      expect(screen.getAllByText(/rate limit/).length).toBeGreaterThan(0);
+
+      // The 2s retry runs the checks half again (and only that — the parked
+      // details read isn't re-issued).
+      vi.mocked(checks.fetchPrChecks)
+        .mockClear()
+        .mockImplementationOnce(() => {
+          // The real `fetchPrChecks` clears the recorded error on success.
+          useStore.setState({ checksErrors: new Map() });
+          return Promise.resolve(true);
+        });
+      vi.mocked(pr.syncPr).mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(checks.fetchPrChecks).toHaveBeenCalledTimes(1);
+      expect(pr.syncPr).not.toHaveBeenCalled();
+      // The checks recovered, so their reason leaves the banner (the details
+      // failure's reason stays).
+      expect(screen.queryByText(/rate limit/)).not.toBeInTheDocument();
+      expect(screen.getAllByText(/gh not authed/).length).toBeGreaterThan(0);
+      // The checks succeeded, so once the checks half is clean nothing more
+      // is retried while the details stay parked.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(checks.fetchPrChecks).toHaveBeenCalledTimes(1);
+      expect(pr.syncPr).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the details failure through a checks-only retry that overlaps a park clear", async () => {
+    // The park clearing while a checks-only retry is in flight (the hook
+    // starting its own retry, or giving up) must not let that retry wipe the
+    // details-failure state: it never actually re-read the details.
+    vi.useFakeTimers();
+    try {
+      useStore.setState({
+        prByWtId: new Map([
+          ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
+        ]),
+        prDetailsParked: new Set(["corral/hulling\u00007:open:ready"]),
+      });
+      vi.mocked(pr.syncPr).mockResolvedValue({
+        info: undefined,
+        details: false,
+        stored: false,
+        wantDetails: true,
+        error: "gh not authed",
+      });
+      vi.mocked(checks.fetchPrChecks).mockResolvedValue(false);
+      render(<PrPane wt={wt} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(pr.syncPr).toHaveBeenCalledTimes(1);
+      expect(screen.getAllByText(/gh not authed/).length).toBeGreaterThan(0);
+
+      // The 2s retry starts a checks-only fetch that stays in flight.
+      let settleChecks!: (ok: boolean) => void;
+      vi.mocked(checks.fetchPrChecks)
+        .mockClear()
+        .mockReturnValueOnce(
+          new Promise<boolean>((resolve) => {
+            settleChecks = resolve;
+          }),
+        );
+      vi.mocked(pr.syncPr).mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(checks.fetchPrChecks).toHaveBeenCalledTimes(1);
+      expect(pr.syncPr).not.toHaveBeenCalled();
+
+      // The park clears while the checks fetch is still in flight, then the
+      // checks succeed.
+      await act(async () => {
+        useStore.setState({ prDetailsParked: new Set() });
+      });
+      await act(async () => {
+        settleChecks(true);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      // The details failure and its reason are still shown.
+      expect(screen.getAllByText(/gh not authed/).length).toBeGreaterThan(0);
+      expect(screen.getByText(/Couldn't refresh/)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("doesn't reset the retry budget when the details park toggles", async () => {
+    // The park landing or clearing between retries must not re-arm the timer
+    // with a fresh attempt budget (which would let toggling the park exceed
+    // MAX_AUTO_RETRIES).
+    vi.useFakeTimers();
+    try {
+      useStore.setState({
+        prByWtId: new Map([
+          ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
+        ]),
+      });
+      vi.mocked(pr.syncPr).mockResolvedValue({
+        info: undefined,
+        details: false,
+        stored: false,
+        wantDetails: true,
+        error: "gh not authed",
+      });
+      render(<PrPane wt={wt} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(pr.syncPr).toHaveBeenCalledTimes(1);
+      // Wait for the first retry (2s) to fire; the failure is recorded.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(pr.syncPr).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      // Toggle the park on and off while the second retry (4s) is pending.
+      await act(async () => {
+        useStore.setState({
+          prDetailsParked: new Set(["corral/hulling\u00007:open:ready"]),
+        });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      await act(async () => {
+        useStore.setState({ prDetailsParked: new Set() });
+      });
+      // The pending timer must survive the toggle: 3s more completes the
+      // original 4s delay and fires the retry (a re-armed timer would not).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(pr.syncPr).toHaveBeenCalledTimes(3);
+      // Running well past the remaining attempts must still stop at
+      // 1 initial + MAX_AUTO_RETRIES (4) retries.
+      for (let i = 0; i < 10; i++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+      }
+      expect(pr.syncPr).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows an inline error banner when a refresh's details fetch fails for a known PR", async () => {
     // `pr_status` answered (the PR is real), but this refresh ended without
     // usable details — the one state that would otherwise read as "still

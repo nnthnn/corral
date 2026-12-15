@@ -9,9 +9,25 @@ import type {
 import { wtId } from "../utils";
 import { sendToAgent } from "./agent-chat";
 import { loadAll } from "./data";
-import { syncPr, syncPrTracked } from "./pr";
+import { errorText, syncPr, syncPrTracked } from "./pr";
 import { invoke } from "./tauri";
 import { showError, showSuccess } from "./toasts";
+
+/** In-flight `fetchPrChecks` per worktree: the polling hook and the PR pane's
+ * auto-retry can both ask for the same worktree's checks at once, and they
+ * are one question — share the call instead of spawning two `gh pr checks`. */
+const inFlightChecks = new Map<string, Promise<boolean>>();
+
+/** Per-worktree generation, bumped by `forgetChecksState` and carried forward
+ * by `moveChecksState` — mirrors `syncPr`'s generation guard. A `pr_checks`
+ * that resolves after its worktree was removed (or the id was renamed) must
+ * not repopulate the store for the dead id. */
+const checksGenerations = new Map<string, number>();
+
+/** Whether `generation` is still the current one for `id`. */
+function checksGenerationCurrent(id: string, generation: number): boolean {
+  return (checksGenerations.get(id) ?? 0) === generation;
+}
 
 /** Fire-and-forget by default (callers MAY await the returned promise, e.g.
  * to track in-flight state for a manual refresh): fetch and cache CI
@@ -24,8 +40,15 @@ import { showError, showSuccess } from "./toasts";
  * poll does. */
 export function fetchPrChecks(wt: Worktree): Promise<boolean> {
   const id = wtId(wt);
-  return invoke("pr_checks", { project: wt.project, feature: wt.feature })
+  const shared = inFlightChecks.get(id);
+  if (shared) return shared;
+  const generation = checksGenerations.get(id) ?? 0;
+  const pending = invoke("pr_checks", {
+    project: wt.project,
+    feature: wt.feature,
+  })
     .then((checks: CheckRun[]) => {
+      if (!checksGenerationCurrent(id, generation)) return false;
       const checksByWtId = new Map(useStore.getState().checksByWtId);
       checksByWtId.set(id, checks);
       // Records the list as *real*, so consumers can tell "fetched, no CI
@@ -33,13 +56,71 @@ export function fetchPrChecks(wt: Worktree): Promise<boolean> {
       // success qualifies: the error arm leaves the previous list in place.
       const fetchedChecksIds = new Set(useStore.getState().fetchedChecksIds);
       fetchedChecksIds.add(id);
-      useStore.setState({ checksByWtId, fetchedChecksIds });
+      const checksErrors = new Map(useStore.getState().checksErrors);
+      checksErrors.delete(id);
+      useStore.setState({ checksByWtId, fetchedChecksIds, checksErrors });
       return true;
     })
     .catch((err) => {
       console.error("fetchPrChecks failed:", err);
+      if (!checksGenerationCurrent(id, generation)) return false;
+      // Remember the reason for the pane's banner; the list itself stays at
+      // its previous (possibly empty) value, as before.
+      const checksErrors = new Map(useStore.getState().checksErrors);
+      checksErrors.set(id, errorText(err));
+      useStore.setState({ checksErrors });
       return false;
+    })
+    .finally(() => {
+      if (inFlightChecks.get(id) === pending) inFlightChecks.delete(id);
     });
+  inFlightChecks.set(id, pending);
+  return pending;
+}
+
+/** Forgets `id`'s check state — called when a worktree is removed, so a
+ * worktree later reusing the same `project/feature` starts from nothing and
+ * a `pr_checks` still in flight for the removed one can no longer write under
+ * that id (the generation bump makes its write stale, as `forgetPrState`
+ * does for `syncPr`). */
+export function forgetChecksState(id: string): void {
+  inFlightChecks.delete(id);
+  checksGenerations.set(id, (checksGenerations.get(id) ?? 0) + 1);
+}
+
+/** Carries `from`'s check caches across a rename to `to`, and bumps the
+ * generations of both ids so no `pr_checks` still in flight can write under
+ * either (nor share a call with the other): a fetch started under `from` must
+ * not land under the old id, and one already in flight for `to` (e.g. a
+ * removed worktree's row-exit not yet fired, renamed onto) must not land on
+ * the renamed worktree's cache with a stale answer. Mirrors `movePrState`'s
+ * rename half for the checks stores. */
+export function moveChecksState(from: string, to: string): void {
+  inFlightChecks.delete(from);
+  inFlightChecks.delete(to);
+  const fromGen = checksGenerations.get(from) ?? 0;
+  const toGen = checksGenerations.get(to) ?? 0;
+  checksGenerations.set(from, fromGen + 1);
+  // Bump `to` too: a fetch in flight for `to` captured `toGen` and must no
+  // longer pass `checksGenerationCurrent`. Carry the higher of the two
+  // counters so the new id doesn't restart from zero and match an old one.
+  checksGenerations.set(to, Math.max(fromGen, toGen) + 1);
+  useStore.setState((s) => {
+    const checksByWtId = new Map(s.checksByWtId);
+    const list = checksByWtId.get(from);
+    checksByWtId.delete(from);
+    if (list !== undefined) checksByWtId.set(to, list);
+
+    const fetchedChecksIds = new Set(s.fetchedChecksIds);
+    if (fetchedChecksIds.delete(from)) fetchedChecksIds.add(to);
+
+    const checksErrors = new Map(s.checksErrors);
+    const error = checksErrors.get(from);
+    checksErrors.delete(from);
+    if (error !== undefined) checksErrors.set(to, error);
+
+    return { checksByWtId, fetchedChecksIds, checksErrors };
+  });
 }
 
 /** Fire-and-forget by default (callers MAY await the returned promise, e.g.

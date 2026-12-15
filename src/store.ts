@@ -326,6 +326,11 @@ export interface AppState {
    * so this is what lets `PrPane` tell "no CI configured" from "still
    * loading". */
   fetchedChecksIds: Set<string>;
+  /** Why the most recent `pr_checks` for a worktree failed, keyed like
+   * `wtId`. Set by `fetchPrChecks`'s error arm and cleared by a success;
+   * the PR pane's error banner appends it so "check your connection" names
+   * what actually happened (a timeout, a rate limit, a missing `gh`). */
+  checksErrors: Map<string, string>;
   /** Worktree ids with a `merge_pr` call currently in flight — mirrors
    * `mergingIds`, guarding against double-clicks. */
   mergingPrIds: Set<string>;
@@ -440,6 +445,7 @@ export const useStore = create<AppState>(() => ({
   reviewingIds: new Set(),
   checksByWtId: new Map(),
   fetchedChecksIds: new Set(),
+  checksErrors: new Map(),
   mergingPrIds: new Set(),
   markingPrReadyIds: new Set(),
   sessionMgr: null,
