@@ -301,28 +301,6 @@ describe("removeWorktree", () => {
     }
   });
 
-  it("forgets a removed worktree's closed Changes folders", async () => {
-    vi.useFakeTimers();
-    try {
-      useStore.setState({
-        closedChangeDirs: new Map([
-          ["corral/hulling", new Set(["committed:src"])],
-          ["other/x", new Set(["committed:docs"])],
-        ]),
-      });
-      vi.mocked(invoke).mockResolvedValueOnce(undefined);
-      useStore.setState({ worktrees: [wt] });
-      const ok = removeWorktree(wt, true);
-      await vi.advanceTimersByTimeAsync(200);
-      await ok;
-      expect([...useStore.getState().closedChangeDirs.keys()]).toEqual([
-        "other/x",
-      ]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("says when git kept the branch it was asked to delete", async () => {
     vi.mocked(invoke).mockResolvedValueOnce("feat/hulling");
     useStore.setState({ worktrees: [wt] });
@@ -478,6 +456,10 @@ describe("removeWorktree", () => {
         ["corral/other:", []],
       ]),
       expandedDirs: new Set(["corral/hulling:", "corral/other:"]),
+      closedChangeDirs: new Map([
+        ["corral/hulling", new Set(["pushed:src"])],
+        ["corral/other", new Set(["pushed:docs"])],
+      ]),
     });
     vi.useFakeTimers();
     try {
@@ -498,6 +480,7 @@ describe("removeWorktree", () => {
       // and the other worktree's entries must survive it.
       expect([...after.fileTree.keys()]).toEqual(["corral/other:"]);
       expect([...after.expandedDirs]).toEqual(["corral/other:"]);
+      expect([...after.closedChangeDirs.keys()]).toEqual(["corral/other"]);
     } finally {
       vi.useRealTimers();
     }

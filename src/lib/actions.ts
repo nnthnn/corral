@@ -208,14 +208,6 @@ export async function removeWorktree(
   // The backend unpins in `settings.json` too, but the webview's copy is the
   // one that gets saved next, so it has to forget the pin itself.
   unpinWorktrees([id]);
-  // Forget which Changes folders it had closed, as the pin above.
-  if (useStore.getState().closedChangeDirs.has(id)) {
-    useStore.setState((s) => {
-      const closedChangeDirs = new Map(s.closedChangeDirs);
-      closedChangeDirs.delete(id);
-      return { closedChangeDirs };
-    });
-  }
   // The dialog said git might keep the branch; say when it did. Only that it
   // still exists: the backend reports a refusal, not its reason. One toast
   // per removal, at the normal length, so a bulk delete doesn't pile up.
@@ -351,6 +343,7 @@ function finishRowExit(id: string, flash: boolean): void {
     run: withoutKey(s.run, id),
     fileTree: withoutKeyPrefix(s.fileTree, `${id}:`),
     expandedDirs: withoutMemberPrefix(s.expandedDirs, `${id}:`),
+    closedChangeDirs: withoutKey(s.closedChangeDirs, id),
   });
 
   // Last-resort focus fix: `removeWorktree` moved it already, and an exiting
@@ -398,6 +391,8 @@ export function moveWorktreeState(from: string, to: string): void {
       pinned.map((p) => (p === from ? to : p)),
     );
   }
+  // Overwriting `to` is safe: the backend refuses a rename onto a live
+  // worktree, and a removed one's entry went in `finishRowExit`.
   const closed = useStore.getState().closedChangeDirs.get(from);
   if (closed) {
     useStore.setState((s) => {

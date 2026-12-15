@@ -1487,6 +1487,32 @@ describe("ChangesPane folder tree", () => {
     expect(screen.queryAllByText("deck.json")).toHaveLength(0);
   });
 
+  it("keeps each group's folders separate, and the list ignores them", () => {
+    useStore.setState({
+      worktrees: [treeWt],
+      selectedId: "corral/hulling",
+      settings: { ...useStore.getState().settings, changes_tree: true },
+      changes: {
+        base: "main",
+        files: [
+          { ...file("decks/wick/deck.json"), sync_state: "uncommitted" },
+          file("decks/lantern/deck.json"),
+        ],
+      },
+    });
+    render(<ChangesPane />);
+    const [uncommitted, pushed] = screen.getAllByRole("button", {
+      name: /^decks/,
+    });
+    fireEvent.click(uncommitted);
+    expect(uncommitted).toHaveAttribute("aria-expanded", "false");
+    expect(pushed).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getAllByText("deck.json")).toHaveLength(1);
+    // A closed folder hides nothing in the flat list.
+    fireEvent.click(screen.getByRole("button", { name: "Show as a list" }));
+    expect(document.querySelectorAll(".change")).toHaveLength(2);
+  });
+
   it("switches to the list and back, remembering the choice", () => {
     show(["decks/wick/deck.json"]);
     fireEvent.click(screen.getByRole("button", { name: "Show as a list" }));
