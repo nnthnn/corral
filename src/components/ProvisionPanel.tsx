@@ -17,6 +17,7 @@ import {
   reportPaneError,
   usePaneError,
 } from "../lib/pane-errors";
+import { missingLogDetail } from "../lib/run";
 import { invoke } from "../lib/tauri";
 import {
   applyTerminalFont,
@@ -62,6 +63,7 @@ function loadSetupOutput(id: string): void {
     .catch((err) =>
       reportPaneError("setup", id, {
         title: "Setup output didn't load",
+        detail: missingLogDetail("Setup", before),
         output: err,
         retry: "reload",
       }),
@@ -404,14 +406,7 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
       <div ref={scrollerRef} className="log-scroll relative flex-1 min-h-0">
         {paneError?.retry === "reload" && (
           <PaneErrorFill
-            error={{
-              ...paneError,
-              detail:
-                paneError.detail ??
-                (state && !state.running
-                  ? "Setup itself finished. Only its log is missing."
-                  : undefined),
-            }}
+            error={paneError}
             onRetry={retry(paneError)}
             onDismiss={() => clearPaneError("setup", id)}
           />

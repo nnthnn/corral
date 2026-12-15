@@ -9,6 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OutputEntry } from "../lib/output-buffer";
+import { reportPaneError } from "../lib/pane-errors";
 import { stopRun } from "../lib/run";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
@@ -930,6 +931,47 @@ describe("RunPanel", () => {
     expect(log).not.toBeNull();
     expect(log?.contains(dev)).toBe(false);
     expect(log).toHaveAttribute("inert");
+  });
+
+  it("shows a failed output load instead of the recipes covering it", async () => {
+    useStore.setState({ selectedId: "corral/weeding", activeTab: "run" });
+    vi.mocked(invoke).mockImplementation((cmd) => {
+      if (cmd === "resolve_run_command") return Promise.resolve("");
+      if (cmd === "get_run_output") return Promise.reject(new Error("gone"));
+      if (cmd === "list_run_targets") {
+        return Promise.resolve({
+          source: "just",
+          targets: [
+            {
+              label: "dev",
+              command: "just dev",
+              doc: null,
+              required_params: [],
+            },
+          ],
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+    render(<RunPanel wt={wt} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Run output didn't load",
+    );
+    // Targets still load, as the chip row, not the full-pane list.
+    await screen.findByRole("button", { name: "dev" });
+    expect(screen.queryByText(/Recipes from/)).toBeNull();
+    expect(screen.queryByText(/Nothing running yet/)).toBeNull();
+  });
+
+  it("clears the pane's error when a stop from anywhere succeeds", async () => {
+    useStore.setState({ selectedId: "corral/weeding", activeTab: "agent" });
+    reportPaneError("run", "corral/weeding", {
+      title: "Run didn't start",
+      retry: "start",
+    });
+    vi.mocked(invoke).mockResolvedValue(undefined);
+    await stopRun("corral/weeding");
+    expect(useStore.getState().paneErrors.has("corral/weeding")).toBe(false);
   });
 
   it("lists run targets and runs one on click", async () => {

@@ -5,13 +5,16 @@ import { Button } from "./Button";
 import { DetailsToggle, ErrorOutput } from "./ErrorDetails";
 import { Tooltip } from "./Tooltip";
 
-interface Props {
+interface FillProps {
   error: PaneError;
   /** The pane's own retry, already matched to `error.retry`. */
   onRetry?: () => void;
+  onDismiss: () => void;
+}
+
+interface Props extends FillProps {
   /** Label for the retry, named for what it does ("Stop again"). */
   retryLabel?: string;
-  onDismiss: () => void;
 }
 
 function Mark({ kind, size }: { kind: PaneError["kind"]; size: number }) {
@@ -75,11 +78,11 @@ export function PaneErrorBanner({
 
 /** A failure that *is* the pane's content (its log didn't load): fills the
  * log area rather than sitting over an empty one. */
-export function PaneErrorFill({ error, onRetry, onDismiss }: Props) {
+export function PaneErrorFill({ error, onRetry, onDismiss }: FillProps) {
   const [open, setOpen] = useState(false);
   return (
     <div
-      role="alert"
+      role={error.kind === "error" ? "alert" : "status"}
       className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 overflow-y-auto bg-bg px-8 text-center"
     >
       <Mark kind={error.kind} size={18} />

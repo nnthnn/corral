@@ -23,7 +23,7 @@ import {
   reportPaneError,
   usePaneError,
 } from "../lib/pane-errors";
-import { stopRun } from "../lib/run";
+import { missingLogDetail, stopRun } from "../lib/run";
 import { invoke } from "../lib/tauri";
 import {
   applyTerminalFont,
@@ -69,6 +69,7 @@ function loadRunOutput(id: string): void {
     .catch((err) =>
       reportPaneError("run", id, {
         title: "Run output didn't load",
+        detail: missingLogDetail("The run", before),
         output: err,
         retry: "reload",
       }),
@@ -490,7 +491,6 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   }
 
   async function handleStop() {
-    clearPaneError("run", id);
     await stopRun(id);
   }
 
@@ -543,7 +543,10 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   // Before anything has run, the recipes are the pane's content: each with
   // what it does, one click to start. After that they shrink to a row of
   // buttons over the log.
-  const recipesUpFront = !state && targets.targets.length > 0;
+  // Not when the output failed to load, though: then the error is the
+  // pane's content, and the recipes would cover it.
+  const outputMissing = paneError?.retry === "reload";
+  const recipesUpFront = !outputMissing && !state && targets.targets.length > 0;
 
   return (
     <div className="flex flex-col h-full">
@@ -666,7 +669,7 @@ export function RunPanel({ wt }: { wt: Worktree }) {
             data-testid="run-terminal"
             className="relative min-h-full py-1.5 px-2 xterm-fit"
           />
-          {!recipesUpFront && !state && (
+          {!recipesUpFront && !state && !outputMissing && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
               <p className="text-sub text-muted text-center max-w-64">
                 Nothing running yet. Type a command above and press Enter.
