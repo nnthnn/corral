@@ -405,18 +405,18 @@
 
   .diff-line {
     @apply block whitespace-pre;
-    padding: 0 16px;
+    padding: 0 16px 0 0;
   }
   /* Click-to-copy line gutter. A fixed-width, right-aligned, muted column that
    * only lights up on hover/focus, so it reads as a reference rather than part
    * of the code. Inline (not a grid) keeps the row's own text layout intact. */
   .diff-lineno {
-    @apply inline-block w-10 mr-4 text-right text-muted/50 select-none;
-    margin-left: -0.5rem;
+    @apply inline-block text-right text-muted/50 select-none;
+    width: 5ch;
+    padding: 0 1ch 0 0;
     font-variant-numeric: tabular-nums;
     background: transparent;
     border: none;
-    padding: 0;
     cursor: pointer;
   }
   .diff-line:hover .diff-lineno:not(:disabled) {
@@ -426,19 +426,87 @@
     @apply cursor-default;
   }
   .diff-line.add {
-    background: rgba(143, 174, 109, 0.12);
+    background: color-mix(in srgb, var(--color-success) 12%, transparent);
     color: color-mix(in srgb, var(--color-success) 55%, var(--color-text) 45%);
+    box-shadow: inset 2px 0 0 var(--color-success);
   }
   .diff-line.del {
-    background: rgba(217, 105, 79, 0.12);
+    background: color-mix(in srgb, var(--color-danger) 12%, transparent);
     color: color-mix(in srgb, var(--color-danger) 55%, var(--color-text) 45%);
+    box-shadow: inset 2px 0 0 var(--color-danger);
   }
-  .diff-line.hunk {
-    @apply text-primary;
+  /* The `+`/`−` column between the line numbers and the code. */
+  .diff-sign {
+    @apply inline-block text-center text-muted/50 select-none;
+    width: 2ch;
+  }
+  .diff-line.add .diff-sign {
+    @apply text-success;
+  }
+  .diff-line.del .diff-sign {
+    @apply text-danger;
+  }
+  /* The part of a changed line that changed, against the line it replaced. */
+  /* Square-cornered: the mark is split around syntax tokens (see
+   * `wrapTextRange`), and rounded pieces would show seams between them. */
+  .diff-word {
+    border-radius: 0;
+  }
+  .diff-line.add .diff-word {
+    background: color-mix(in srgb, var(--color-success) 30%, transparent);
+  }
+  .diff-line.del .diff-word {
+    background: color-mix(in srgb, var(--color-danger) 32%, transparent);
+  }
+  /* A hunk's band: where in the file it is, the enclosing function git names,
+   * and its place among the file's changes. Replaces git's raw `@@` line. */
+  .diff-hunk {
+    @apply flex items-baseline gap-2.5 border-y border-border bg-surface text-muted;
+    font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+    font-size: 0.8em;
+    padding: 0.3em 16px 0.3em 12px;
+    margin: 0.4em 0 0.15em;
+    scroll-margin-top: 0.4em;
+  }
+  .diff-hunk.current {
+    @apply bg-surface-2;
+  }
+  .diff-hunk-range {
+    @apply shrink-0 text-text;
+  }
+  .diff-hunk-section {
+    @apply min-w-0 truncate font-mono text-decorative;
+  }
+  .diff-hunk-pos {
+    @apply ml-auto shrink-0;
+  }
+  /* Unchanged lines the diff leaves out between hunks. */
+  .diff-fold {
+    @apply flex items-center gap-2 text-muted;
+    font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+    font-size: 0.8em;
+    padding: 0.2em 12px;
+    background: repeating-linear-gradient(
+      -45deg,
+      transparent 0 6px,
+      color-mix(in srgb, var(--color-border) 45%, transparent) 6px 7px
+    );
+  }
+  .diff-large {
+    @apply mx-4 mb-2 flex items-center gap-2.5 rounded-md border border-border bg-surface px-3 py-2 text-muted whitespace-normal;
+    font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+    font-size: 0.85em;
+  }
+  .diff-state {
+    @apply m-4 flex gap-3.5 rounded-md border border-border bg-surface px-4.5 py-4 whitespace-normal;
+    font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+    font-size: 0.875rem;
+    line-height: 1.5;
   }
   .diff-line.meta {
     @apply text-muted;
   }
+  /* A preview's load error (`FilePreview`); the diff body has `DiffState`. */
   .diff-line.err {
     @apply text-danger;
     padding: 16px;
@@ -544,15 +612,11 @@
   .diff-findings-orphans {
     @apply block;
   }
-  /* Comment-count chip beside the open file's name — a quiet cue that this
-   * file has review comments, distinct from the diff tools on its right. */
-  /* Comment-count chip beside the open file's name. Uses full-brightness ink
-   * on a slightly lifted surface rather than a muted pill: it marks files with
-   * review comments, so it should be readable at a glance — and deliberately
-   * not the primary/danger red, which would read as an error. */
+  /* The open file's review-comment count, in full-brightness ink so a file
+   * with comments is obvious at a glance; plain text rather than a chip, and
+   * deliberately not the primary/danger red, which would read as an error. */
   .diff-file-comments {
-    @apply mr-1 inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-2 px-2 py-0.5 font-mono text-label text-text;
-    font-weight: 600;
+    @apply mr-1 inline-flex shrink-0 items-center gap-1.5 px-1 text-label text-text;
   }
   .diff-loading {
     @apply block text-muted;

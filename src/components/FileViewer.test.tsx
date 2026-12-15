@@ -61,7 +61,223 @@ describe("FileViewer", () => {
       diffError: "not found",
     });
     render(<FileViewer />);
-    expect(screen.getByText("not found")).toHaveClass("err");
+    expect(screen.getByText("Couldn't load the diff")).toBeInTheDocument();
+    expect(screen.getByText("not found")).toBeInTheDocument();
+  });
+
+  const twoHunks = [
+    "diff --git a/src/main.rs b/src/main.rs",
+    "index 3f2a1c9..8be04d2 100644",
+    "--- a/src/main.rs",
+    "+++ b/src/main.rs",
+    "@@ -42,3 +42,3 @@ fn main() {",
+    "   let id = wt_id();",
+    "-  let running = run.get(id).running;",
+    "+  let running = is_running(run.get(id));",
+    "   let unread = 1;",
+    "@@ -120,2 +120,3 @@ fn pr_mark() {",
+    "   let title = 1;",
+    "+  let merged = 2;",
+    "   return;",
+  ].join("\n");
+
+  it("summarizes the file in the header and drops git's header lines", () => {
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      diffContent: twoHunks,
+    });
+    const { container } = render(<FileViewer />);
+    expect(screen.getByText("Modified")).toBeInTheDocument();
+    expect(screen.getByText("+2")).toBeInTheDocument();
+    expect(screen.getByText("−1")).toBeInTheDocument();
+    expect(container.textContent).not.toContain("diff --git");
+    expect(container.textContent).not.toContain("index 3f2a1c9");
+    expect(container.textContent).not.toContain("@@");
+  });
+
+  it("bands each change, folds what's left out between them, and counts changes", () => {
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      diffContent: twoHunks,
+    });
+    const { container } = render(<FileViewer />);
+    const bands = [...container.querySelectorAll(".diff-hunk")];
+    expect(
+      bands.map((b) => b.querySelector(".diff-hunk-range")?.textContent),
+    ).toEqual(["Lines 42–44", "Lines 120–122"]);
+    expect(bands[0]).toHaveTextContent("fn main() {");
+    expect(bands[1]).toHaveTextContent("Change 2 of 2");
+    // 41 lines before the first hunk, and 120 − (42 + 3) = 75 between them.
+    const folds = [...container.querySelectorAll(".diff-fold")].map(
+      (f) => f.textContent,
+    );
+    expect(folds).toEqual(["41 unchanged lines", "75 unchanged lines"]);
+    expect(
+      screen.getByText("Change 1 of 2", { selector: "[aria-live]" }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Next change" }));
+    expect(
+      screen.getByText("Change 2 of 2", { selector: "[aria-live]" }),
+    ).toBeInTheDocument();
+  });
+
+  it("numbers both sides and marks the words that changed", () => {
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      diffContent: twoHunks,
+    });
+    const { container } = render(<FileViewer />);
+    const del = container.querySelector(".diff-line.del");
+    const add = container.querySelector(".diff-line.add");
+    // Old side numbered on a deletion, new side on an addition.
+    expect(del?.querySelector("button.diff-lineno")).toHaveTextContent("43");
+    expect(add?.querySelector("button.diff-lineno")).toHaveTextContent("43");
+    // Context carries both numbers.
+    const ctx = container.querySelector(".diff-line.ctx");
+    expect(ctx?.querySelector(".diff-lineno.old")).toHaveTextContent("42");
+    expect(ctx?.querySelector("button.diff-lineno")).toHaveTextContent("42");
+    // Only the rewritten part is marked, on both lines.
+    // The mark can be split around syntax tokens; together it's the change.
+    const marked = (el: Element | null) =>
+      [...(el?.querySelectorAll(".diff-word") ?? [])]
+        .map((w) => w.textContent)
+        .join("");
+    expect(marked(del)).toBe("run.get(id).running");
+    expect(marked(add)).toBe("is_running(run.get(id))");
+  });
+
+  it("pairs an uneven rewrite as far as it goes", () => {
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      diffContent: [
+        "@@ -1,3 +1,2 @@",
+        "-let a = old_a();",
+        "-let b = old_b();",
+        "-let c = 3;",
+        "+let a = new_a();",
+        "+let b = new_b();",
+      ].join("\n"),
+    });
+    const { container } = render(<FileViewer />);
+    const words = [...container.querySelectorAll(".diff-word")].map(
+      (w) => w.textContent,
+    );
+    expect(words).toEqual(["old", "old", "new", "new"]);
+  });
+
+  it("steps changes with n/p, but not while a modal is open", () => {
+    useStore.setState({
+      activeTab: "file",
+      fileTab: { path: "src/main.rs" },
+      diffContent: twoHunks,
+    });
+    render(<FileViewer />);
+    const counter = () =>
+      screen.getByText(/^Change \d of 2$/, { selector: "[aria-live]" });
+    fireEvent.keyDown(window, { key: "n" });
+    expect(counter()).toHaveTextContent("Change 2 of 2");
+    act(() => useStore.setState({ paletteOpen: true }));
+    fireEvent.keyDown(window, { key: "p" });
+    expect(counter()).toHaveTextContent("Change 2 of 2");
+    act(() => useStore.setState({ paletteOpen: false }));
+    fireEvent.keyDown(window, { key: "p" });
+    expect(counter()).toHaveTextContent("Change 1 of 2");
+  });
+
+  it("steps the text size from the header, within bounds", () => {
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      diffContent: twoHunks,
+      settings: { ...useStore.getState().settings, diff_font_size: 31 },
+    });
+    render(<FileViewer />);
+    const larger = screen.getByRole("button", { name: "Larger text" });
+    fireEvent.click(larger);
+    expect(useStore.getState().settings.diff_font_size).toBe(32);
+    fireEvent.click(larger);
+    expect(useStore.getState().settings.diff_font_size).toBe(32);
+    fireEvent.click(screen.getByRole("button", { name: "Smaller text" }));
+    expect(useStore.getState().settings.diff_font_size).toBe(31);
+  });
+
+  it("pairs rewritten lines by likeness, not position", () => {
+    useStore.setState({
+      fileTab: { path: "src/main.rs" },
+      diffContent: [
+        "@@ -1,2 +1,3 @@",
+        "-let alpha = old_alpha();",
+        "-let beta = old_beta();",
+        "+// a brand new comment line",
+        "+let alpha = new_alpha();",
+        "+let beta = new_beta();",
+      ].join("\n"),
+    });
+    const { container } = render(<FileViewer />);
+    const adds = [...container.querySelectorAll(".diff-line.add")];
+    // The inserted comment has no partner, so nothing on it is marked; the
+    // two rewritten lines pair with their own old versions.
+    expect(adds[0].querySelector(".diff-word")).toBeNull();
+    const marked = (el: Element) =>
+      [...el.querySelectorAll(".diff-word")].map((w) => w.textContent).join("");
+    expect(marked(adds[1])).toBe("new");
+    expect(marked(adds[2])).toBe("new");
+  });
+
+  it("says when a large diff has its colours off, and turns them on", () => {
+    const big = ["@@ -1,3001 +1,3001 @@"];
+    for (let i = 0; i < 3001; i++) big.push(` const x${i} = ${i};`);
+    useStore.setState({
+      fileTab: { path: "src/main.ts" },
+      diffContent: big.join("\n"),
+    });
+    const { container } = render(<FileViewer />);
+    expect(screen.getByText(/Large diff: 3,002 lines/)).toBeInTheDocument();
+    expect(container.querySelector(".hljs-keyword")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Turn colours on" }));
+    expect(screen.queryByText(/Large diff/)).not.toBeInTheDocument();
+    expect(container.querySelector(".hljs-keyword")).not.toBeNull();
+    // Highlighting 3,000 lines is slow under a loaded full-suite run.
+  }, 20_000);
+
+  it("says an empty diff has no changes left, without line tools", () => {
+    useStore.setState({ fileTab: { path: "src/main.rs" }, diffContent: "" });
+    render(<FileViewer />);
+    expect(screen.getByText("No changes left")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Changed lines only" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says a binary file changed instead of showing an empty diff", () => {
+    useStore.setState({
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      fileTab: { path: "logo.png" },
+      diffContent:
+        "diff --git a/logo.png b/logo.png\nindex 1..2 100644\nBinary files a/logo.png and b/logo.png differ",
+    });
+    render(<FileViewer />);
+    expect(screen.getByText("Binary file changed")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Open file" }),
+    ).toBeInTheDocument();
+  });
+
+  it("offers a new file as a plain file", () => {
+    useStore.setState({
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      fileTab: { path: "src/new.rs" },
+      diffContent:
+        "diff --git a/src/new.rs b/src/new.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.rs\n@@ -0,0 +1,2 @@\n+a\n+b",
+    });
+    const { container } = render(<FileViewer />);
+    expect(screen.getByText("New file")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Show as file" }),
+    ).toBeInTheDocument();
+    // Nothing was left out of a new file.
+    expect(container.querySelector(".diff-fold")).toBeNull();
   });
 
   it("badges the open file with its review-comment count", () => {
@@ -94,9 +310,7 @@ describe("FileViewer", () => {
     });
     render(<FileViewer />);
     // Two on this file (both on line 1), not the third from another file.
-    expect(
-      screen.getByLabelText("2 review comments on this file"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("2 comments")).toBeInTheDocument();
   });
 
   it("shows no comment badge when the file has no findings", () => {
@@ -107,7 +321,7 @@ describe("FileViewer", () => {
       reviewFindings: new Map([["corral/hulling", []]]),
     });
     render(<FileViewer />);
-    expect(screen.queryByLabelText(/review comment/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^\d+ comments?$/)).not.toBeInTheDocument();
   });
 
   it("hides a dismissed finding and drops the jump controls with it", () => {
@@ -143,7 +357,7 @@ describe("FileViewer", () => {
       reviewFindings: new Map([["corral/hulling", []]]),
     });
     render(<FileViewer />);
-    expect(screen.queryByLabelText(/review comment/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^\d+ comments?$/)).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Show diff with review comments" }),
     ).not.toBeInTheDocument();
@@ -178,9 +392,7 @@ describe("FileViewer", () => {
       (async () => "--- a/README.md\n+++ b/README.md\n") as never,
     );
     render(<FileViewer />);
-    expect(
-      screen.getByLabelText("1 review comment on this file"),
-    ).toBeVisible();
+    expect(screen.getByText("1 comment")).toBeVisible();
     expect(
       screen.queryByRole("button", { name: "Next comment" }),
     ).not.toBeInTheDocument();
@@ -432,9 +644,7 @@ describe("FileViewer", () => {
     const { container } = render(<FileViewer />);
     expect(container.querySelector(".diff-line.ctx")).not.toBeNull();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Toggle unchanged lines" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Changed lines only" }));
 
     expect(container.querySelector(".diff-line.ctx")).toBeNull();
     expect(container.querySelector(".diff-line.add")).not.toBeNull();
@@ -447,9 +657,7 @@ describe("FileViewer", () => {
       diffContent: " only context",
     });
     render(<FileViewer />);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Toggle unchanged lines" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Changed lines only" }));
     expect(screen.getByText("No changed lines to show.")).toBeInTheDocument();
   });
 
