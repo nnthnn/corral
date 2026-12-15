@@ -96,6 +96,8 @@ fn main() {
             "linear_clear_api_key",
             "linear_key_storage",
             "linear_key_in_system_keychain",
+            "cli_link_status",
+            "install_cli_link",
             "open_in_zed",
             "open_terminal",
             "get_settings",

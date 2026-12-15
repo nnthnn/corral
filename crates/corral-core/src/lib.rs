@@ -7,6 +7,7 @@ pub mod agent_session;
 pub mod bin;
 pub mod caffeinate;
 pub mod checks;
+pub mod cli_install;
 pub mod config;
 pub mod detect;
 pub mod diagnostics;

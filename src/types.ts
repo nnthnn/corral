@@ -541,4 +541,44 @@ export interface PlatformDefaults {
   editor_command: string;
   terminal_command: string;
   terminal_presets: string[];
+  /** Whether this platform has the macOS `/usr/local/bin/corral` link
+   * action (Settings' CLI row). Compile-time fact from Rust, like
+   * `window_chrome`; false on Linux/Windows. */
+  cli_link_supported: boolean;
+}
+
+/** State of the macOS `/usr/local/bin/corral` symlink, from
+ * `cli_link_status`. */
+export type CliLinkState = "missing" | "linked" | "stale" | "foreign";
+
+export interface CliLinkStatus {
+  /** macOS only: false on platforms where the `.deb`/`.rpm` already put
+   * `/usr/bin/corral` on PATH. */
+  supported: boolean;
+  /** The bundled CLI this install would link; `null` for an unbundled build
+   * with no sibling `corral` (a bare `cargo build -p corral-app`). */
+  target: string | null;
+  /** `/usr/local/bin/corral`. */
+  link: string;
+  state: CliLinkState;
+  /** What the link currently points at, when it is a symlink (even a stale
+   * one). */
+  current_target: string | null;
+  /** Copyable `sudo rm …` for a `foreign` entry (`-r` for a directory),
+   * built and quoted by the backend; `null` otherwise. */
+  foreign_rm_command: string | null;
+  /** Whether `/usr/local/bin` is writable by this process, so "Install CLI"
+   * can create the link without `sudo`. */
+  can_install: boolean;
+  /** The copyable `sudo ln -sf …` command for the no-write-access case; `null`
+   * when unsupported or there is no bundled CLI to link. */
+  sudo_command: string | null;
+}
+
+export interface InstallCliLinkOutcome {
+  linked: boolean;
+  /** Why not, when the click couldn't create the link (e.g. a regular file is
+   * in the way, or `/usr/local/bin` is root-owned). */
+  message: string | null;
+  status: CliLinkStatus;
 }

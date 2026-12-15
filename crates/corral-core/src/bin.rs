@@ -69,6 +69,55 @@ fn cli_for_app(app: &Path) -> Option<PathBuf> {
     resolve_executable(CLI_BINARY_NAME)
 }
 
+/// The `corral` CLI this app install ships, or `None` when there is none.
+///
+/// Unlike [`corral_cli_path`], this only resolves **inside the app bundle**:
+/// a macOS `.app` layout (`<…>.app/Contents/MacOS/<exe>`), where the CLI is
+/// the sibling named `corral`. It deliberately does **not** fall back to
+/// `$PATH` — "install the CLI to your PATH" links this app's own binary, not
+/// whatever `corral` a checkout or package manager happens to have put there.
+/// Nor does it answer for an unbundled build: `just run` / `just build`
+/// compile a `corral` beside `target/debug/corral-app`, but linking that
+/// into `/usr/local/bin` would hand the user's shell a debug binary that
+/// `cargo clean` breaks, and replacing a real install's link with it would
+/// be worse — so an unbundled build reports no target and the Settings row
+/// says there is nothing to link.
+pub fn bundled_cli() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    bundled_cli_for(&exe)
+}
+
+/// [`bundled_cli`] for a known executable, split out so the bundle-layout
+/// rule can be tested against synthetic paths.
+fn bundled_cli_for(app: &Path) -> Option<PathBuf> {
+    if !is_in_app_bundle(app) {
+        return None;
+    }
+    sibling_executable(app.parent()?, CLI_BINARY_NAME)
+}
+
+/// Whether `exe` sits in a macOS `.app` bundle's `Contents/MacOS` directory:
+/// `<anything>.app/Contents/MacOS/<exe>`. Matches by path components rather
+/// than a string contains, so a directory that merely *contains* `.app` in
+/// its name elsewhere in the path doesn't qualify.
+fn is_in_app_bundle(exe: &Path) -> bool {
+    let mut dirs = exe.ancestors().skip(1);
+    let Some(macos) = dirs.next() else {
+        return false;
+    };
+    let Some(contents) = dirs.next() else {
+        return false;
+    };
+    let Some(app) = dirs.next() else {
+        return false;
+    };
+    macos.file_name() == Some(std::ffi::OsStr::new("MacOS"))
+        && contents.file_name() == Some(std::ffi::OsStr::new("Contents"))
+        && app
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+}
+
 /// Path to bake into Claude Code's hook commands, or `None` to keep the bare
 /// `corral` name.
 ///
@@ -351,6 +400,58 @@ mod tests {
         };
 
         assert_eq!(cli_for_app(&app), Some(on_path));
+    }
+
+    #[test]
+    fn bundled_cli_only_answers_inside_an_app_bundle() {
+        // A packaged macOS app: Contents/MacOS/corral sits beside the app's
+        // executable, so that is the target to link.
+        let bundle = tempfile::tempdir().unwrap();
+        let macos = bundle.path().join("Corral.app/Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        make_executable(&macos, "corral");
+        let app = make_executable(&macos, "corral-app");
+        assert_eq!(bundled_cli_for(&app), Some(macos.join("corral")));
+
+        // `just run` / `just build`: a sibling `corral` next to
+        // `target/debug/corral-app`, but no `.app` bundle around it. It must
+        // not be offered as something to link into /usr/local/bin.
+        let dev = tempfile::tempdir().unwrap();
+        make_executable(dev.path(), "corral");
+        let dev_app = make_executable(dev.path(), "corral-app");
+        assert_eq!(bundled_cli_for(&dev_app), None);
+
+        // `.app` in a directory name isn't enough without the
+        // Contents/MacOS layout.
+        let fake = tempfile::tempdir().unwrap();
+        let fake_inner = fake.path().join("My.app/other");
+        std::fs::create_dir_all(&fake_inner).unwrap();
+        make_executable(&fake_inner, "corral");
+        let fake_app = make_executable(&fake_inner, "corral-app");
+        assert_eq!(bundled_cli_for(&fake_app), None);
+    }
+
+    #[test]
+    fn bundled_cli_does_not_fall_back_to_path() {
+        // The test binary has no `corral` sibling, and even with one on
+        // `$PATH` the bundled lookup must not pick it up: linking a PATH
+        // `corral` into /usr/local/bin would be a pointer to some other
+        // checkout, not to this app.
+        let _guard = PATH_LOCK.lock().unwrap();
+        let path_dir = tempfile::tempdir().unwrap();
+        make_executable(path_dir.path(), CLI_BINARY_NAME);
+        // SAFETY: process-global, serialized by PATH_LOCK (see above).
+        unsafe {
+            std::env::set_var(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    path_dir.path().display(),
+                    std::env::var("PATH").unwrap()
+                ),
+            )
+        };
+        assert_eq!(bundled_cli(), None);
     }
 
     #[test]

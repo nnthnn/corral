@@ -3,12 +3,14 @@ import type { Attach, SessionInfo } from "../session";
 import type {
   BranchChanges,
   CheckRun,
+  CliLinkStatus,
   FileContent,
   FileEntry,
   GithubCapability,
   GithubIssue,
   GithubIssueSummary,
   GitStatus,
+  InstallCliLinkOutcome,
   LinearIssue,
   LinearIssueSummary,
   MergePrResult,
@@ -274,6 +276,14 @@ interface CommandMap {
    * login Keychain, which this build can't read. Drives the "re-enter it"
    * hint in Settings. */
   linear_key_in_system_keychain: { args: undefined; result: boolean };
+  /** Whether `/usr/local/bin/corral` points at this app's bundled CLI (or
+   * what is in its place). Read-only; `supported` is true on macOS and
+   * false on other platforms. */
+  cli_link_status: { args: undefined; result: CliLinkStatus };
+  /** Create or refresh `/usr/local/bin/corral` -> the bundled CLI when
+   * `/usr/local/bin` is writable. A foreign regular file is never replaced;
+   * the outcome says so. */
+  install_cli_link: { args: undefined; result: InstallCliLinkOutcome };
   open_in_zed: {
     args: { path: string; editorCommand: string };
     result: undefined;

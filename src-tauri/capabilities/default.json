@@ -65,6 +65,8 @@
     "allow-linear-clear-api-key",
     "allow-linear-key-storage",
     "allow-linear-key-in-system-keychain",
+    "allow-cli-link-status",
+    "allow-install-cli-link",
     "allow-open-in-zed",
     "allow-open-terminal",
     "allow-get-settings",

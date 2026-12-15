@@ -308,6 +308,8 @@ pub fn run() {
             commands::linear::linear_clear_api_key,
             commands::settings::linear_key_storage,
             commands::settings::linear_key_in_system_keychain,
+            commands::settings::cli_link_status,
+            commands::settings::install_cli_link,
             commands::system::open_in_zed,
             commands::system::open_terminal,
             commands::settings::get_settings,

@@ -38,6 +38,7 @@ import { showError, showSuccess } from "../lib/toasts";
 import { useStore } from "../store";
 import type { PlatformDefaults, Settings, SoundChoice } from "../types";
 import { Button } from "./Button";
+import { CliLinkSection } from "./CliLinkSection";
 import { GithubSection } from "./GithubSection";
 import styles from "./SettingsForm.module.css";
 import { Tooltip } from "./Tooltip";
@@ -1304,6 +1305,16 @@ export function SettingsForm() {
                     <code>Cmd 0</code> while focused.
                   </p>
                 </SettingsField>
+                {/* macOS only: the `.deb`/`.rpm` already ship `/usr/bin/corral`.
+                    `platform_defaults` is a compile-time platform fact from
+                    Rust, asked once on mount like the editor/terminal
+                    defaults above; until it answers (or in the preview
+                    gallery) the row stays hidden rather than flashing a
+                    Linux-irrelevant one. */}
+                <CliLinkSection
+                  group="editor-terminal"
+                  supported={platformDefaults?.cli_link_supported ?? false}
+                />
               </div>
             </section>
             <section
