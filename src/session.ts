@@ -15,6 +15,7 @@ import {
   createLinkedTerminal,
   resolveTerminalFontFamily,
 } from "./lib/terminal";
+import { isTextEntryTarget } from "./lib/text-entry";
 import { showError, showSuccess } from "./lib/toasts";
 import { useStore } from "./store";
 import "@xterm/xterm/css/xterm.css";
@@ -67,24 +68,7 @@ function isForeignTextEntryFocused(termsEl: HTMLElement): boolean {
   const el = document.activeElement;
   if (!el) return false;
   if (termsEl.contains(el)) return false;
-  if (el instanceof HTMLInputElement) {
-    // Buttons/checks/ranges aren't text entry — focusing the terminal after
-    // clicking one of those is still the expected behavior.
-    return ![
-      "button",
-      "submit",
-      "reset",
-      "checkbox",
-      "radio",
-      "range",
-      "file",
-      "color",
-    ].includes(el.type);
-  }
-  if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
-    return true;
-  }
-  return el instanceof HTMLElement && el.isContentEditable;
+  return isTextEntryTarget(el);
 }
 
 interface OutputEvent {
@@ -297,6 +281,14 @@ function bufferLines(term: Terminal): {
   return { viewport: [active.viewportY, active.baseY], lines };
 }
 
+/** A chunk parked in `SessionManager.deferredOutput` while its terminal is
+ * attaching, with the spawn (`session_seq`, absent in tests / older backends)
+ * that produced it. */
+interface DeferredChunk {
+  seq?: number;
+  bytes: Uint8Array;
+}
+
 /** Per-worktree-id live-output bookkeeping — see `SessionManager.live`. */
 interface LiveStream {
   /** The backend session_seq this bookkeeping belongs to; `undefined` until
@@ -403,10 +395,13 @@ export class SessionManager {
   /** Text queued by `prefillWhenReady`, per session id, waiting for that
    * session's first output (see the method's doc comment). */
   private pendingPrefills = new Map<string, string>();
-  /** Output that arrived while a terminal entry was being created (its
+  /** Output that arrived while a terminal entry was attaching (its
    * `attach_session` in flight), in event order, waiting to be written after
-   * the attach scrollback (see `createTerminal`). Dropped on `closeTerminal`. */
-  private deferredOutput = new Map<string, Uint8Array[]>();
+   * the attach scrollback (see `createTerminal`). Each chunk carries the
+   * spawn that produced it so `trackSession` can drop a replaced spawn's
+   * chunks without discarding the new spawn's (and vice versa). Dropped on
+   * `closeTerminal`. */
+  private deferredOutput = new Map<string, DeferredChunk[]>();
 
   constructor(opts: {
     /** The `#terminals` element React mounts and owns; SessionManager
@@ -517,7 +512,7 @@ export class SessionManager {
       if (entry && !entry.attaching) {
         this.writeTerm(entry, bytes, `live:${seq}`);
       } else if (entry) {
-        this.deferOutput(e.payload.id, bytes);
+        this.deferOutput(e.payload.id, stream.seq, bytes);
       }
       // Output means a (new) session is live again — restore the cursor to
       // its normal blinking state after a previous session made it inert.
@@ -581,7 +576,11 @@ export class SessionManager {
         // to be flushed after the attach scrollback.
         const write = (text: string) => {
           if (entry.attaching) {
-            this.deferOutput(e.payload.id, textEncoder.encode(text));
+            this.deferOutput(
+              e.payload.id,
+              e.payload.session_seq,
+              textEncoder.encode(text),
+            );
           } else {
             this.writeTerm(entry, text, "exit-marker");
           }
@@ -814,7 +813,20 @@ export class SessionManager {
    * `createTerminal` when its reply names the old spawn. */
   trackSession(id: string, seq?: number) {
     this.resetStream(id, seq);
-    this.deferredOutput.delete(id);
+    // Parked output belongs to whatever spawn produced it: drop the previous
+    // spawn's chunks (including unattributed ones from the old attach) but
+    // keep any the new spawn already produced while the old attach was in
+    // flight — they are the new session's first bytes. When `seq` is absent
+    // (tests / older backends) no chunk has an identity to compare, so the
+    // whole queue goes.
+    const queue = this.deferredOutput.get(id);
+    if (!queue) return;
+    const kept =
+      seq == null
+        ? []
+        : queue.filter((chunk) => chunk.seq != null && chunk.seq >= seq);
+    if (kept.length > 0) this.deferredOutput.set(id, kept);
+    else this.deferredOutput.delete(id);
   }
 
   /** Make `id`'s terminal the visible one, creating + attaching if needed. */
@@ -882,10 +894,11 @@ export class SessionManager {
    * flight (see `createTerminal`): there is no screen yet for it to paint
    * onto, and the attach scrollback is about to be written, so these chunks
    * wait in event order and are flushed right after it. */
-  private deferOutput(id: string, bytes: Uint8Array) {
+  private deferOutput(id: string, seq: number | undefined, bytes: Uint8Array) {
+    const chunk: DeferredChunk = { seq, bytes };
     const queue = this.deferredOutput.get(id);
-    if (queue) queue.push(bytes);
-    else this.deferredOutput.set(id, [bytes]);
+    if (queue) queue.push(chunk);
+    else this.deferredOutput.set(id, [chunk]);
   }
 
   /** Whether an event stamped `seq` belongs to the spawn currently tracked
@@ -1283,36 +1296,47 @@ export class SessionManager {
     this.entries.set(id, entry);
     this.onTerminalsChanged?.();
 
-    // Bytes of the tracked spawn already dispatched before the attach call
-    // (see the overlap arithmetic below). Events that arrive during the
-    // await are parked in `deferredOutput`, not counted here. `callSeq` is
-    // the spawn those bytes belong to: if tracking has switched spawns
-    // during the await, the reply (which then names another spawn) is stale
-    // anyway and dropped below.
-    const callStream = this.live.get(id);
-    const receivedAtCall = callStream?.received ?? 0;
-    const callSeq = callStream?.seq;
     try {
-      const attach = await invoke("attach_session", { id });
-      const attachSeq = attach.info?.session_seq;
-      const stream = this.live.get(id);
-      // The reply describes whichever spawn the backend held when it was
-      // assembled. If tracking moved on to a different spawn while the
-      // attach was in flight (a new session's event arrived, or
-      // `trackSession` ran for a replacement), the reply's scrollback and
-      // byte position belong to another spawn: drop it. The terminal stays
-      // unattached and the next `show()` attaches it to the current spawn.
-      // (Tracking starting from nothing mid-flight is not a conflict — the
-      // reply's own seq then just becomes the spawned tracked below.)
-      const trackedNow = stream?.seq;
-      if (
-        trackedNow != null &&
-        trackedNow !== callSeq &&
-        trackedNow !== attachSeq
-      ) {
-        entry.attaching = false;
-        return;
+      let attach: Attach;
+      let receivedAtCall: number;
+      let attachSeq: number | undefined;
+      // A replacement racing the attach costs one extra round-trip; a bounded
+      // loop keeps a stuck backend (always answering with an outdated seq)
+      // from spinning forever — the terminal then simply shows live output.
+      for (let attempt = 0; ; attempt++) {
+        // Bytes of the tracked spawn already dispatched before this attach
+        // call (see the overlap arithmetic below). Events that arrive during
+        // the await are parked in `deferredOutput`, not counted here;
+        // `callSeq` is the spawn those bytes belong to, so a reply naming a
+        // different spawn means tracking moved on mid-flight and we ask
+        // again for the current one.
+        const before = this.live.get(id);
+        receivedAtCall = before?.received ?? 0;
+        const callSeq = before?.seq;
+        attach = await invoke("attach_session", { id });
+        attachSeq = attach.info?.session_seq;
+        const trackedNow = this.live.get(id)?.seq;
+        // The reply describes whichever spawn the backend held when it was
+        // assembled. If tracking moved on to a different spawn while this
+        // attach was in flight (a new session started, or its first event
+        // arrived), the reply's scrollback and byte position belong to the
+        // other spawn: ask again for the current one. Tracking starting
+        // from nothing mid-flight is not a conflict — the reply's own seq
+        // then becomes the spawn tracked below.
+        if (
+          trackedNow != null &&
+          trackedNow !== callSeq &&
+          trackedNow !== attachSeq
+        ) {
+          if (attempt < 4) continue;
+          // Still stale after retrying: don't paint another spawn's
+          // scrollback; the terminal shows live output only.
+          entry.attaching = false;
+          return;
+        }
+        break;
       }
+      const stream = this.live.get(id);
       // No event has identified the spawn yet (e.g. the terminal was
       // attached to a session that has been producing output before this
       // webview existed): the bookkeeping starts at the attach's spawn.
@@ -1330,9 +1354,25 @@ export class SessionManager {
       // attach reply raced newer events) has no overlap to skip.
       const snapshotBytes = attach.total_output ?? receivedAtCall;
       const overlap = Math.max(0, snapshotBytes - receivedAtCall);
+      // Only chunks of this attach's spawn take part in the overlap: a stale
+      // spawn's parked bytes were already dropped by `trackSession` /
+      // `acceptsEvent`, and anything older must never be written here.
       const pending = this.deferredOutput.get(id) ?? [];
-      const { complete, remainder } = dropPrefix(pending, overlap);
-      this.deferredOutput.delete(id);
+      const own: DeferredChunk[] = [];
+      const other: DeferredChunk[] = [];
+      for (const chunk of pending) {
+        if (chunk.seq == null || attachSeq == null || chunk.seq === attachSeq) {
+          own.push(chunk);
+        } else {
+          other.push(chunk);
+        }
+      }
+      const { complete, remainder } = dropPrefix(
+        own.map((chunk) => chunk.bytes),
+        overlap,
+      );
+      if (other.length > 0) this.deferredOutput.set(id, other);
+      else this.deferredOutput.delete(id);
       if (remainder > 0) live.skip += remainder;
       const attached = this.entries.get(id);
       if (attached) attached.attaching = false;
@@ -1353,10 +1393,17 @@ export class SessionManager {
           new Uint8Array(attach.buffer),
           "attach-scrollback",
         );
-        this.flushPrefill(id);
       }
       for (const chunk of complete) {
         this.writeTerm(entry, chunk, "attach-deferred");
+      }
+      // Release a queued scaffold brief only when this attach's scrollback
+      // shows the session has already produced output: an empty screen says
+      // nothing about the child being ready to read input, and the next
+      // `session-output` flushes it (the listener runs `flushPrefill` on
+      // every event, including one that arrives while attaching).
+      if (attach.buffer.length) {
+        this.flushPrefill(id);
       }
       if (trimmed) entry.needsRepaint = true;
       this.debugEvent("attach", {
@@ -1369,7 +1416,7 @@ export class SessionManager {
       // No scrollback is coming: flush whatever was parked while attaching
       // first (it preceded the failure), then the error marker.
       for (const chunk of this.deferredOutput.get(id) ?? []) {
-        this.writeTerm(entry, chunk, "attach-deferred");
+        this.writeTerm(entry, chunk.bytes, "attach-deferred");
       }
       this.deferredOutput.delete(id);
       this.writeTerm(

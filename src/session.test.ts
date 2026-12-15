@@ -676,6 +676,41 @@ describe("SessionManager scaffold prefill", () => {
 
     expect(term.paste).toHaveBeenCalledWith("scaffold a notes app");
   });
+
+  it("does not flush a prefill on an empty attach buffer, but does on the session's first output", async () => {
+    // An empty scrollback says nothing about the child being ready to read
+    // input, so an empty attach must not paste; the first output event flushes
+    // it (the listener's `flushPrefill`), same as before the attach changes.
+    attachSession.mockResolvedValueOnce({ info: {}, buffer: [] });
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    mgr.prefillWhenReady("corral/hulling", "scaffold a notes app");
+    await mgr.show("corral/hulling");
+    const term = FakeTerminal.instances[0];
+    expect(term.paste).not.toHaveBeenCalled();
+
+    fire("session-output", { id: "corral/hulling", data: btoa("hello") });
+    expect(term.paste).toHaveBeenCalledWith("scaffold a notes app");
+  });
+
+  it("flushes a prefill on output that arrived while the attach was in flight", async () => {
+    // Output parked during the attach is written right after the (empty)
+    // scrollback; that output proves the child is live, so the prefill goes.
+    let release: () => void = () => {};
+    attachSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ info: {}, buffer: [] });
+        }),
+    );
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    mgr.prefillWhenReady("corral/hulling", "scaffold a notes app");
+    const showing = mgr.show("corral/hulling");
+    fire("session-output", { id: "corral/hulling", data: btoa("hi") });
+    release();
+    await showing;
+    const term = FakeTerminal.instances[0];
+    expect(term.paste).toHaveBeenCalledWith("scaffold a notes app");
+  });
 });
 
 describe("SessionManager opencode2 update hint", () => {
@@ -1350,35 +1385,113 @@ describe("SessionManager session replacement", () => {
     expect(new TextDecoder().decode(written[0])).toBe("a");
   });
 
-  it("discards an attach reply for a spawn that has since been replaced", async () => {
+  it("re-attaches when an attach reply names a spawn that has since been replaced", async () => {
     let release: () => void = () => {};
-    attachSession.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          release = () =>
-            resolve({
-              info: { session_seq: 1 },
-              buffer: [97], // old session's scrollback
-              total_output: 1,
-            });
-        }),
-    );
+    attachSession
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () =>
+              resolve({
+                info: { session_seq: 1 },
+                buffer: [97], // old session's scrollback
+                total_output: 1,
+              });
+          }),
+      )
+      .mockResolvedValueOnce({
+        info: { session_seq: 2 },
+        buffer: [120, 121], // "xy" — the new spawn's scrollback
+        total_output: 2,
+      });
     const mgr = new SessionManager({ container, fontSize: 13 });
     const showing = mgr.show("corral/hulling");
     // The old session was replaced while its attach was still in flight.
     fire("session-output", {
       id: "corral/hulling",
       session_seq: 2,
-      data: "eA==",
+      data: "eg==",
     });
     release();
     await showing;
 
-    // The stale scrollback was not written.
+    expect(attachSession).toHaveBeenCalledTimes(2);
+    // The stale scrollback was not written; the re-attach's was.
     const written = termOf(0)
       .write.mock.calls.map((c) => textOf(c[0]))
       .join("");
     expect(written).not.toContain("a");
+    expect(written).toContain("xy");
+  });
+
+  it("keeps the new spawn's parked output when trackSession drops the old spawn's", async () => {
+    let release: () => void = () => {};
+    attachSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({ info: { session_seq: 1 }, buffer: [], total_output: 0 });
+        }),
+    );
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    const showing = mgr.show("corral/hulling");
+    // Old spawn's message, then the replacement starts: its first event lands
+    // while the terminal is still attaching for the old spawn.
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: "b2xk", // "old"
+    });
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "bmV3", // "new"
+    });
+    mgr.trackSession("corral/hulling", 2);
+    release();
+    await showing;
+
+    const written = termOf(0)
+      .write.mock.calls.map((c) => textOf(c[0]))
+      .join("");
+    expect(written).not.toContain("old");
+    expect(written).toContain("new");
+  });
+
+  it("drops an old spawn's parked exit marker when trackSession starts a new spawn", async () => {
+    let release: () => void = () => {};
+    attachSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({ info: { session_seq: 1 }, buffer: [], total_output: 0 });
+        }),
+    );
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    const showing = mgr.show("corral/hulling");
+    // Old spawn exits while the new terminal is attaching: its marker is
+    // parked under the old spawn's seq.
+    fire("session-exit", {
+      id: "corral/hulling",
+      session_seq: 1,
+      code: 0,
+      killed: true,
+    });
+    // The replacement starts; its first event lands and trackSession runs.
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 2,
+      data: "bmV3", // "new"
+    });
+    mgr.trackSession("corral/hulling", 2);
+    release();
+    await showing;
+
+    const written = termOf(0)
+      .write.mock.calls.map((c) => textOf(c[0]))
+      .join("");
+    expect(written).not.toContain("[agent stopped]");
+    expect(written).toContain("new");
   });
 });
 

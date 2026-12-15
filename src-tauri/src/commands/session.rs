@@ -1647,8 +1647,12 @@ fn spawn_reader(
             killed,
             resume_failed
         );
-        // Only the registry's current session for this key emits its exit:
-        // a session that was replaced is not what the frontend is showing.
+        // Only the registry's current session for this key emits its exit.
+        // A replaced session's exit is an expected consequence of the
+        // replacement: the frontend's `sessions` entry for the key was
+        // already overwritten by `start_session`'s reply (running: true, the
+        // new spawn), so the old exit must not flip it back to not-running
+        // or stamp `[agent exited]` over the replacement's terminal.
         if is_current_session(&registry, &session.id, session.session_seq) {
             let _ = app.emit(
                 "session-exit",
@@ -1745,33 +1749,44 @@ pub async fn dump_session_terminal(report: String) -> Result<String, String> {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        // `create_new` never overwrites: two dumps within the same
-        // millisecond (double-click on the bug button) get a `-1`, `-2`…
-        // suffix instead of the second silently replacing the first.
-        for attempt in 0u32.. {
-            let name = if attempt == 0 {
-                format!("{SESSION_DUMP_PREFIX}{stamp}.json")
-            } else {
-                format!("{SESSION_DUMP_PREFIX}{stamp}-{attempt}.json")
-            };
-            let path = dir.join(name);
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(mut file) => {
-                    file.write_all(report.as_bytes()).str_err()?;
-                    return Ok(path.display().to_string());
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e.to_string()),
-            }
-        }
-        unreachable!()
+        write_session_dump(&dir, stamp, &report)
+            .map(|path| path.display().to_string())
+            .str_err()
     })
     .await
     .map_err(|e| format!("terminal dump failed: {e}"))?
+}
+
+/// Write `report` into `dir` as `terminal-dump-{stamp}.json`, or
+/// `terminal-dump-{stamp}-{n}.json` when that name is taken — `create_new`
+/// never overwrites, so two dumps within the same millisecond (double-click
+/// on the bug button) don't silently replace each other.
+fn write_session_dump(
+    dir: &std::path::Path,
+    stamp: u128,
+    report: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    for attempt in 0u32.. {
+        let name = if attempt == 0 {
+            format!("{SESSION_DUMP_PREFIX}{stamp}.json")
+        } else {
+            format!("{SESSION_DUMP_PREFIX}{stamp}-{attempt}.json")
+        };
+        let path = dir.join(name);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                file.write_all(report.as_bytes())?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
 }
 
 #[tauri::command]
@@ -2756,32 +2771,13 @@ mod tests {
     #[test]
     fn dump_write_never_overwrites_a_same_stamped_file() {
         let dir = tempfile::tempdir().unwrap();
-        let stamp = 1234u64;
-        let write = |attempt: u32| {
-            let name = if attempt == 0 {
-                format!("d-{stamp}.json")
-            } else {
-                format!("d-{stamp}-{attempt}.json")
-            };
-            let path = dir.path().join(name);
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(mut f) => {
-                    f.write_all(attempt.to_string().as_bytes()).unwrap();
-                    Ok(path)
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(()),
-                Err(e) => panic!("{e}"),
-            }
-        };
-        let first = write(0).unwrap();
-        assert!(write(0).is_err());
-        let second = write(1).unwrap();
+        let stamp = 1234u128;
+        let first = write_session_dump(dir.path(), stamp, "first").unwrap();
+        let second = write_session_dump(dir.path(), stamp, "second").unwrap();
         assert_ne!(first, second);
-        assert_eq!(std::fs::read_to_string(&first).unwrap(), "0");
-        assert_eq!(std::fs::read_to_string(&second).unwrap(), "1");
+        assert_eq!(first.file_name().unwrap(), "terminal-dump-1234.json");
+        assert_eq!(second.file_name().unwrap(), "terminal-dump-1234-1.json");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "first");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "second");
     }
 }
