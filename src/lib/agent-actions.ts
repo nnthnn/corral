@@ -3,7 +3,7 @@ import type { Worktree } from "../types";
 import { wtId } from "../utils";
 import { resetAlertLatch } from "./notifications";
 import { invoke } from "./tauri";
-import { showError } from "./toasts";
+import { showError, type ToastInput } from "./toasts";
 
 export const agentButtonLabel = (wt: Worktree): string =>
   wt.has_resumable_session ? "Resume agent" : "Start agent";
@@ -105,6 +105,10 @@ export async function openEditor(
       title: `${label} didn't open`,
       subject: wtId(wt),
       output: err,
+      ...settingsFix(
+        command === useStore.getState().settings.editor_command,
+        "editor",
+      ),
     });
   }
 }
@@ -122,6 +126,26 @@ export async function openTerminal(
       title: `${label} didn't open`,
       subject: wtId(wt),
       output: err,
+      ...settingsFix(
+        command === useStore.getState().settings.terminal_command,
+        "terminal",
+      ),
     });
   }
+}
+
+/** Point at Settings when the command that failed is the one set there. An
+ * app picked from "Open with" isn't, so Settings can't fix it. */
+function settingsFix(
+  fromSettings: boolean,
+  what: "editor" | "terminal",
+): Pick<ToastInput, "detail" | "action"> {
+  if (!fromSettings) return {};
+  return {
+    detail: `Check the ${what} command in Settings.`,
+    action: {
+      label: "Open Settings",
+      run: () => useStore.setState({ settingsOpen: true }),
+    },
+  };
 }

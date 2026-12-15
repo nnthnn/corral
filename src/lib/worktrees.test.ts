@@ -95,6 +95,11 @@ describe("askAgentToPreparePullRequest", () => {
       expect.anything(),
     );
     expect(useStore.getState().preparingPr.has("corral/hulling")).toBe(false);
+    // Settings opens from the toast's action, not over the toast.
+    expect(useStore.getState().settingsOpen).toBe(false);
+    const [toast] = useStore.getState().toasts;
+    expect(toast).toMatchObject({ kind: "error", subject: "corral/hulling" });
+    toast.action?.run();
     expect(useStore.getState().settingsOpen).toBe(true);
     expect(useStore.getState().settingsSection).toBe("github");
   });

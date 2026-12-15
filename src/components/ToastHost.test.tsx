@@ -3,10 +3,12 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearToasts,
+  dismissToast,
   resumeToasts,
   showError,
   showInfo,
   showSuccess,
+  showWarning,
 } from "../lib/toasts";
 import { useStore } from "../store";
 import { ToastHost } from "./ToastHost";
@@ -81,6 +83,46 @@ describe("ToastHost", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open Settings" }));
     expect(run).toHaveBeenCalledOnce();
     expect(useStore.getState().toasts).toEqual([]);
+  });
+
+  it("shows a warning as a status", () => {
+    render(<ToastHost />);
+    act(() => showWarning({ title: "Merged, but couldn't push" }));
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Merged, but couldn't push",
+    );
+  });
+
+  it("goes back to Copy a moment after copying", async () => {
+    vi.useFakeTimers();
+    try {
+      render(<ToastHost />);
+      act(() => showError({ title: "x", output: "y" }));
+      fireEvent.click(screen.getByRole("button", { name: "Show details" }));
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Copy details" }));
+      });
+      act(() => screen.getByRole("button", { name: "Copy details" }).focus());
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Copied");
+      act(() => vi.advanceTimersByTime(1500));
+      expect(screen.getByRole("tooltip")).toHaveTextContent(/^Copy$/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("folds again once the stack shrinks back to three", () => {
+    render(<ToastHost />);
+    act(() => {
+      for (const n of [1, 2, 3, 4]) showError(`Error ${n}`);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "1 earlier" }));
+    act(() => dismissToast(useStore.getState().toasts[0].id));
+    act(() => showError("Error 5"));
+    expect(screen.getAllByRole("alert")).toHaveLength(3);
+    expect(
+      screen.getByRole("button", { name: "1 earlier" }),
+    ).toBeInTheDocument();
   });
 
   it("shows a repeat's count", () => {

@@ -126,6 +126,16 @@ describe("repeats", () => {
     expect(toasts()).toHaveLength(0);
   });
 
+  it("takes a repeat's action, dropping an earlier one", () => {
+    showError({
+      title: "Run didn't stop",
+      action: { label: "Retry", run() {} },
+    });
+    showError({ title: "Run didn't stop", output: "busy" });
+    expect(toasts()[0]).not.toHaveProperty("action");
+    expect(toasts()[0].output).toBe("busy");
+  });
+
   it("keeps toasts about different worktrees apart", () => {
     showError({ title: "Run didn't stop", subject: "a/one" });
     showError({ title: "Run didn't stop", subject: "a/two" });

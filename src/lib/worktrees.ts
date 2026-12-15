@@ -427,8 +427,9 @@ export async function askAgentToPreparePullRequest(
     showError({
       title: githubHeadline(cap) ?? "GitHub isn't ready",
       detail: "Fix it in Settings, then prepare the PR again.",
+      subject: id,
+      action: { label: "Open Settings", run: openGithubSettings },
     });
-    openGithubSettings();
     return;
   }
   const session = initial.sessions.get(id);

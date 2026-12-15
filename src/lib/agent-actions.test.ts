@@ -266,6 +266,28 @@ describe("openEditor", () => {
     });
     expect(useStore.getState().settings.editor_command).toBe("zeditor");
   });
+
+  it("points a failed configured editor at Settings, but not a one-off pick", async () => {
+    useStore.setState((s) => ({
+      settings: { ...s.settings, editor_command: "zed" },
+    }));
+    vi.mocked(invoke).mockRejectedValueOnce("not found");
+    await openEditor(wt);
+    const [configured] = useStore.getState().toasts;
+    expect(configured).toMatchObject({
+      title: "Editor didn't open",
+      detail: "Check the editor command in Settings.",
+      output: "not found",
+    });
+    configured.action?.run();
+    expect(useStore.getState().settingsOpen).toBe(true);
+
+    vi.mocked(invoke).mockRejectedValueOnce("not found");
+    await openEditor(wt, "code", "VS Code");
+    const picked = useStore.getState().toasts[1];
+    expect(picked.title).toBe("VS Code didn't open");
+    expect(picked).not.toHaveProperty("action");
+  });
 });
 
 describe("openTerminal", () => {

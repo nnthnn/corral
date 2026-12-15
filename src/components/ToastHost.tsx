@@ -1,5 +1,4 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import clsx from "clsx";
 import {
   ChevronDown,
   ChevronRight,
@@ -11,7 +10,7 @@ import {
   TriangleAlert,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   clearToasts,
   dismissToast,
@@ -44,18 +43,33 @@ export function ToastHost() {
 function ToastStack({ toasts }: { toasts: Toast[] }) {
   const [showAll, setShowAll] = useState(false);
   const hidden = showAll ? 0 : Math.max(0, toasts.length - VISIBLE_TOASTS);
+  const ref = useRef<HTMLElement>(null);
   // Unmounting (the last toast dismissed under the pointer) never fires
   // `mouseleave`, so let the timers go here too.
   useEffect(() => resumeToasts, []);
+  // Once nothing is folded there's nothing to show all of; fold again by
+  // default so the next burst doesn't arrive already expanded.
+  useEffect(() => {
+    if (toasts.length <= VISIBLE_TOASTS) setShowAll(false);
+  }, [toasts.length]);
+  // The newest toast is at the bottom, so keep the bottom in view when the
+  // stack outgrows the window (showing all, or a new toast arriving).
+  const count = toasts.length;
+  useEffect(() => {
+    const el = ref.current;
+    if (el && showAll && count > VISIBLE_TOASTS) el.scrollTop = el.scrollHeight;
+  }, [showAll, count]);
   return (
     <section
+      ref={ref}
       aria-label="Notifications"
       className="toast-host fixed bottom-4 right-4 z-50 flex flex-col gap-2 w-[min(360px,calc(100vw-2rem))] max-h-[calc(100vh-5rem)] overflow-y-auto"
       onMouseEnter={pauseToasts}
       onMouseLeave={resumeToasts}
     >
       {toasts.length > 1 && (
-        <div className="flex items-center justify-between px-1 text-[12px] text-muted">
+        // Sticky, so the controls stay reachable when the stack scrolls.
+        <div className="sticky top-0 z-10 flex items-center justify-between rounded-sm bg-bg px-1 py-0.5 text-[12px] text-muted">
           {hidden > 0 || showAll ? (
             <button
               type="button"
@@ -95,63 +109,68 @@ function ToastCard({ toast: t }: { toast: Toast }) {
   return (
     <div
       role={t.kind === "error" ? "alert" : "status"}
-      className="toast relative flex gap-2.5 overflow-hidden rounded-md border border-border bg-surface py-2.5 pl-3 pr-2.5"
+      className="toast relative flex gap-2 overflow-hidden rounded-md border border-border bg-surface py-2.5 pl-3 pr-2.5"
     >
-      <Icon
-        size={15}
-        aria-hidden
-        className={clsx("flex-none", tone, subject ? "mt-[19px]" : "mt-0.5")}
-      />
       <div className="min-w-0 flex-1">
         {subject && (
-          <div className="mb-0.5 truncate text-[11.5px] text-muted">
+          <div className="mb-0.5 truncate pl-[25px] text-[11.5px] text-muted">
             {subject}
           </div>
         )}
-        <div className="text-[13.5px] font-medium leading-snug [overflow-wrap:anywhere]">
-          {t.title}
-          {t.count > 1 && (
-            <span className="ml-1.5 font-mono text-[12px] font-normal text-muted">
-              ×{t.count}
-            </span>
+        <div className="flex gap-2.5 text-[13.5px] font-medium leading-snug">
+          {/* One title line tall, so the icon centres on the first line at
+           * any font size, wrapped or not. */}
+          <span className="flex h-[1lh] flex-none items-center">
+            <Icon size={15} aria-hidden className={tone} />
+          </span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            {t.title}
+            {t.count > 1 && (
+              <span className="ml-1.5 font-mono text-[12px] font-normal text-muted">
+                ×{t.count}
+              </span>
+            )}
+          </span>
+        </div>
+        {/* Everything below lines up with the title: icon (15) + gap (10). */}
+        <div className="pl-[25px]">
+          {t.detail && (
+            <div className="mt-0.5 text-[13px] leading-snug text-muted [overflow-wrap:anywhere]">
+              {t.detail}
+            </div>
+          )}
+          {t.output && showOutput && <Output text={t.output} />}
+          {(t.action || t.output) && (
+            <div className="mt-2 flex items-center gap-3">
+              {t.action && (
+                <Button
+                  className="py-1 px-2.5 text-[12.5px]"
+                  onClick={() => {
+                    t.action?.run();
+                    dismissToast(t.id);
+                  }}
+                >
+                  {t.action.label}
+                </Button>
+              )}
+              {t.output && (
+                <button
+                  type="button"
+                  aria-expanded={showOutput}
+                  className="inline-flex items-center gap-0.5 text-[12.5px] text-muted hover:text-text"
+                  onClick={() => setShowOutput(!showOutput)}
+                >
+                  {showOutput ? (
+                    <ChevronDown size={12} aria-hidden />
+                  ) : (
+                    <ChevronRight size={12} aria-hidden />
+                  )}
+                  {showOutput ? "Hide details" : "Show details"}
+                </button>
+              )}
+            </div>
           )}
         </div>
-        {t.detail && (
-          <div className="mt-0.5 text-[13px] leading-snug text-muted [overflow-wrap:anywhere]">
-            {t.detail}
-          </div>
-        )}
-        {t.output && showOutput && <Output text={t.output} />}
-        {(t.action || t.output) && (
-          <div className="mt-2 flex items-center gap-3">
-            {t.action && (
-              <Button
-                className="py-1 px-2.5 text-[12.5px]"
-                onClick={() => {
-                  t.action?.run();
-                  dismissToast(t.id);
-                }}
-              >
-                {t.action.label}
-              </Button>
-            )}
-            {t.output && (
-              <button
-                type="button"
-                aria-expanded={showOutput}
-                className="inline-flex items-center gap-0.5 text-[12.5px] text-muted hover:text-text"
-                onClick={() => setShowOutput(!showOutput)}
-              >
-                {showOutput ? (
-                  <ChevronDown size={12} aria-hidden />
-                ) : (
-                  <ChevronRight size={12} aria-hidden />
-                )}
-                {showOutput ? "Hide details" : "Show details"}
-              </button>
-            )}
-          </div>
-        )}
       </div>
       <Tooltip label="Dismiss">
         <Button
@@ -169,7 +188,7 @@ function ToastCard({ toast: t }: { toast: Toast }) {
         <div
           key={t.count}
           aria-hidden
-          className="toast-timer absolute bottom-0 left-0 h-0.5 bg-border"
+          className="toast-timer absolute bottom-0 left-0 h-0.5 w-full bg-border"
           style={{ animationDuration: `${ms}ms` }}
         />
       )}
@@ -179,6 +198,11 @@ function ToastCard({ toast: t }: { toast: Toast }) {
 
 function Output({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(t);
+  }, [copied]);
   return (
     <div className="relative mt-2 rounded-sm border border-border bg-bg">
       <pre className="max-h-40 overflow-auto py-2 pl-2.5 pr-8 font-mono text-[11.5px] leading-normal text-muted whitespace-pre-wrap [overflow-wrap:anywhere]">

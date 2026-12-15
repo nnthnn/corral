@@ -110,13 +110,13 @@ function push(kind: ToastKind, input: ToastInput | string): void {
   if (existing) {
     // The same thing again (a poll failing each round, a double click):
     // count it and restart its clock rather than stacking a copy. It moves
-    // to the newest place, since it is news again.
-    const bumped: Toast = {
-      ...existing,
-      output: output ?? existing.output,
-      action: i.action ?? existing.action,
-      count: existing.count + 1,
-    };
+    // to the newest place, since it is news again. Output and action are the
+    // latest call's, so a repeat never offers a step from an earlier one.
+    const bumped: Toast = { ...existing, count: existing.count + 1 };
+    delete bumped.output;
+    delete bumped.action;
+    if (output) bumped.output = output;
+    if (i.action) bumped.action = i.action;
     useStore.setState((s) => ({
       toasts: [...s.toasts.filter((t) => t.id !== existing.id), bumped],
     }));
