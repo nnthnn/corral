@@ -42,9 +42,13 @@ export function errorText(err: unknown): string {
   }
 }
 
+/** How many toasts show at once; older ones fold into "N earlier". */
+export const VISIBLE_TOASTS = 3;
+
 let nextId = 0;
 
 interface Timer {
+  /** Set while the clock is running; null while it's held. */
   handle: number | null;
   /** ms left; `started` is when the current run of it began. */
   remaining: number;
@@ -54,11 +58,34 @@ interface Timer {
 const timers = new Map<string, Timer>();
 let paused = false;
 
+/** Run each timed toast's clock only while it can be read: it is among the
+ * newest `VISIBLE_TOASTS` (an older one is folded away, and gets its full
+ * time once it comes back into view), and the pointer isn't on the stack.
+ * Called after anything that changes either. */
+function syncTimers(): void {
+  const shown = new Set(
+    useStore
+      .getState()
+      .toasts.slice(-VISIBLE_TOASTS)
+      .map((t) => t.id),
+  );
+  const now = Date.now();
+  for (const [id, t] of timers) {
+    const run = !paused && shown.has(id);
+    if (run && t.handle == null) {
+      t.started = now;
+      t.handle = window.setTimeout(() => dismissToast(id), t.remaining);
+    } else if (!run && t.handle != null) {
+      window.clearTimeout(t.handle);
+      t.handle = null;
+      t.remaining = Math.max(0, t.remaining - (now - t.started));
+    }
+  }
+}
+
 function startTimer(id: string, ms: number): void {
   clearTimer(id);
-  const t: Timer = { handle: null, remaining: ms, started: Date.now() };
-  timers.set(id, t);
-  if (!paused) t.handle = window.setTimeout(() => dismissToast(id), ms);
+  timers.set(id, { handle: null, remaining: ms, started: Date.now() });
 }
 
 function clearTimer(id: string): void {
@@ -72,23 +99,13 @@ function clearTimer(id: string): void {
 export function pauseToasts(): void {
   if (paused) return;
   paused = true;
-  const now = Date.now();
-  for (const t of timers.values()) {
-    if (t.handle == null) continue;
-    window.clearTimeout(t.handle);
-    t.handle = null;
-    t.remaining = Math.max(0, t.remaining - (now - t.started));
-  }
+  syncTimers();
 }
 
 export function resumeToasts(): void {
   if (!paused) return;
   paused = false;
-  const now = Date.now();
-  for (const [id, t] of timers) {
-    t.started = now;
-    t.handle = window.setTimeout(() => dismissToast(id), t.remaining);
-  }
+  syncTimers();
 }
 
 function sameToast(t: Toast, kind: ToastKind, input: ToastInput): boolean {
@@ -121,6 +138,7 @@ function push(kind: ToastKind, input: ToastInput | string): void {
       toasts: [...s.toasts.filter((t) => t.id !== existing.id), bumped],
     }));
     if (ms != null) startTimer(existing.id, ms);
+    syncTimers();
     return;
   }
   const id = `${Date.now()}-${nextId++}`;
@@ -131,6 +149,7 @@ function push(kind: ToastKind, input: ToastInput | string): void {
   if (i.action) toast.action = i.action;
   useStore.setState((s) => ({ toasts: [...s.toasts, toast] }));
   if (ms != null) startTimer(id, ms);
+  syncTimers();
 }
 
 /** Something we tried failed. The single place any failed command, event
@@ -161,6 +180,8 @@ export function dismissToast(id: string): void {
   useStore.setState((s) => ({
     toasts: s.toasts.filter((t) => t.id !== id),
   }));
+  // The next folded toast may have come into view.
+  syncTimers();
 }
 
 export function clearToasts(): void {

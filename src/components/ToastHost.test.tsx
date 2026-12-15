@@ -85,6 +85,22 @@ describe("ToastHost", () => {
     expect(useStore.getState().toasts).toEqual([]);
   });
 
+  it("moves into an open modal dialog, and back out when it closes", async () => {
+    const dialog = document.createElement("dialog");
+    document.body.append(dialog);
+    try {
+      render(<ToastHost />);
+      act(() => showError("Couldn't fetch the ticket"));
+      expect(dialog).not.toContainElement(screen.getByRole("alert"));
+      await act(async () => dialog.setAttribute("open", ""));
+      expect(dialog).toContainElement(screen.getByRole("alert"));
+      await act(async () => dialog.removeAttribute("open"));
+      expect(dialog).not.toContainElement(screen.getByRole("alert"));
+    } finally {
+      dialog.remove();
+    }
+  });
+
   it("shows a warning as a status", () => {
     render(<ToastHost />);
     act(() => showWarning({ title: "Merged, but couldn't push" }));

@@ -11,19 +11,18 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   clearToasts,
   dismissToast,
   pauseToasts,
   resumeToasts,
   TOAST_MS,
+  VISIBLE_TOASTS,
 } from "../lib/toasts";
 import { type Toast, type ToastKind, useStore } from "../store";
 import { Button } from "./Button";
 import { Tooltip } from "./Tooltip";
-
-/** How many toasts show at once; older ones fold into "N earlier". */
-export const VISIBLE_TOASTS = 3;
 
 const KIND: Record<ToastKind, { icon: LucideIcon; tone: string }> = {
   error: { icon: CircleX, tone: "text-danger" },
@@ -36,8 +35,35 @@ const KIND: Record<ToastKind, { icon: LucideIcon; tone: string }> = {
  * Mounted once in `App.tsx` alongside the other always-mounted overlays. */
 export function ToastHost() {
   const toasts = useStore((s) => s.toasts);
+  const dialog = useOpenDialog();
   if (toasts.length === 0) return null;
-  return <ToastStack toasts={toasts} />;
+  const stack = <ToastStack toasts={toasts} />;
+  // A modal `<dialog>` sits in the top layer, above any z-index, and makes
+  // the rest of the page inert. Inside it, the stack stays visible and
+  // clickable (a dialog's own failure toasts land while it's open). It is
+  // `fixed`, so it keeps its corner either way.
+  return dialog ? createPortal(stack, dialog) : stack;
+}
+
+/** The topmost open `<dialog>`, if any, kept current as dialogs open and
+ * close. */
+function useOpenDialog(): HTMLDialogElement | null {
+  const [dialog, setDialog] = useState<HTMLDialogElement | null>(null);
+  useEffect(() => {
+    const read = () => {
+      const open = document.querySelectorAll<HTMLDialogElement>("dialog[open]");
+      setDialog(open.length > 0 ? open[open.length - 1] : null);
+    };
+    read();
+    const observer = new MutationObserver(read);
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributeFilter: ["open"],
+    });
+    return () => observer.disconnect();
+  }, []);
+  return dialog;
 }
 
 function ToastStack({ toasts }: { toasts: Toast[] }) {

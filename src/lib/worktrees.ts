@@ -13,7 +13,7 @@ import {
 import { syncPr } from "./pr";
 import { toggleSetting } from "./settings";
 import { invoke } from "./tauri";
-import { showError, showInfo, showSuccess, showWarning } from "./toasts";
+import { showError, showInfo, showSuccess } from "./toasts";
 
 /** Create a worktree with an auto-picked placeholder feature name — used by
  * the sidebar's per-group "+" button, which already knows the project and
@@ -189,7 +189,8 @@ export async function mergeWorktree(wt: Worktree): Promise<void> {
         });
         break;
       case "merged_push_failed":
-        showWarning({
+        // An error, so it stays: origin is behind until someone pushes.
+        showError({
           title: "Merged, but couldn't push",
           detail:
             "The merge is in main locally. Push it once git's complaint is fixed.",

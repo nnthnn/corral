@@ -104,6 +104,21 @@ describe("pauseToasts", () => {
   });
 });
 
+describe("folded toasts", () => {
+  it("hold their time until they come back into view", () => {
+    showSuccess("oldest");
+    for (const n of [1, 2, 3]) showError(`Error ${n}`);
+    // "oldest" folded away with nearly all its 4s left.
+    vi.advanceTimersByTime(60_000);
+    expect(toasts().map((t) => t.title)).toContain("oldest");
+    dismissToast(toasts()[3].id);
+    vi.advanceTimersByTime(3999);
+    expect(toasts().map((t) => t.title)).toContain("oldest");
+    vi.advanceTimersByTime(1);
+    expect(toasts().map((t) => t.title)).not.toContain("oldest");
+  });
+});
+
 describe("repeats", () => {
   it("counts the same toast instead of stacking it, and moves it last", () => {
     showError({ title: "Couldn't fetch", subject: "a/b", output: "502" });
@@ -154,11 +169,9 @@ describe("dismissToast", () => {
 
   it("stops a dismissed toast's timer from firing later", () => {
     showSuccess("a");
-    const [a] = toasts();
-    dismissToast(a.id);
-    showSuccess("b");
-    vi.advanceTimersByTime(4000);
-    expect(toasts()).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(1);
+    dismissToast(toasts()[0].id);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
