@@ -245,7 +245,7 @@ describe("ProvisionPanel", () => {
     );
   });
 
-  it("re-reads the command when the project settings dialog closes", async () => {
+  it("re-reads the command when the backend announces a project-settings save, even while its dialog is open", async () => {
     let command = "pnpm install";
     vi.mocked(invoke).mockImplementation((cmd) =>
       cmd === "get_project_settings"
@@ -258,9 +258,13 @@ describe("ProvisionPanel", () => {
         "pnpm install",
       ),
     );
-    act(() => useStore.setState({ projectSettingsTarget: "corral" }));
     command = "bun install";
-    act(() => useStore.setState({ projectSettingsTarget: null }));
+    act(() => {
+      useStore.setState((s) => ({
+        projectSettingsTarget: "corral",
+        projectSettingsVersion: s.projectSettingsVersion + 1,
+      }));
+    });
     await waitFor(() =>
       expect(container.querySelector(".pane-state")).toHaveTextContent(
         "bun install",

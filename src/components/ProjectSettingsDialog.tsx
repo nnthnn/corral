@@ -88,6 +88,11 @@ export function ProjectSettingsDialog() {
         },
       });
       close();
+      // The backend announces the save over `project-settings-changed`; its
+      // listener (provisioning-events.ts) bumps the settings version so open
+      // Setup tabs re-read their command and reloads the worktree list so
+      // `has_setup_command` follows the edit. One path for every save, whether
+      // from this dialog or another window.
     } catch (err) {
       setError(String(err));
     }

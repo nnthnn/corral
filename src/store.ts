@@ -359,6 +359,11 @@ export interface AppState {
   /** Project name currently shown in `ProjectSettingsDialog`, or `null` if
    * closed. */
   projectSettingsTarget: string | null;
+  /** Bumped whenever the backend announces a project-settings save (the
+   * `project-settings-changed` event). Setup tabs subscribe to it so a newly
+   * edited setup command shows up in every open tab — not just the one whose
+   * dialog was used. */
+  projectSettingsVersion: number;
   /** Project name currently shown in `RemoveProjectDialog`, or `null` if
    * closed. */
   removeProjectTarget: string | null;
@@ -444,6 +449,7 @@ export const useStore = create<AppState>(() => ({
   deleteTarget: null,
   renameTarget: null,
   projectSettingsTarget: null,
+  projectSettingsVersion: 0,
   removeProjectTarget: null,
   newProjectOpen: false,
   provisioning: new Map(),
