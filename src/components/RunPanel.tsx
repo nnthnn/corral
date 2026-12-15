@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { LogLayout } from "../lib/log-layout";
+import { NaturalLog } from "../lib/log-scroll";
 import {
   decodeSnapshot,
   drainOutput,
@@ -22,9 +22,7 @@ import { invoke } from "../lib/tauri";
 import {
   applyTerminalFont,
   attachCopyOnCtrlC,
-  attachHorizontalScroll,
   createLinkedTerminal,
-  type HorizontalScroll,
   resolveTerminalFontFamily,
 } from "../lib/terminal";
 import { showError } from "../lib/toasts";
@@ -98,13 +96,13 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     term: Terminal;
     fit: FitAddon;
     written: number;
-    /** The retained bytes the terminal currently shows (the unshifted
-     * source `hscroll` re-renders from). */
+    /** The retained bytes the terminal currently shows — the source the
+     * natural-width layout measures to decide how wide the terminal must
+     * be. */
     source: string;
-    /** Built by the resize effect below, not here: it needs the
-     * {@link LogLayout} that effect also owns, so the two can share one
-     * answer to "was this resize mine?". */
-    hscroll: HorizontalScroll | null;
+    /** Built by the resize effect below, not here: it needs the scroller
+     * element that effect also observes. */
+    layout: NaturalLog | null;
   } | null>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: seeds the per-worktree command map only on first view of `id`, not on every `commandByWtId`/`setCommand` identity change
@@ -184,6 +182,7 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   // without a fresh mount, and keying only on `state.output` would miss
   // creating the terminal for a worktree that already has retained output
   // by the time this component first mounts.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: id is in the deps on purpose — switching worktree must run this effect (to create the new terminal) before the resize effect below checks `termRef.current`, even when both worktrees have no state yet
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -200,15 +199,15 @@ export function RunPanel({ wt }: { wt: Worktree }) {
       });
       term.open(container);
       attachCopyOnCtrlC(term);
-      fit.fit();
-      invoke("resize_run", { key: id, rows: term.rows, cols: term.cols }).catch(
-        () => {},
-      );
-      // The retained bytes as the terminal was last told about them. `hscroll`
-      // paints the shifted "scrolled right" view from here (see
-      // `attachHorizontalScroll`); keeping it local means a shift re-renders
-      // the log regardless of which worktree's state the store holds now.
-      termRef.current = { term, fit, written: 0, source: "", hscroll: null };
+      // No fit/resize here: the layout effect below (or the ResizeObserver,
+      // once the pane is shown) applies the natural-width layout and is the
+      // one that tells the PTY its size. Fitting to a hidden (`display:
+      // none`) box here would measure 0×0 and tell the live run 2×1 for a
+      // frame before the layout corrects it.
+      // The retained bytes the terminal currently holds, so the natural-width
+      // layout can measure them when it adds new output (see
+      // `NaturalLog`).
+      termRef.current = { term, fit, written: 0, source: "", layout: null };
     }
 
     const entry = termRef.current;
@@ -218,32 +217,19 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     // while new output keeps arriving. `drainOutput` also reports a rewind
     // (a fresh Run replacing the buffer), which clears the terminal.
     const delta = drainOutput(state, entry.written);
-    // Deliberately read *after* the reset: `hscroll` is built by the resize
-    // effect, which may not have run yet on the render that mounts this panel
-    // with retained output. By the time a later state arrives it exists, and
-    // `null` here means the fitted layout (which has no shifted view and no
-    // auto-wrap-off to keep).
     if (delta.reset) {
-      entry.hscroll?.reset();
-      if (!entry.hscroll) entry.term.reset();
+      entry.term.reset();
+      entry.source = "";
       entry.written = 0;
     }
-    if (entry.hscroll && !entry.hscroll.passthrough()) {
-      // Reading the log scrolled right: the terminal shows a shifted copy, so
-      // it has to be repainted from the retained bytes rather than appended to.
-      entry.source = new TextDecoder().decode(state.output);
-      entry.written = delta.next;
-      entry.hscroll.rebuild();
-      return;
-    }
     if (delta.data.length > 0) {
-      // Through `hscroll`, not `term.write` directly: it records what the
-      // terminal holds, so a later shift re-renders the current bytes rather
-      // than none.
       entry.source += new TextDecoder().decode(delta.data);
       entry.term.write(delta.data);
     }
     entry.written = delta.next;
+    // New output may contain a line wider than anything seen so far; a pass
+    // whose target is unchanged is an arithmetic early-out in `NaturalLog`.
+    entry.layout?.apply();
   }, [id, state]);
 
   // A plain `window resize` listener misses the case that actually bit us:
@@ -257,111 +243,64 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   // so it self-heals regardless of when that happens (same fix as
   // the setup panel's equivalent effect). Also disposes the terminal whenever
   // the worktree changes or the component unmounts.
+  //
+  // Observed on the scroller (the pane's own box), not on the terminal box:
+  // the natural-width layout changes the terminal box's width itself, and
+  // observing that would feed its own changes back as "the pane moved".
+  //
+  // This panel stays mounted while its tab is `hidden` (MainPane), where
+  // the box measures 0×0 — `NaturalLog.apply()` declines then (it would
+  // resize the live Run PTY to xterm's minimum for a frame). It lays out
+  // when the tab is shown.
   useEffect(() => {
     const el = containerRef.current;
-    if (!el) return;
-    // Fitting is also what gives the fitted view something to fall back to:
-    // a widened (`log-wide`) log would otherwise stay wider than the terminal
-    // after the pane shrinks.
-    const refit = () => {
-      const entry = termRef.current;
-      if (!entry) return;
-      if (el.clientWidth === 0 || el.clientHeight === 0) return;
-      el.classList.remove("log-wide");
-      entry.hscroll?.rebuild();
-      entry.fit.fit();
-      invoke("resize_run", {
-        key: id,
-        rows: entry.term.rows,
-        cols: entry.term.cols,
-      }).catch(() => {});
-    };
-    // Whether a size change is the widened layout's own reflow or the pane
-    // really moving — the answer `hscroll` vouches for and this observer asks
-    // for, so Shift+click isn't undone by the reflow it just caused.
-    const layout = new LogLayout();
+    const scroller = logRef.current;
+    const entry = termRef.current;
+    if (!el || !scroller || !entry) return;
+    const layout = new NaturalLog({
+      term: entry.term,
+      fit: entry.fit,
+      box: el,
+      scroller,
+      // From the ref, not a capture: the effect above grows `source` as
+      // output arrives, and a re-layout has to measure what's in the
+      // terminal *then*.
+      source: () => termRef.current?.source ?? "",
+      onResize: (rows, cols) => {
+        invoke("resize_run", { key: id, rows, cols }).catch(() => {});
+      },
+    });
+    entry.layout = layout;
     const onResize = () => {
-      const entry = termRef.current;
-      if (!entry) return;
-      if (el.clientWidth === 0 || el.clientHeight === 0) return;
-      const decision = layout.classify(entry.hscroll?.widened() ?? false);
-      if (decision.kind === "leave-widened") refit();
-      else refitInPlace(entry);
+      layout.apply();
     };
-    const refitInPlace = (entry: NonNullable<typeof termRef.current>) => {
-      entry.fit.fit();
-      invoke("resize_run", {
-        key: id,
-        rows: entry.term.rows,
-        cols: entry.term.cols,
-      }).catch(() => {});
-    };
-    if (termRef.current && !termRef.current.hscroll) {
-      // Built here rather than with the terminal: it needs `layout`, and it
-      // toggles `log-wide` on this same element.
-      termRef.current.hscroll = attachHorizontalScroll(
-        termRef.current.term,
-        el,
-        // From the ref, not a capture: the effect above grows the entry's
-        // `source` as output arrives, and a shift re-renders what the
-        // terminal is holding *then*.
-        () => termRef.current?.source ?? "",
-        () => {
-          // About to widen: the box is about to stop being the pane's width,
-          // and is whatever it becomes next — accept the first change (and
-          // one more, if the browser reports the reflow twice) instead of
-          // treating it as the pane moving.
-          layout.vouch();
-        },
-        () => {
-          layout.settle();
-          if (termRef.current) refitInPlace(termRef.current);
-        },
-      );
-    }
-    // A plain `window resize` listener misses the case that actually bit us:
-    // this panel mounts (and does its first `fit()`) while the Run tab is
-    // still `hidden` (`display: none`) behind whatever tab was active on
-    // worktree switch, so the container measures 0×0 and the terminal falls
-    // back to xterm's default 80×24 — producing the garbled, wide-spaced
-    // rendering you get once the pane becomes visible without ever being
-    // told to re-fit. `ResizeObserver` fires on *any* box-size change,
-    // including a hidden→visible transition once the Run tab becomes active,
-    // so it self-heals regardless of when that happens (same fix as
-    // the setup panel's equivalent effect).
-    //
-    // This panel stays mounted while its tab is `hidden` (MainPane), where
-    // the box measures 0×0 — fitting then would resize the live Run PTY to
-    // xterm's 1×1 minimum for a frame. It refits when the tab is shown.
     const observer = new ResizeObserver(onResize);
-    observer.observe(el);
+    observer.observe(scroller);
+    // A visible tab gets its first layout now rather than waiting for the
+    // observer's initial report (which never comes for a hidden tab — the
+    // layout returns false until the pane is shown).
+    layout.apply();
     return () => {
       observer.disconnect();
-      termRef.current?.hscroll?.dispose();
-      termRef.current?.term.dispose();
+      layout.dispose();
+      entry.layout = null;
+      entry.term.dispose();
       termRef.current = null;
     };
   }, [id]);
 
   // Pick up terminal font setting changes while this panel is open. The
   // ResizeObserver above only fires on *box* changes; a font change alters
-  // xterm's cell grid without touching the box, so this has to re-fit and
-  // re-send the PTY size itself. `applyTerminalFont` no-ops on mount (the
-  // terminal was created with the current settings), and while the tab is
-  // hidden the observer handles the refit once it's shown.
+  // xterm's cell grid without touching the box, so this has to re-lay the
+  // log out and re-send the PTY size itself. `applyTerminalFont` no-ops on
+  // mount (the terminal was created with the current settings), and while
+  // the tab is hidden the observer handles the layout once it's shown.
   useEffect(() => {
     const entry = termRef.current;
-    const el = containerRef.current;
-    if (!entry || !el) return;
+    if (!entry) return;
     if (!applyTerminalFont(entry.term, fontFamily, fontSize)) return;
-    if (el.clientWidth === 0 || el.clientHeight === 0) return;
-    entry.fit.fit();
-    invoke("resize_run", {
-      key: id,
-      rows: entry.term.rows,
-      cols: entry.term.cols,
-    }).catch(() => {});
-  }, [id, fontFamily, fontSize]);
+    entry.layout?.apply();
+  }, [fontFamily, fontSize]);
 
   const running = state?.running ?? false;
 
@@ -370,10 +309,10 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   function resetLog() {
     const entry = termRef.current;
     if (!entry) return;
-    if (entry.hscroll) entry.hscroll.reset();
-    else entry.term.reset();
+    entry.term.reset();
     entry.source = "";
     entry.written = 0;
+    entry.layout?.apply();
   }
 
   // A finished entry for this key can be stale: `run-exit` lands async after
@@ -632,9 +571,9 @@ export function RunPanel({ wt }: { wt: Worktree }) {
       )}
       {/* The log and, before anything has run, the recipe list over it, as
           siblings: inside the log's box the list would sit in the "Run log"
-          group and catch its horizontal-scroll gestures (Shift+wheel) meant
-          for a terminal nobody can see. While the list is up the log is
-          `inert`, so it's no Tab stop and no Escape target either. */}
+          group and catch the panning meant for a terminal nobody can see.
+          While the list is up the log is `inert`, so it's no Tab stop and no
+          Escape target either. */}
       <div className="relative flex-1 min-h-0">
         {/* biome-ignore lint/a11y/useSemanticElements: a <fieldset> would drag
             its own border, padding and min-inline-size into the layout; this
@@ -651,10 +590,10 @@ export function RunPanel({ wt }: { wt: Worktree }) {
           <div
             ref={containerRef}
             data-testid="run-terminal"
-            className="absolute inset-0 py-1.5 px-2 xterm-fit"
+            className="relative min-h-full py-1.5 px-2 xterm-fit"
           />
           {!recipesUpFront && !state && (
-            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
               <p className="text-sub text-muted text-center max-w-64">
                 Nothing running yet. Type a command above and press Enter.
               </p>
