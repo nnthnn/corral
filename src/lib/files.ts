@@ -134,25 +134,45 @@ export async function loadFileView(
   wt: Worktree,
   path: string,
   body: FileBody = "preview",
-  /** Skip the review-findings refresh. A watcher-driven reload keeps the
-   * comment count it already shows: the agent isn't publishing a review just
-   * because it saved a file, and a reload that retries would otherwise fire
-   * two more store reads each time. */
-  { refreshFindings = true }: { refreshFindings?: boolean } = {},
+  /** `activate: false` reloads the open file in place without switching to
+   * the File tab — what the worktree watcher wants, so an agent's save can't
+   * yank the user back from the Agent tab they moved to, or steal focus from
+   * the terminal. A non-activating reload also keeps the old text on screen
+   * until the new text lands (no blank "Loading…" frame, and the reader's
+   * text selection survives) and skips the review-findings refresh: the
+   * agent isn't publishing a review just because it saved a file. */
+  {
+    refreshFindings = true,
+    activate = true,
+  }: {
+    refreshFindings?: boolean;
+    activate?: boolean;
+  } = {},
 ): Promise<void> {
   const id = wtId(wt);
-  if (useStore.getState().selectedId !== id) return;
-  const fileTab = { path };
+  const before = useStore.getState();
+  if (before.selectedId !== id) return;
+  // A do-not-activate load is the watcher re-reading whatever file is already
+  // open: it must leave the pane's text up until the new text lands (see the
+  // option's comment above). Only when it is *not* that (a user opening or
+  // switching files) do the bodies get cleared below.
+  const inPlace = !activate && before.fileTab?.path === path;
   useStore.setState({
-    fileTab,
-    activeTab: "file",
-    // Clear both bodies' state: which one is showing is derived from
-    // `fileContent !== null` (diff when it's null), so a stale field from the
-    // previous file would show the wrong body under the new name.
-    fileContent: null,
-    fileError: null,
-    diffContent: null,
-    diffError: null,
+    fileTab: { path },
+    ...(activate ? { activeTab: "file" as const } : {}),
+    // Clear both bodies' state only when opening/switching files: which one
+    // is showing is derived from `fileContent !== null` (diff when it's
+    // null), so a stale field from the previous file would show the wrong
+    // body under the new name. An in-place reload leaves the current body
+    // up until the new text replaces it.
+    ...(inPlace
+      ? {}
+      : {
+          fileContent: null,
+          fileError: null,
+          diffContent: null,
+          diffError: null,
+        }),
   });
   const isStillActive = () => {
     const s = useStore.getState();
@@ -210,8 +230,9 @@ export async function loadFileView(
 
 /** Re-fetch the open file's body from disk after it changed there (the
  * worktree watcher), keeping the view the user is already looking at — a diff
- * stays a diff, a preview stays a preview. The caller saves and restores the
- * scroll position: this only replaces the text.
+ * stays a diff, a preview stays a preview — without switching to the File tab
+ * and without blanking the current text while the read is in flight. The
+ * caller saves and restores the scroll position: this only replaces the text.
  *
  * Dropped unless `path` is still the open file: the watcher is per worktree,
  * so the event can arrive long after the user moved on.
@@ -248,6 +269,10 @@ export async function reloadFileView(
   const before = loadSeq.get(key) ?? 0;
   await loadFileView(wt, path, s.fileTab.body ?? "auto", {
     refreshFindings: false,
+    // A background save must not switch tabs: reloading the File tab while
+    // the user has moved on to the Agent tab would yank them back — and,
+    // with the File pane hidden, steer focus out of the terminal.
+    activate: false,
   });
   return { before, applied: (loadSeq.get(key) ?? 0) === before + 1 };
 }

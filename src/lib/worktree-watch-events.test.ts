@@ -7,6 +7,7 @@ import * as files from "./files";
 import { forgetFileLoads } from "./files";
 import {
   initWorktreeWatch,
+  openFileTouched,
   queueOpenFileReload,
   RELOAD_DEBOUNCE_MS,
   reloadOpenFile,
@@ -145,6 +146,7 @@ async function fire(payload: {
   project: string;
   feature: string;
   git_changed: boolean;
+  paths?: string[];
 }) {
   type Handler = (e: { payload: typeof payload }) => void;
   let handler: Handler | null = null;
@@ -208,6 +210,66 @@ describe("initWorktreeWatch (DEV-14)", () => {
     expect(textReads()).toBe(0);
   });
 
+  it("leaves the open file alone when the burst touched a different path", async () => {
+    // An agent saving other files must not re-fetch (and re-render) the
+    // diff/preview the user is reading — and must not switch back to it.
+    vi.useFakeTimers();
+    selected();
+    useStore.setState({ activeTab: "agent" });
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "read_worktree_file" ? { kind: "text", text: "x" } : null,
+    );
+    await fire({
+      project: "corral",
+      feature: "hulling",
+      git_changed: false,
+      paths: ["src/other.ts"],
+    });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(textReads()).toBe(0);
+    expect(useStore.getState().activeTab).toBe("agent");
+  });
+
+  it("reloads the open file in place when the burst touches it, without switching tabs", async () => {
+    vi.useFakeTimers();
+    selected();
+    useStore.setState({ activeTab: "agent" });
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "read_worktree_file" ? { kind: "text", text: "fresh" } : null,
+    );
+    await fire({
+      project: "corral",
+      feature: "hulling",
+      git_changed: false,
+      paths: ["src/a.ts"],
+    });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(textReads()).toBe(1);
+    expect(useStore.getState().fileContent).toEqual({
+      kind: "text",
+      text: "fresh",
+    });
+    // The user stays on the Agent tab they moved to.
+    expect(useStore.getState().activeTab).toBe("agent");
+  });
+
+  it("reloads the open file when git metadata changed, even without its path", async () => {
+    // A commit/checkout can change what the open file's diff is against.
+    vi.useFakeTimers();
+    selected();
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "read_worktree_file" ? { kind: "text", text: "fresh" } : null,
+    );
+    await fire({
+      project: "corral",
+      feature: "hulling",
+      git_changed: true,
+      paths: [],
+    });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(textReads()).toBe(1);
+  });
+
   it("refreshes the worktree status only for git-metadata changes", async () => {
     // Commits move the merge/PR button; plain file edits don't, and the
     // status scan is expensive enough not to run on every save.
@@ -227,5 +289,25 @@ describe("initWorktreeWatch (DEV-14)", () => {
       "refresh_worktree_status",
       expect.anything(),
     );
+  });
+});
+
+describe("openFileTouched", () => {
+  it("is true for the open file's own path", () => {
+    expect(openFileTouched("src/a.ts", ["src/a.ts"], false)).toBe(true);
+  });
+
+  it("is false for an unrelated path", () => {
+    expect(openFileTouched("src/a.ts", ["src/b.ts"], false)).toBe(false);
+  });
+
+  it("is true for git metadata changes, whatever the paths", () => {
+    expect(openFileTouched("src/a.ts", [], true)).toBe(true);
+    expect(openFileTouched("src/a.ts", ["src/b.ts"], true)).toBe(true);
+  });
+
+  it("is true when the payload carries no path list at all", () => {
+    // Older backend: fall back to the old always-reload behavior.
+    expect(openFileTouched("src/a.ts", undefined, false)).toBe(true);
   });
 });

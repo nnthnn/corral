@@ -14,6 +14,12 @@ interface WorktreeChangedPayload {
    * `git::status` refresh. Ordinary file edits only move the Changes pane,
    * so they skip that (expensive) refresh. */
   git_changed: boolean;
+  /** Working-tree paths (relative to the worktree root) the burst touched.
+   * Absent/empty on events from older backends that don't send it, in which
+   * case the open file is reloaded regardless (the conservative choice).
+   * With it, an edit elsewhere in the worktree leaves the open diff/preview
+   * alone instead of re-fetching and re-rendering it. */
+  paths?: string[];
 }
 
 /** Backend emits this whenever the selected worktree's watched files change
@@ -22,7 +28,7 @@ interface WorktreeChangedPayload {
  * which misses changes made outside the agent's own session. */
 export async function initWorktreeWatch(): Promise<void> {
   await listen<WorktreeChangedPayload>("worktree-changed", (event) => {
-    const { project, feature, git_changed } = event.payload;
+    const { project, feature, git_changed, paths } = event.payload;
     const s = useStore.getState();
     const id = `${project}/${feature}`;
     if (s.selectedId !== id) return;
@@ -31,11 +37,32 @@ export async function initWorktreeWatch(): Promise<void> {
     loadChanges(wt);
     // The open file's body was fetched once when it was opened, so an agent
     // editing the very file the user is reading left the Diff/File tab stale
-    // until they clicked away and back — until now.
+    // until they clicked away and back — until now. Only when the burst
+    // actually touched that file (or git metadata, which moves the diff's
+    // base): an edit to some other file shouldn't re-fetch and re-render the
+    // diff/preview the user is reading. A payload without `paths` (older
+    // backend) keeps the old always-reload behavior.
     const open = s.fileTab?.path;
-    if (open) queueOpenFileReload(wt, open);
+    if (open && openFileTouched(open, paths, git_changed)) {
+      queueOpenFileReload(wt, open);
+    }
     if (git_changed) refreshStatus(wt.project, wt.feature);
   });
+}
+
+/** Whether a watcher burst touched the open file: its path is among the
+ * burst's changed paths, or git metadata changed (a commit/checkout moves
+ * what the file's diff is against). A burst with no path list at all (an
+ * older backend that doesn't send one) is treated as possibly touching the
+ * file — the conservative answer, keeping the old reload-whenever behavior. */
+export function openFileTouched(
+  path: string,
+  paths: string[] | undefined,
+  gitChanged: boolean,
+): boolean {
+  if (gitChanged) return true;
+  if (!paths) return true;
+  return paths.includes(path);
 }
 
 /** Commits (unlike ordinary file edits) also change a worktree's

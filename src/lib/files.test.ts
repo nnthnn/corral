@@ -219,6 +219,65 @@ describe("reloadFileView (DEV-14)", () => {
     expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
   });
 
+  it("reloads without switching back to the File tab", async () => {
+    // The user opened a diff, then moved to the Agent tab to work. A watcher
+    // reload of the open file must update the File tab in place — not make
+    // it active again (which would hide the agent pane and pull focus away).
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "file_diff" ? "+old" : null,
+    );
+    await openFile(wt, "src/a.ts", "diff");
+    useStore.setState({ activeTab: "agent" });
+
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "file_diff" ? "+new" : null,
+    );
+    await reloadFileView(wt, "src/a.ts");
+
+    expect(useStore.getState().activeTab).toBe("agent");
+    expect(useStore.getState().diffContent).toBe("+new");
+  });
+
+  it("keeps the old content up until the new text lands", async () => {
+    // Clearing the body to null while the re-read is in flight would flash
+    // "Loading…" (and drop the reader's text selection) on every save; the
+    // in-place reload leaves the old text on screen until the new one arrives.
+    useStore.setState({ activeTab: "file" });
+    vi.mocked(invoke).mockResolvedValueOnce({ kind: "text", text: "old" });
+    await openFile(wt, "src/a.ts", "preview");
+    expect(useStore.getState().fileContent).toEqual({
+      kind: "text",
+      text: "old",
+    });
+
+    let release: (v: unknown) => void = () => {};
+    vi.mocked(invoke).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }) as never,
+    );
+    const reload = reloadFileView(wt, "src/a.ts");
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("read_worktree_file", {
+        project: "corral",
+        feature: "hulling",
+        path: "src/a.ts",
+      }),
+    );
+    // Still showing the old text, not blanked.
+    expect(useStore.getState().fileContent).toEqual({
+      kind: "text",
+      text: "old",
+    });
+    release({ kind: "text", text: "new" });
+    await reload;
+    expect(useStore.getState().fileContent).toEqual({
+      kind: "text",
+      text: "new",
+    });
+  });
+
   it("leaves a different file open alone", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       if (cmd === "is_image_file") return false;
