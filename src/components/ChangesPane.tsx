@@ -3,17 +3,24 @@ import {
   AlertTriangle,
   ArrowUpFromLine,
   Check,
+  ChevronRight,
+  ChevronsDownUp,
   CircleDot,
+  Folder,
+  FolderTree,
+  List,
   MessageSquare,
   ScanSearch,
   Undo2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { revertFile } from "../lib/changes";
+import { buildChangeTree, type ChangeNode } from "../lib/changeTree";
 import { openFileView } from "../lib/diff";
 import { loadDir } from "../lib/files";
 import { resolvePr } from "../lib/pr";
 import { askAgentToReview, findingCount } from "../lib/review";
+import { toggleSetting } from "../lib/settings";
 import { showError } from "../lib/toasts";
 import { currentWt, useStore } from "../store";
 import type { ChangedFile, Worktree } from "../types";
@@ -167,9 +174,9 @@ const GROUP_TONE: Record<ChangeGroup, string> = {
 
 /** A row's path, file name first, then its folder muted. The folder gives
  * up space first, and from the *left*: its last segment (the file's own
- * parent) is the last part of it to truncate, since that's what tells
- * `route/a/get.py` from `route/b/get.py`, and an end-truncated folder
- * ("something/el…") would cut exactly that. The row's `title` still has the
+ * parent) is the last part of it to truncate, and the rest gives way from
+ * its start, since the folders nearest the file are what tell
+ * `route/a/get.py` from `route/b/get.py`. The row's `title` still has the
  * whole path. A rename keeps `PathLabel`'s old → new form. */
 function RowPath({ f }: { f: ChangedFile }) {
   if (f.old_path) return <PathLabel path={f.path} oldPath={f.old_path} />;
@@ -192,9 +199,13 @@ function RowPath({ f }: { f: ChangedFile }) {
         <span className="flex min-w-0 overflow-hidden font-sans text-[11.5px] text-muted">
           {/* The head gives way twenty times faster than the parent, so the
               parent only truncates once the head is gone. */}
+          {/* The head truncates from its *start* ("…lantern/"), so the
+              folders nearest the file, which tell `decks/lantern/web` from
+              `decks/wick/web`, are the last to go. `rtl` puts the ellipsis
+              on the left; the `ltr` isolate keeps the path itself in order. */}
           {dirHead && (
-            <span className="min-w-0 shrink-[20] overflow-hidden text-ellipsis whitespace-nowrap">
-              {dirHead}
+            <span className="min-w-0 shrink-[20] overflow-hidden text-ellipsis whitespace-nowrap [direction:rtl]">
+              <bdi dir="ltr">{dirHead}</bdi>
             </span>
           )}
           <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
@@ -206,9 +217,53 @@ function RowPath({ f }: { f: ChangedFile }) {
   );
 }
 
+const NO_DIRS: ReadonlySet<string> = new Set();
+
+function setClosedDirs(worktreeId: string, dirs: ReadonlySet<string>): void {
+  useStore.setState((s) => {
+    const next = new Map(s.closedChangeDirs);
+    next.set(worktreeId, dirs);
+    return { closedChangeDirs: next };
+  });
+}
+
+/** Every folder key in the groups' trees, for "Close all folders". */
+function allDirKeys(
+  groups: { group: ChangeGroup; members: ChangedFile[] }[],
+): Set<string> {
+  const keys = new Set<string>();
+  const walk = (nodes: ChangeNode[], group: ChangeGroup) => {
+    for (const n of nodes) {
+      if (n.kind !== "dir") continue;
+      keys.add(`${group}:${n.path}`);
+      walk(n.children, group);
+    }
+  };
+  for (const { group, members } of groups)
+    walk(buildChangeTree(members), group);
+  return keys;
+}
+
+/** How far each tree level indents, in px. */
+const TREE_INDENT = 14;
+
 export function ChangesPane() {
   const wt = useStore(currentWt);
   const worktreeId = wt ? wtId(wt) : null;
+  const view = useStore((s) => (s.settings.changes_tree ? "tree" : "list"));
+  // Closed folders, per worktree, as `group:path` (a folder can appear under
+  // more than one group). In memory only: the tree opens fully again next
+  // launch, which is the safe default for "what changed?".
+  const closedDirs = useStore(
+    (s) => (worktreeId && s.closedChangeDirs.get(worktreeId)) || NO_DIRS,
+  );
+  function toggleDir(key: string) {
+    if (!worktreeId) return;
+    const next = new Set(closedDirs);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setClosedDirs(worktreeId, next);
+  }
   const changes = useStore((s) => s.changes);
   const changesCollapsed = useStore((s) => s.settings.changes_collapsed);
   const panelTab = useStore((s) => s.changesPanelTab);
@@ -314,6 +369,236 @@ export function ChangesPane() {
     );
   }
 
+  /** One file's row. In the tree, `name` replaces the path (the folder is
+   * the row above) and `depth` indents it under its folders. */
+  function renderRow(
+    f: ChangedFile,
+    group: ChangeGroup,
+    name?: string,
+    depth = 0,
+  ) {
+    return (
+      // biome-ignore lint/a11y/useSemanticElements: nests the real copy <button> below, invalid inside a <button>
+      <div
+        key={f.path}
+        className={clsx(
+          "change group w-full flex items-center gap-2 py-1 px-1.5 rounded-md hover:bg-surface-2 cursor-pointer",
+          f.path === openPath &&
+            "bg-surface-2 ring-1 ring-inset ring-primary/50",
+        )}
+        style={
+          name === undefined
+            ? undefined
+            : // Under its folder's name: past the folder's chevron.
+              { paddingLeft: `${6 + depth * TREE_INDENT + 18}px` }
+        }
+        aria-current={f.path === openPath ? "true" : undefined}
+        role="button"
+        tabIndex={0}
+        onClick={() => openRowDiff(f)}
+        onKeyDown={(e) => {
+          // Ignore keys bubbled from the nested copy/discard
+          // buttons — otherwise our preventDefault() cancels their
+          // Enter/Space activation.
+          if (e.target !== e.currentTarget) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openRowDiff(f);
+          }
+        }}
+      >
+        <span
+          className={clsx(
+            "change-path flex-1 min-w-0 font-mono text-caption",
+            f.status === "conflict" && "text-danger",
+          )}
+          title={f.old_path ? `${f.old_path} → ${f.path}` : f.path}
+        >
+          {name === undefined || f.old_path ? (
+            <RowPath f={f} />
+          ) : (
+            <span className="block truncate">{name}</span>
+          )}
+        </span>
+        {/* Review-comment marker: always visible (not in the
+          hover-revealed slot) so a file with comments is
+          obvious at a glance. */}
+        {findingsForWt &&
+          (() => {
+            const comments = findingCount(
+              findingsForWt,
+              f.path,
+              dismissedForWt,
+            );
+            return comments ? (
+              <span
+                className="change-comments flex-none text-text/80"
+                title={`${comments} review comment${comments === 1 ? "" : "s"}`}
+                aria-label={`${comments} review comment${comments === 1 ? "" : "s"}`}
+                role="img"
+              >
+                <span className="inline-flex items-center gap-1 font-mono text-label">
+                  <MessageSquare size={12} />
+                  {comments}
+                </span>
+              </span>
+            ) : null;
+          })()}
+        {/* A file can be in two states at once: committed but
+          not pushed, *and* edited again since. It's listed
+          once, under the more urgent group (Uncommitted), and
+          carries the other state here, so listing it in both
+          groups doesn't make the counts add up to more files
+          than there are. `sync_state` is the committed copy's
+          state whatever the remote, and it's what decides the
+          *label* too: with no remote both groups are named
+          after commits (Committed / In base), and a file can
+          still be "committed, and edited since" there. */}
+        {group === "uncommitted" &&
+          f.status !== "conflict" &&
+          f.sync_state !== "uncommitted" && (
+            <span
+              className="change-also-unpushed flex-none text-text/80"
+              title="Also has commits that aren't pushed yet"
+              aria-label="Also has commits that aren't pushed yet"
+              role="img"
+            >
+              <ArrowUpFromLine size={12} />
+            </span>
+          )}
+        <span className="change-slot grid flex-none justify-items-end items-center">
+          {!merged && revertPath === f.path ? (
+            <span className="change-revert col-start-1 row-start-1 flex items-center gap-1.5 rounded-md border border-border bg-surface-2 pl-2 pr-1 py-0.5 shadow-sm">
+              <span className="text-caption text-muted whitespace-nowrap">
+                Discard changes?
+              </span>
+              <Button
+                variant="ghost"
+                className="h-6 px-1.5 text-label"
+                disabled={reverting}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRevertPath(null);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                className="h-6 px-2 text-label"
+                disabled={reverting}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void confirmRevert(f);
+                }}
+              >
+                Discard
+              </Button>
+            </span>
+          ) : (
+            <>
+              {/* Stat layer. `invisible` (not a fading opacity) so it
+                is fully gone — layout, paint and hit-testing —
+                the moment the actions show; two stacked layers
+                that both still paint is what made the old sync
+                icon and the discard icon collide.
+                `group-focus-within` keeps a keyboard user's tab
+                into this row from showing no actions at all. */}
+              <span className="change-stat-layer col-start-1 row-start-1 flex items-center gap-1 whitespace-nowrap group-hover:invisible group-focus-within:invisible">
+                <span className="change-stat flex flex-none gap-1.5 whitespace-nowrap font-mono text-label">
+                  <ChangeStat file={f} />
+                </span>
+                {/* The group says where the file stands, so
+                    the row no longer needs a per-file sync
+                    icon; the conflict keeps its marker, since
+                    that one is a *row* state (resolve this
+                    file), not just a group. */}
+                {f.status === "conflict" && (
+                  <span
+                    role="img"
+                    aria-label="Merge conflict: resolve before continuing"
+                    className="change-conflict flex-none text-danger"
+                  >
+                    <AlertTriangle size={12} />
+                  </span>
+                )}
+              </span>
+              {/* Action layer, the mirror of the stat layer
+                above: readable space, not a hover overlay. */}
+              <span className="change-action-layer col-start-1 row-start-1 flex items-center gap-1 invisible group-hover:visible group-focus-within:visible">
+                {wt && <CopyPathMenu wt={wt} path={f.path} />}
+                {!merged && f.dirty && (
+                  <Tooltip label={`Discard changes: ${f.path}`}>
+                    <Button
+                      variant="ghost-danger"
+                      square
+                      className="size-6"
+                      aria-label={`Discard changes: ${f.path}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        setRevertPath(f.path);
+                      }}
+                    >
+                      <Undo2 size={13} />
+                    </Button>
+                  </Tooltip>
+                )}
+              </span>
+            </>
+          )}
+        </span>
+      </div>
+    );
+  }
+
+  /** The tree under one group: a folder row, then (unless closed) what's in
+   * it, indented a step per level. */
+  function renderTree(
+    nodes: ChangeNode[],
+    group: ChangeGroup,
+    depth: number,
+  ): React.ReactNode[] {
+    return nodes.flatMap((node) => {
+      if (node.kind === "file") {
+        return [renderRow(node.file, group, node.name, depth)];
+      }
+      const key = `${group}:${node.path}`;
+      const open = !closedDirs.has(key);
+      return [
+        <button
+          key={`dir:${key}`}
+          type="button"
+          className="change-dir flex w-full items-center gap-1.5 rounded-md py-1 pr-1.5 text-left text-caption hover:bg-surface-2"
+          style={{ paddingLeft: `${6 + depth * TREE_INDENT}px` }}
+          aria-expanded={open}
+          title={node.path}
+          onClick={() => toggleDir(key)}
+        >
+          <ChevronRight
+            size={12}
+            className={clsx(
+              "shrink-0 text-muted transition-transform duration-100",
+              open && "rotate-90",
+            )}
+            aria-hidden
+          />
+          <Folder size={13} className="shrink-0 text-muted" aria-hidden />
+          <span className="min-w-0 truncate font-mono text-text">
+            {node.label}
+          </span>
+          <span className="shrink-0 font-mono text-label text-muted">
+            {node.count}
+          </span>
+          <span className="ml-auto flex shrink-0 gap-1.5 whitespace-nowrap font-mono text-label">
+            <ChangeStat file={node} />
+          </span>
+        </button>,
+        ...(open ? renderTree(node.children, group, depth + 1) : []),
+      ];
+    });
+  }
+
   return (
     <aside className="changes relative overflow-hidden flex flex-col border-l border-border bg-surface min-h-0">
       {!changesCollapsed && (
@@ -384,6 +669,45 @@ export function ChangesPane() {
               <ChangeStat file={totals} />
             </span>
           )}
+          {files.length > 0 && (
+            <span className="ml-auto flex shrink-0 items-center gap-0.5">
+              {view === "tree" && (
+                <Tooltip label="Close all folders">
+                  <Button
+                    variant="ghost"
+                    square
+                    className="size-6"
+                    aria-label="Close all folders"
+                    onClick={() =>
+                      worktreeId &&
+                      setClosedDirs(worktreeId, allDirKeys(groups))
+                    }
+                  >
+                    <ChevronsDownUp size={13} />
+                  </Button>
+                </Tooltip>
+              )}
+              <Tooltip
+                label={view === "tree" ? "Show as a list" : "Show as folders"}
+              >
+                <Button
+                  variant="ghost"
+                  square
+                  className="size-6"
+                  aria-label={
+                    view === "tree" ? "Show as a list" : "Show as folders"
+                  }
+                  onClick={() => toggleSetting("changes_tree", view !== "tree")}
+                >
+                  {view === "tree" ? (
+                    <List size={13} />
+                  ) : (
+                    <FolderTree size={13} />
+                  )}
+                </Button>
+              </Tooltip>
+            </span>
+          )}
         </div>
       )}
       <div className="changes-list flex-1 overflow-y-auto p-2 min-h-0">
@@ -428,171 +752,9 @@ export function ChangesPane() {
                         </span>
                       )}
                     </h3>
-                    {members.map((f) => (
-                      // biome-ignore lint/a11y/useSemanticElements: nests the real copy <button> below, invalid inside a <button>
-                      <div
-                        key={f.path}
-                        className={clsx(
-                          "change group w-full flex items-center gap-2 py-1 px-1.5 rounded-md hover:bg-surface-2 cursor-pointer",
-                          f.path === openPath &&
-                            "bg-surface-2 ring-1 ring-inset ring-primary/50",
-                        )}
-                        aria-current={f.path === openPath ? "true" : undefined}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => openRowDiff(f)}
-                        onKeyDown={(e) => {
-                          // Ignore keys bubbled from the nested copy/discard
-                          // buttons — otherwise our preventDefault() cancels their
-                          // Enter/Space activation.
-                          if (e.target !== e.currentTarget) return;
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            openRowDiff(f);
-                          }
-                        }}
-                      >
-                        <span
-                          className={clsx(
-                            "change-path flex-1 min-w-0 font-mono text-caption",
-                            f.status === "conflict" && "text-danger",
-                          )}
-                          title={
-                            f.old_path ? `${f.old_path} → ${f.path}` : f.path
-                          }
-                        >
-                          <RowPath f={f} />
-                        </span>
-                        {/* Review-comment marker: always visible (not in the
-                          hover-revealed slot) so a file with comments is
-                          obvious at a glance. */}
-                        {findingsForWt &&
-                          (() => {
-                            const comments = findingCount(
-                              findingsForWt,
-                              f.path,
-                              dismissedForWt,
-                            );
-                            return comments ? (
-                              <span
-                                className="change-comments flex-none text-text/80"
-                                title={`${comments} review comment${comments === 1 ? "" : "s"}`}
-                                aria-label={`${comments} review comment${comments === 1 ? "" : "s"}`}
-                                role="img"
-                              >
-                                <span className="inline-flex items-center gap-1 font-mono text-label">
-                                  <MessageSquare size={12} />
-                                  {comments}
-                                </span>
-                              </span>
-                            ) : null;
-                          })()}
-                        {/* A file can be in two states at once: committed but
-                          not pushed, *and* edited again since. It's listed
-                          once, under the more urgent group (Uncommitted), and
-                          carries the other state here, so listing it in both
-                          groups doesn't make the counts add up to more files
-                          than there are. `sync_state` is the committed copy's
-                          state whatever the remote, and it's what decides the
-                          *label* too: with no remote both groups are named
-                          after commits (Committed / In base), and a file can
-                          still be "committed, and edited since" there. */}
-                        {group === "uncommitted" &&
-                          f.status !== "conflict" &&
-                          f.sync_state !== "uncommitted" && (
-                            <span
-                              className="change-also-unpushed flex-none text-text/80"
-                              title="Also has commits that aren't pushed yet"
-                              aria-label="Also has commits that aren't pushed yet"
-                              role="img"
-                            >
-                              <ArrowUpFromLine size={12} />
-                            </span>
-                          )}
-                        <span className="change-slot grid flex-none justify-items-end items-center">
-                          {!merged && revertPath === f.path ? (
-                            <span className="change-revert col-start-1 row-start-1 flex items-center gap-1.5 rounded-md border border-border bg-surface-2 pl-2 pr-1 py-0.5 shadow-sm">
-                              <span className="text-caption text-muted whitespace-nowrap">
-                                Discard changes?
-                              </span>
-                              <Button
-                                variant="ghost"
-                                className="h-6 px-1.5 text-label"
-                                disabled={reverting}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setRevertPath(null);
-                                }}
-                              >
-                                Cancel
-                              </Button>
-                              <Button
-                                variant="danger"
-                                className="h-6 px-2 text-label"
-                                disabled={reverting}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void confirmRevert(f);
-                                }}
-                              >
-                                Discard
-                              </Button>
-                            </span>
-                          ) : (
-                            <>
-                              {/* Stat layer. `invisible` (not a fading opacity) so it
-                                is fully gone — layout, paint and hit-testing —
-                                the moment the actions show; two stacked layers
-                                that both still paint is what made the old sync
-                                icon and the discard icon collide.
-                                `group-focus-within` keeps a keyboard user's tab
-                                into this row from showing no actions at all. */}
-                              <span className="change-stat-layer col-start-1 row-start-1 flex items-center gap-1 whitespace-nowrap group-hover:invisible group-focus-within:invisible">
-                                <span className="change-stat flex flex-none gap-1.5 whitespace-nowrap font-mono text-label">
-                                  <ChangeStat file={f} />
-                                </span>
-                                {/* The group says where the file stands, so
-                                    the row no longer needs a per-file sync
-                                    icon; the conflict keeps its marker, since
-                                    that one is a *row* state (resolve this
-                                    file), not just a group. */}
-                                {f.status === "conflict" && (
-                                  <span
-                                    role="img"
-                                    aria-label="Merge conflict: resolve before continuing"
-                                    className="change-conflict flex-none text-danger"
-                                  >
-                                    <AlertTriangle size={12} />
-                                  </span>
-                                )}
-                              </span>
-                              {/* Action layer, the mirror of the stat layer
-                                above: readable space, not a hover overlay. */}
-                              <span className="change-action-layer col-start-1 row-start-1 flex items-center gap-1 invisible group-hover:visible group-focus-within:visible">
-                                <CopyPathMenu wt={wt} path={f.path} />
-                                {!merged && f.dirty && (
-                                  <Tooltip label={`Discard changes: ${f.path}`}>
-                                    <Button
-                                      variant="ghost-danger"
-                                      square
-                                      className="size-6"
-                                      aria-label={`Discard changes: ${f.path}`}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        e.preventDefault();
-                                        setRevertPath(f.path);
-                                      }}
-                                    >
-                                      <Undo2 size={13} />
-                                    </Button>
-                                  </Tooltip>
-                                )}
-                              </span>
-                            </>
-                          )}
-                        </span>
-                      </div>
-                    ))}
+                    {view === "tree"
+                      ? renderTree(buildChangeTree(members), group, 0)
+                      : members.map((f) => renderRow(f, group))}
                   </section>
                 );
               })}

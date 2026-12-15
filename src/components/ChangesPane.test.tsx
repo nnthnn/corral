@@ -28,6 +28,11 @@ const wt: Worktree = {
 
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
+  // Most tests are about a row; the list view shows each with its full path.
+  // The tree has its own tests below.
+  useStore.setState({
+    settings: { ...useStore.getState().settings, changes_tree: false },
+  });
   vi.mocked(invoke).mockReset();
   vi.mocked(openUrl).mockReset();
 });
@@ -1398,5 +1403,96 @@ describe("changeGroup", () => {
     // fact about the base, not about this branch — so it can't claim a push.
     expect(groupLabel("pushed", true)).toBe("Pushed");
     expect(groupLabel("pushed", false)).toBe("In base");
+  });
+});
+
+describe("ChangesPane folder tree", () => {
+  const file = (path: string, added = 1) => ({
+    path,
+    status: "added",
+    old_path: null,
+    staged: false,
+    sync_state: "pushed" as const,
+    dirty: false,
+    added,
+    removed: 0,
+  });
+  const treeWt: Worktree = {
+    ...wt,
+    status: {
+      branch: "feat/hulling",
+      ahead: 0,
+      behind: 0,
+      staged: 0,
+      modified: 0,
+      untracked: 0,
+      added: 0,
+      removed: 0,
+      conflicts: 0,
+      commits_ahead_of_base: 1,
+      merged_into_base: false,
+      conflicts_with_base: false,
+      has_remote: true,
+      last_commit_message: "",
+      last_commit_time: 0,
+      base_added: 0,
+      base_removed: 0,
+    },
+  };
+  function show(paths: string[]) {
+    useStore.setState({
+      worktrees: [treeWt],
+      selectedId: "corral/hulling",
+      settings: { ...useStore.getState().settings, changes_tree: true },
+      changes: { base: "main", files: paths.map((p) => file(p)) },
+    });
+    return render(<ChangesPane />);
+  }
+
+  it("puts same-named files under their own folders", () => {
+    const { container } = show([
+      "decks/lantern/deck.json",
+      "decks/wick/deck.json",
+      "decks/wick/fonts/A.ttf",
+      "scripts/deck/compose.mjs",
+    ]);
+    const rows = [
+      ...container.querySelectorAll(".change-dir, .change .change-path"),
+    ].map((r) => r.textContent);
+    // Folder rows carry their file count and +/− totals. `scripts` holds
+    // only `deck`, so the two are one row.
+    expect(rows).toEqual([
+      "decks3+3",
+      "lantern1+1",
+      "deck.json",
+      "wick2+2",
+      "fonts1+1",
+      "A.ttf",
+      "deck.json",
+      "scripts/deck1+1",
+      "compose.mjs",
+    ]);
+  });
+
+  it("closes and reopens a folder, and closes them all", () => {
+    show(["decks/lantern/deck.json", "decks/wick/deck.json"]);
+    const lantern = screen.getByRole("button", { name: /^lantern/ });
+    expect(lantern).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(lantern);
+    expect(lantern).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getAllByText("deck.json")).toHaveLength(1);
+    fireEvent.click(lantern);
+    expect(screen.getAllByText("deck.json")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Close all folders" }));
+    expect(screen.queryAllByText("deck.json")).toHaveLength(0);
+  });
+
+  it("switches to the list and back, remembering the choice", () => {
+    show(["decks/wick/deck.json"]);
+    fireEvent.click(screen.getByRole("button", { name: "Show as a list" }));
+    expect(useStore.getState().settings.changes_tree).toBe(false);
+    expect(document.querySelector(".change-dir")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show as folders" }));
+    expect(useStore.getState().settings.changes_tree).toBe(true);
   });
 });
