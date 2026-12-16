@@ -174,6 +174,33 @@ describe("Home", () => {
     );
   });
 
+  it("names a crashed agent once, not twice", () => {
+    useStore.setState({
+      projects: ["corral"],
+      worktrees: [wt("crashed")],
+      sessions: new Map([
+        [
+          "corral/crashed",
+          {
+            id: "corral/crashed",
+            project: "corral",
+            feature: "crashed",
+            running: false,
+            exit_code: 1,
+            killed: false,
+            waiting: false,
+            last_summary: null,
+          },
+        ],
+      ]),
+    });
+    render(<Home />);
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    const row = within(needs).getByRole("button", { name: /crashed/ });
+    expect(row).toHaveTextContent("Agent exitedAgent exited (1)");
+    expect(row).not.toHaveTextContent("Agent Agent");
+  });
+
   it("says when nothing needs you", () => {
     useStore.setState({ projects: ["corral"], worktrees: [wt("quiet")] });
     render(<Home />);

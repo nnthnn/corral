@@ -217,7 +217,9 @@ const REASON_TEXT: Record<
   (item: HomeItem, lead: boolean) => string
 > = {
   waiting: () => "Waiting for you",
-  exited: (item) => `Agent ${item.exitLabel ?? "exited"}`,
+  // `exitLabel` already reads "Agent exited (1)": the label beside the name
+  // says "Agent exited", so the line adds the code.
+  exited: (item) => item.exitLabel ?? "exited",
   checks: (item, lead) => {
     const pr = `PR #${item.prMark?.number}`;
     const c = item.checks;
