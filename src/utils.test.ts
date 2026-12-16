@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { GitStatus, PrInfo, Worktree } from "./types";
 import {
-  adjacentWorktreeId,
   agentMark,
   clampWidth,
   deriveLifecycleState,
@@ -695,77 +694,6 @@ describe("insertWorktree", () => {
     const x = row("other", "x");
     const back = insertWorktree([a, x], row("corral", "gone"));
     expect(back.map((w) => w.feature)).toEqual(["a", "gone", "x"]);
-  });
-});
-
-describe("adjacentWorktreeId", () => {
-  function wt(project: string, feature: string): Worktree {
-    return {
-      project,
-      feature,
-      slug: feature,
-      branch: `feat/${feature}`,
-      path: `/path/${feature}`,
-      status: null,
-      has_resumable_session: false,
-      note: "",
-    };
-  }
-
-  it("picks the next worktree in the same project", () => {
-    const worktrees = [wt("corral", "a"), wt("corral", "b"), wt("corral", "c")];
-    expect(adjacentWorktreeId(worktrees, ["corral"], [], "corral/b")).toBe(
-      "corral/c",
-    );
-  });
-
-  it("falls back to the previous worktree when the removed one was last", () => {
-    const worktrees = [wt("corral", "a"), wt("corral", "b"), wt("corral", "c")];
-    expect(adjacentWorktreeId(worktrees, ["corral"], [], "corral/c")).toBe(
-      "corral/b",
-    );
-  });
-
-  it("crosses into the next project when the removed worktree was its project's last", () => {
-    const worktrees = [wt("corral", "a"), wt("other", "x")];
-    expect(
-      adjacentWorktreeId(worktrees, ["corral", "other"], [], "corral/a"),
-    ).toBe("other/x");
-  });
-
-  it("respects a custom project order", () => {
-    const worktrees = [wt("corral", "a"), wt("other", "x")];
-    expect(
-      adjacentWorktreeId(
-        worktrees,
-        ["corral", "other"],
-        ["other", "corral"],
-        "other/x",
-      ),
-    ).toBe("corral/a");
-  });
-
-  it("returns null when the removed worktree was the only one", () => {
-    const worktrees = [wt("corral", "a")];
-    expect(
-      adjacentWorktreeId(worktrees, ["corral"], [], "corral/a"),
-    ).toBeNull();
-  });
-
-  it("returns null when the id isn't found", () => {
-    const worktrees = [wt("corral", "a")];
-    expect(
-      adjacentWorktreeId(worktrees, ["corral"], [], "corral/gone"),
-    ).toBeNull();
-  });
-
-  it("steps from the last pinned row into the first project", () => {
-    const worktrees = [wt("corral", "a"), wt("other", "x")];
-    expect(
-      adjacentWorktreeId(worktrees, ["corral", "other"], [], "other/x", [
-        "other/x",
-      ]),
-    ).toBe("corral/a");
   });
 });
 

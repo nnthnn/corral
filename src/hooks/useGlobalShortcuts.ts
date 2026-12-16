@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { closeTab, selectWorktree } from "../lib/actions";
+import { closeTab, goHome, selectWorktree } from "../lib/actions";
 import { DEFAULT_DIFF_FONT_SIZE, zoomDiffFont } from "../lib/diffFont";
 import { findOwnsEscape } from "../lib/find";
 import { toggleSetting } from "../lib/settings";
@@ -8,7 +8,8 @@ import { useStore, visibleWorktreeIds, worktreeTabIds } from "../store";
 
 /**
  * Ctrl/⌘ + 1–9 jumps to the Nth worktree in the sidebar; Ctrl/⌘ + [ / ]
- * steps to the prev/next worktree (wrapping around the ends). Ctrl/⌘ + Tab /
+ * steps to the prev/next worktree (wrapping around the ends). Ctrl/⌘ + Shift + H
+ * goes to the homepage. Ctrl/⌘ + Tab /
  * Shift+Tab cycles the center-pane tabs (Agent/Run/Setup/PR/Diff/File) within the
  * selected worktree, wrapping (but not while Settings or the command palette
  * is open). Ctrl/⌘ +/-/0 zooms the active terminal's
@@ -49,6 +50,12 @@ function handleShortcut(e: KeyboardEvent): void {
     if (idx >= ids.length) return;
     e.preventDefault();
     selectWorktree(ids[idx]);
+    return;
+  }
+
+  if (e.shiftKey && e.key.toLowerCase() === "h") {
+    e.preventDefault();
+    goHome();
     return;
   }
 

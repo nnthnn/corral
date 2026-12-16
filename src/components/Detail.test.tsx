@@ -30,15 +30,16 @@ beforeEach(() => {
 });
 
 describe("Detail", () => {
-  it("shows the no-worktree-selected state when wt is null", () => {
+  it("shows the home screen when wt is null", () => {
     render(<Detail wt={null} />);
-    expect(screen.getByText("No worktree selected")).toBeInTheDocument();
+    // No worktrees yet, so the home screen is the first-launch steps.
+    expect(screen.getByText("Welcome to Corral")).toBeInTheDocument();
   });
 
   it("opens the add-project folder picker from the empty state", async () => {
     vi.mocked(open).mockResolvedValueOnce(null);
     render(<Detail wt={null} />);
-    fireEvent.click(screen.getByText("Add project"));
+    fireEvent.click(screen.getByText("Add existing repo"));
     await waitFor(() =>
       expect(open).toHaveBeenCalledWith({ directory: true, multiple: false }),
     );

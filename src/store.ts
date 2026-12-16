@@ -393,6 +393,10 @@ export interface AppState {
    * waiting session, even once you navigate away again. Cleared whenever
    * the session starts working again, so the next waiting period re-alerts. */
   acknowledgedWaiting: Set<string>;
+  /** Per worktree id, the failed-checks round (`checkFailureKey`) the user
+   * has already seen by opening it, so the home screen stops listing it as
+   * needing them until the checks change. In memory only. */
+  seenCheckFailures: Map<string, string>;
 }
 
 export const useStore = create<AppState>(() => ({
@@ -462,6 +466,7 @@ export const useStore = create<AppState>(() => ({
   run: new Map(),
   toasts: [],
   acknowledgedWaiting: new Set(),
+  seenCheckFailures: new Map(),
 }));
 
 export function currentWt(s: AppState): Worktree | undefined {

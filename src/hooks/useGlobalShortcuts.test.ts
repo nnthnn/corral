@@ -103,6 +103,18 @@ describe("useGlobalShortcuts", () => {
     expect(useStore.getState().selectedId).toBe("corral/hulling");
   });
 
+  it("Ctrl+Shift+H goes to the homepage", () => {
+    useStore.setState({
+      projects: ["corral"],
+      worktrees: [wt("hulling"), wt("churning")],
+      selectedId: "corral/hulling",
+    });
+    renderHook(() => useGlobalShortcuts());
+    const e = keydown("H", { shiftKey: true });
+    expect(e.defaultPrevented).toBe(true);
+    expect(useStore.getState().selectedId).toBeNull();
+  });
+
   it("Ctrl+, opens settings", () => {
     renderHook(() => useGlobalShortcuts());
     keydown(",");

@@ -37,6 +37,16 @@ describe("Sidebar", () => {
     expect(screen.getByText("corral")).toBeInTheDocument();
   });
 
+  it("goes to the homepage from the Home button", () => {
+    useStore.setState({
+      worktrees: [wt("corral", "hulling")],
+      selectedId: "corral/hulling",
+    });
+    render(<Sidebar />);
+    fireEvent.click(screen.getByRole("button", { name: "Home" }));
+    expect(useStore.getState().selectedId).toBeNull();
+  });
+
   it("keeps the sidebar header a drag region", () => {
     // macOS's traffic lights sit inside this row (see styles.css's
     // `has-macos-overlay` rules), so the row is the window's title bar and

@@ -404,29 +404,6 @@ export function insertWorktree(
   return [...worktrees, wt];
 }
 
-/** Picks what should become selected after `removedId` is removed — the
- * next worktree in the same sidebar order `WorktreeTree` renders (pinned
- * first, then projects via `orderProjects`, worktrees within a project in
- * their existing array order), falling back to the previous one if
- * `removedId` was last, or `null` if it was the only worktree (or isn't
- * found at all). */
-export function adjacentWorktreeId(
-  worktrees: Worktree[],
-  projects: string[],
-  projectOrder: string[],
-  removedId: string,
-  pinned: readonly string[] = [],
-): string | null {
-  const flattened = orderedWorktreeIds(worktrees, projects, projectOrder, {
-    pinned,
-  });
-  const index = flattened.indexOf(removedId);
-  if (index === -1) return null;
-  if (flattened[index + 1] !== undefined) return flattened[index + 1];
-  if (flattened[index - 1] !== undefined) return flattened[index - 1];
-  return null;
-}
-
 /** Moves `project` one spot up (-1) or down (+1) within `projects`, clamped
  * at the ends — the full list to persist as the new `project_order`. */
 export function moveProject(
@@ -571,6 +548,40 @@ export function rowPrMark(
   if (checks && checks.pending > 0) return { number, tone: "running" };
   if (prInfo.is_draft) return { number, tone: "draft" };
   return { number, tone: "open" };
+}
+
+/** What a worktree's marks say, from already-read inputs: its agent, its PR
+ * (or, without one, its line counts), whether it's broken or would
+ * conflict. The single derivation behind the sidebar row and command palette
+ * (`useWorktreeMarks`) and the home screen (`homeSections`), so they can't
+ * disagree about a worktree's state. */
+export function worktreeMarks(input: {
+  wt: Worktree;
+  prInfo: PrInfo | null;
+  checks: ChecksSummary | null;
+  justMerged: boolean;
+  /** `sessionStatus` for the worktree. */
+  session: { cls: string; label: string } | null;
+}) {
+  const { wt, prInfo, checks, justMerged, session } = input;
+  const mergeComplete = isMergeComplete(wt.status, prInfo, justMerged);
+  const agent = agentMark(session, wt.has_resumable_session);
+  const prMark = rowPrMark(prInfo, checks, mergeComplete);
+  return {
+    agent,
+    /** `sessionStatus`'s label for an error exit, as the mark's title. */
+    exitLabel:
+      agent === "exited" && session ? `Agent ${session.label}` : undefined,
+    mergeComplete,
+    prMark,
+    // No PR: the line counts, quietly, so unpushed work still shows.
+    diff: prMark ? null : rowDiff(wt.status),
+    // A `null` status reads as broken, as it always has in the sidebar
+    // (`deriveLifecycleState`'s "broken"; see `isUnregistered` for the
+    // stricter test other surfaces use): say so where the PR would be.
+    broken: wt.status === null,
+    conflict: !mergeComplete && !!wt.status?.conflicts_with_base,
+  };
 }
 
 /** A global shortcut as the platform writes it: `⌘1` on macOS, `Ctrl+1`

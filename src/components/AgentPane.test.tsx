@@ -69,9 +69,9 @@ beforeEach(() => {
 });
 
 describe("AgentPane", () => {
-  it("shows Detail's no-worktree-selected state when nothing is selected", () => {
+  it("shows the home screen when nothing is selected", () => {
     render(<AgentPane hidden={false} />);
-    expect(screen.getByText("No worktree selected")).toBeInTheDocument();
+    expect(screen.getByText("Welcome to Corral")).toBeInTheDocument();
   });
 
   it("shows Detail's no-agent-running state for a selected idle worktree", () => {

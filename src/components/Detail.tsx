@@ -1,21 +1,10 @@
-import { FolderGit2, FolderPlus, Plus } from "lucide-react";
-import buckBodyFront from "../assets/buck/buck-body-front.png";
 import { settledPrInfo } from "../lib/pr";
-import { addProject, openNewProjectDialog } from "../lib/projects";
-import { focusFirstProjectCreate } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import { isMergeComplete, isUnregistered, wtId } from "../utils";
 import { AgentBriefing } from "./AgentBriefing";
+import { Home } from "./Home";
 import { UnregisteredWorktree } from "./UnregisteredWorktree";
-
-const WRAPPER_CLASS =
-  "detail absolute inset-0 flex items-center justify-center bg-bg";
-const INNER_CLASS =
-  "detail-inner text-center flex flex-col items-center gap-4 max-w-90";
-const MASCOT_CLASS = "w-32 h-32 object-contain mb-1";
-const CARD_CLASS =
-  "detail-card flex flex-col items-center gap-2 px-5 py-4 rounded-md border border-border bg-transparent hover:bg-surface-2 transition-colors cursor-pointer text-body text-text";
 
 /** Shown inside the agent pane, on top of `TerminalHost`, whenever the
  * selected worktree has no attached or running session — or when nothing is
@@ -58,54 +47,12 @@ export function Detail({
   // `pollSaysMerged` yields to any record that names a PR, so this can't
   // resurrect a merge GitHub has since reopened.
   const prInfo = wt ? settledPrInfo(wt, prByWtId) : null;
-  const projects = useStore((s) => s.projects);
   const starting =
     useStore((s) => (wt ? s.startingIds.has(wtId(wt)) : false)) ||
     loadingTerminal;
 
-  if (!wt) {
-    return (
-      <div className={WRAPPER_CLASS}>
-        <div className={INNER_CLASS}>
-          <img src={buckBodyFront} alt="" className={MASCOT_CLASS} />
-          <p className="detail-title m-0 text-base font-semibold">
-            No worktree selected
-          </p>
-          <p className="detail-sub -mt-1 text-muted text-sub">
-            Pick a project. Buck'll set up the pen.
-          </p>
-          <div className="detail-actions flex gap-3 mt-2">
-            <button
-              type="button"
-              className={CARD_CLASS}
-              onClick={() => openNewProjectDialog()}
-            >
-              <FolderGit2 size={20} className="text-muted" aria-hidden />
-              <span>New project</span>
-            </button>
-            <button
-              type="button"
-              className={CARD_CLASS}
-              onClick={() => void addProject()}
-            >
-              <FolderPlus size={20} className="text-muted" aria-hidden />
-              <span>Add project</span>
-            </button>
-            {projects.length > 0 && (
-              <button
-                type="button"
-                className={CARD_CLASS}
-                onClick={() => focusFirstProjectCreate()}
-              >
-                <Plus size={20} className="text-muted" aria-hidden />
-                <span>New worktree</span>
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
+  // Nothing selected: the home screen (what needs you, what's working).
+  if (!wt) return <Home />;
 
   // A worktree whose directory isn't a git worktree at all (its `status` is
   // the `null` that `deriveLifecycleState` calls "broken") gets neither

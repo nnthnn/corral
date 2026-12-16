@@ -148,6 +148,19 @@ describe("CommandPalette", () => {
     expect(useStore.getState().paletteOpen).toBe(false);
   });
 
+  it("runs Home from the list", () => {
+    useStore.setState({
+      paletteOpen: true,
+      projects: ["corral"],
+      worktrees: [],
+      selectedId: "corral/hulling",
+    });
+    render(<CommandPalette />);
+    fireEvent.change(input(), { target: { value: "home" } });
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(useStore.getState().selectedId).toBeNull();
+  });
+
   it("shows a no-matches row for a query that hits nothing", () => {
     useStore.setState({
       paletteOpen: true,
