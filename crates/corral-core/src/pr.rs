@@ -181,6 +181,8 @@ impl GhPrView {
             merge_commit: self.merge_commit.map(|c| c.oid).unwrap_or_default(),
             base_ref: self.base_ref,
             review_threads: Vec::new(),
+            review_threads_error: None,
+            review_threads_capped: false,
         });
         (info, self.head_ref_oid, details)
     }
@@ -286,19 +288,18 @@ fn read_pr_impl(dir: &Path, with_details: bool) -> Result<Option<PrRead>> {
     if with_details && let Err(err) = read_review_threads(dir, &info, &mut details) {
         // A failed thread read must not cost the description or the review
         // history: the pane renders the rest of the PR; only the inline
-        // review conversations are missing.
+        // review conversations are missing. Record why, so the pane can
+        // say "couldn't load review threads" instead of showing an empty
+        // list as if the PR had none.
         tracing::warn!(
             "read_pr: could not read inline review threads for PR #{}: {err}",
             info.number
         );
+        details.review_threads_error = Some(err.to_string());
     }
     Ok(Some(PrRead { info, details }))
 }
 
-/// How many review threads one GraphQL page asks for. The PR-level read is
-/// `first: 50` + paginate; threads are paged in 50s so a PR with hundreds of
-/// inline comments doesn't need one giant request (or silently see only the
-/// first page — `gh api graphql` has no `--paginate` for cursor connections).
 /// How many review threads one GraphQL page asks for. Threads are paged in
 /// 50s so a PR with hundreds of inline comments doesn't need one giant
 /// request (or silently see only the first page — `gh api graphql` has no
@@ -306,17 +307,14 @@ fn read_pr_impl(dir: &Path, with_details: bool) -> Result<Option<PrRead>> {
 const THREADS_PER_PAGE: u32 = 50;
 /// Upper bound on thread pages fetched for one read. 20 × 50 = 1,000 threads,
 /// far past any real PR; the bound keeps a pathological PR from spawning an
-/// unbounded chain of `gh api graphql` calls.
+/// unbounded chain of `gh api graphql` calls. When it is reached the result
+/// is flagged (`review_threads_capped`) so the UI can say the list may be
+/// incomplete instead of presenting a truncated list as complete.
 const MAX_THREAD_PAGES: usize = 20;
 /// Comments fetched per thread in the thread query, and the size of a
 /// follow-up page when a thread has more replies than this.
 const COMMENTS_PER_PAGE: u32 = 100;
 const MAX_COMMENT_PAGES: usize = 10;
-
-/// A JSON string literal for a GraphQL `after:` cursor / literal argument.
-fn json_str(s: &str) -> String {
-    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
-}
 
 /// `owner`/`repo` for the PR's base repository — taken from the PR URL so the
 /// read targets the same repository even when the worktree is on a fork. The
@@ -330,6 +328,13 @@ fn repo_from_pr_url(url: &url::Url) -> Option<(String, String, String)> {
         return None;
     }
     Some((host, owner.to_string(), repo.to_string()))
+}
+
+/// Result of reading a PR's review threads: the threads and whether the last
+/// page's `hasNextPage` said there were more than [`MAX_THREAD_PAGES`] allowed.
+struct ReadThreads {
+    threads: Vec<checks::PrReviewThread>,
+    capped: bool,
 }
 
 /// Fetch the PR's inline review threads — github.com's conversations: one
@@ -346,23 +351,32 @@ fn read_review_threads(dir: &Path, info: &PrInfo, details: &mut PrDetails) -> Re
     let Some((host, owner, repo)) = repo_from_pr_url(&url) else {
         return Ok(());
     };
-    let mut threads: Vec<checks::PrReviewThread> = Vec::new();
-    let mut after_threads: Option<String> = None;
-    for _ in 0..MAX_THREAD_PAGES {
-        let after_clause = after_threads
-            .as_deref()
-            .map(|c| format!(", after: {}", json_str(c)))
-            .unwrap_or_default();
-        let query = format!(
-            r#"query {{
-  repository(owner: {owner}, name: {repo}) {{
-    pullRequest(number: {number}) {{
-      reviewThreads(first: {THREADS_PER_PAGE}{after_clause}) {{
+    let ReadThreads { threads, capped } =
+        fetch_review_threads(dir, &host, &owner, &repo, info.number)?;
+    details.review_threads = threads;
+    details.review_threads_capped = capped;
+    Ok(())
+}
+
+/// The paginated read itself, split out so the cap flag is visible to tests
+/// without going through `gh`.
+fn fetch_review_threads(
+    dir: &Path,
+    host: &str,
+    owner: &str,
+    repo: &str,
+    number: u32,
+) -> Result<ReadThreads> {
+    let query = format!(
+        r#"query($owner: String!, $repo: String!, $number: Int!, $after: String, $comments: Int!) {{
+  repository(owner: $owner, name: $repo) {{
+    pullRequest(number: $number) {{
+      reviewThreads(first: {THREADS_PER_PAGE}, after: $after) {{
         pageInfo {{ hasNextPage endCursor }}
         nodes {{
           id isResolved isOutdated path line originalLine diffSide
           resolvedBy {{ login }}
-          comments(first: {COMMENTS_PER_PAGE}) {{
+          comments(first: $comments) {{
             pageInfo {{ hasNextPage endCursor }}
             nodes {{ id author {{ login }} body createdAt url }}
           }}
@@ -370,12 +384,41 @@ fn read_review_threads(dir: &Path, info: &PrInfo, details: &mut PrDetails) -> Re
       }}
     }}
   }}
-}}"#,
-            owner = json_str(&owner),
-            repo = json_str(&repo),
-            number = info.number,
-        );
-        let envelope: GhEnvelope<checks::GhThreadsPage> = graphql_json(dir, &host, &query)?;
+}}"#
+    );
+    let mut threads: Vec<checks::PrReviewThread> = Vec::new();
+    let mut after: Option<String> = None;
+    let mut capped = false;
+    let mut variables = vec![
+        (
+            "owner".to_string(),
+            serde_json::Value::String(owner.to_string()),
+        ),
+        (
+            "repo".to_string(),
+            serde_json::Value::String(repo.to_string()),
+        ),
+        (
+            "number".to_string(),
+            serde_json::Value::Number(serde_json::Number::from(number)),
+        ),
+        (
+            "comments".to_string(),
+            serde_json::Value::Number(serde_json::Number::from(COMMENTS_PER_PAGE)),
+        ),
+    ];
+    for page_index in 0..MAX_THREAD_PAGES {
+        // `$after` is a real GraphQL variable (a cursor is an opaque string
+        // GitHub chooses; it must never be spliced into the query text).
+        variables.retain(|(name, _)| name != "after");
+        if let Some(cursor) = &after {
+            variables.push((
+                "after".to_string(),
+                serde_json::Value::String(cursor.clone()),
+            ));
+        }
+        let envelope: GhEnvelope<checks::GhThreadsPage> =
+            graphql_json(dir, host, &query, &variables)?;
         let page = envelope.into_ok()?;
         let Some(connection) = page.and_then(checks::GhThreadsPage::into_connection) else {
             break;
@@ -384,49 +427,64 @@ fn read_review_threads(dir: &Path, info: &PrInfo, details: &mut PrDetails) -> Re
         for node in nodes {
             let mut pending = checks::PendingThread::from_node(node);
             // A thread longer than one comments page: top up its replies.
-            if pending.comments.has_next_page()
-                && let Err(err) = read_more_thread_comments(dir, &host, &mut pending)
-            {
-                tracing::warn!("read_pr: could not read every reply in a review thread: {err}");
+            if pending.comments.has_next_page() {
+                let thread_id = pending.thread_id().to_string();
+                if let Err(err) = read_more_thread_comments(dir, host, &thread_id, &mut pending) {
+                    tracing::warn!("read_pr: could not read every reply in a review thread: {err}");
+                }
             }
             threads.push(pending.into_review_thread());
         }
         if !has_next || cursor.is_none() {
             break;
         }
-        after_threads = cursor;
+        if page_index + 1 == MAX_THREAD_PAGES {
+            // There is at least one more page and we are out of budget: the
+            // list is partial, say so rather than show it as complete.
+            capped = true;
+            break;
+        }
+        after = cursor;
     }
-    details.review_threads = threads;
-    Ok(())
+    Ok(ReadThreads { threads, capped })
 }
 
 /// Page through the rest of one thread's comments with its node id:
-/// `node(id:) { ... on PullRequestReviewThread { comments(first:, after:) } }`.
+/// `node(id: $id) { ... on PullRequestReviewThread { comments(first:, after:) } }`.
 fn read_more_thread_comments(
     dir: &Path,
     host: &str,
+    thread_id: &str,
     pending: &mut checks::PendingThread,
 ) -> Result<()> {
-    let thread_id = json_str(pending.thread_id());
+    const QUERY: &str = r#"query($id: ID!, $after: String, $comments: Int!) {
+  node(id: $id) {
+    ... on PullRequestReviewThread {
+      comments(first: $comments, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id author { login } body createdAt url }
+      }
+    }
+  }
+}"#;
     let mut after = pending.comments.end_cursor().map(str::to_string);
     for _ in 0..MAX_COMMENT_PAGES {
         let Some(cursor) = after.clone() else {
             break;
         };
-        let query = format!(
-            r#"query {{
-  node(id: {thread_id}) {{
-    ... on PullRequestReviewThread {{
-      comments(first: {COMMENTS_PER_PAGE}, after: {after}) {{
-        pageInfo {{ hasNextPage endCursor }}
-        nodes {{ id author {{ login }} body createdAt url }}
-      }}
-    }}
-  }}
-}}"#,
-            after = json_str(&cursor),
-        );
-        let envelope: GhEnvelope<checks::NodeThreadCommentsData> = graphql_json(dir, host, &query)?;
+        let variables = vec![
+            (
+                "id".to_string(),
+                serde_json::Value::String(thread_id.to_string()),
+            ),
+            ("after".to_string(), serde_json::Value::String(cursor)),
+            (
+                "comments".to_string(),
+                serde_json::Value::Number(serde_json::Number::from(COMMENTS_PER_PAGE)),
+            ),
+        ];
+        let envelope: GhEnvelope<checks::NodeThreadCommentsData> =
+            graphql_json(dir, host, QUERY, &variables)?;
         let Some(more) = envelope.into_ok()?.and_then(|d| d.node).map(|n| n.comments) else {
             break;
         };
@@ -481,20 +539,42 @@ impl<T> GhEnvelope<T> {
     }
 }
 
-/// Run one `gh api graphql` query and parse its `{ data, errors }` envelope.
-fn graphql_json<T: DeserializeOwned>(dir: &Path, host: &str, query: &str) -> Result<GhEnvelope<T>> {
-    let stdout = crate::github::run_bounded(
-        dir,
-        &[
-            "api",
-            "--hostname",
-            host,
-            "graphql",
-            "-f",
-            &format!("query={query}"),
-        ],
-    )
-    .map_err(|err| err.into_error("gh api graphql"))?;
+/// The `gh api graphql` argv for `query` + `variables`. Every variable goes
+/// over as a typed `-F key=value` flag (strings stay strings, numbers stay
+/// numbers) — never spliced into the query text — so an opaque cursor is
+/// passed through verbatim and a value can't change the query's shape.
+fn graphql_args(host: &str, query: &str, variables: &[(String, serde_json::Value)]) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "api".into(),
+        "--hostname".into(),
+        host.into(),
+        "graphql".into(),
+        "-f".into(),
+        format!("query={query}"),
+    ];
+    for (name, value) in variables {
+        let arg = match value {
+            serde_json::Value::String(s) => format!("{name}={s}"),
+            other => format!("{name}={other}"),
+        };
+        args.push("-F".into());
+        args.push(arg);
+    }
+    args
+}
+
+/// Run one `gh api graphql` query with `variables` and parse its
+/// `{ data, errors }` envelope.
+fn graphql_json<T: DeserializeOwned>(
+    dir: &Path,
+    host: &str,
+    query: &str,
+    variables: &[(String, serde_json::Value)],
+) -> Result<GhEnvelope<T>> {
+    let args = graphql_args(host, query, variables);
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let stdout = crate::github::run_bounded(dir, &arg_refs)
+        .map_err(|err| err.into_error("gh api graphql"))?;
     serde_json::from_str(&stdout.0).map_err(|err| Error::Gh {
         command: "gh api graphql".into(),
         stderr: format!("could not parse GraphQL answer: {err}"),
@@ -514,6 +594,29 @@ mod tests {
         format!(
             r###"{{"number":42,"url":"https://github.com/x/y/pull/42","state":"{state}","isDraft":{is_draft}{head},"title":"Add feature","body":"## Summary","author":{{"login":"octocat"}},"reviewDecision":"APPROVED","comments":[],"reviews":[]}}"###
         )
+    }
+
+    #[test]
+    fn graphql_args_passes_variables_as_typed_flags_not_query_text() {
+        let args = graphql_args(
+            "github.com",
+            "query($after: String) { x }",
+            &[
+                (
+                    "after".to_string(),
+                    serde_json::Value::String("Y3Vyc29yOjE".into()),
+                ),
+                ("number".to_string(), serde_json::Value::Number(2828.into())),
+            ],
+        );
+        // The query is one `-f query=…` flag; the cursor and number are `-F`
+        // variables, so neither can alter the query text.
+        assert_eq!(
+            args[0..5],
+            ["api", "--hostname", "github.com", "graphql", "-f"]
+        );
+        assert_eq!(args[5], "query=query($after: String) { x }");
+        assert_eq!(args[6..], ["-F", "after=Y3Vyc29yOjE", "-F", "number=2828"]);
     }
 
     #[test]

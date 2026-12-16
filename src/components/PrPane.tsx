@@ -1396,6 +1396,13 @@ export function PrPane({
       0,
     ) + threads.reduce((count, thread) => count + thread.comments.length, 0);
 
+  // The review-thread read can fail on its own while the rest of the PR's
+  // details arrived (description, comments, reviews): say so in the timeline
+  // instead of rendering an empty list as "no inline comments". A partial
+  // list (hit the page cap) gets its own note.
+  const threadsError = details?.review_threads_error ?? null;
+  const threadsCapped = details?.review_threads_capped ?? false;
+
   // The Comments column's detail counts a *known* answer
   // only: before this PR's details land, or when their fetch failed, an empty
   // list is not "0 comments" — say which it is instead. Only drawn for a live
@@ -1406,7 +1413,9 @@ export function PrPane({
   // running (`prDetailsFetching`); once the sidebar poll parks a failed retry
   // (or the record was answered and is simply not shown) this column stops
   // promising a load that will never happen. The caption above reads the same
-  // state.
+  // state. When only the thread read failed (the rest of the details are
+  // here), the count still counts what did load and the timeline says the
+  // threads are missing.
   const commentsCount = details
     ? String(commentCount)
     : detailsState === "failed"
@@ -1908,6 +1917,13 @@ export function PrPane({
                     timeline that failed to draw. */}
                 {timeline.length === 0 && (
                   <p className="text-sub text-muted">No activity yet.</p>
+                )}
+                {(threadsError || threadsCapped) && (
+                  <p className="text-sub text-muted">
+                    {threadsError
+                      ? `Couldn't load review threads${threadsError ? ` (${threadsError})` : ""}. The inline review conversations are missing.`
+                      : `Showing the first ${details.review_threads?.length ?? 0} review threads; there are more on GitHub.`}
+                  </p>
                 )}
                 {(timeline.length > 0 || nowLine) && (
                   <div className="relative">

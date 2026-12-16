@@ -49,7 +49,7 @@ export function MarkdownPreview({
   useEffect(() => {
     setHtml(baseHtml);
     const hasWorktree = project !== undefined && feature !== undefined;
-    if (!hasWorktree && !baseHtml.includes("<img")) return;
+    if (!hasWorktree && !/<img[\s>]/i.test(baseHtml)) return;
     let cancelled = false;
     const target = hasWorktree ? { project, feature } : undefined;
     void resolveMarkdownImages(target, path, baseHtml).then((resolved) => {

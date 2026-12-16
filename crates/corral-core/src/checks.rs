@@ -96,11 +96,14 @@ pub fn checks_from_json(json: &str) -> Result<Vec<CheckRun>> {
         .collect())
 }
 
+/// One comment on a PR: an issue comment, a review body, or a message in an
+/// inline review thread (a thread's root or one of its replies — see
+/// [`PrReviewThread`], where threads and their resolved state live).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrComment {
     /// Stable identity for the frontend's list key: the issue comment's URL,
-    /// `review:<id>` for a review (`gh` exposes no per-review URL), or `rc:<
-    /// database id>` for one inline review comment.
+    /// `review:<id>` for a review (`gh` exposes no per-review URL), or the
+    /// review-thread comment's GraphQL node id (`PRRC_…`).
     pub id: String,
     pub author: String,
     pub body: String,
@@ -115,21 +118,6 @@ pub struct PrComment {
     pub review_state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<PrCommentLocation>,
-    /// Replies in a review thread after its root comment — the rest of the
-    /// conversation GitHub shows when a review thread is expanded. An issue
-    /// comment has none. `#[serde(default)]` so a record written before this
-    /// field existed still reads.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub replies: Vec<PrComment>,
-    /// Whether GitHub reports this thread as resolved. Only meaningful for an
-    /// inline review thread's root comment; an issue comment is never
-    /// "resolved".
-    #[serde(default)]
-    pub resolved: bool,
-    /// Whether GitHub's resolver is known (i.e. this is a review thread, even
-    /// when not resolved). An issue comment leaves this `false`.
-    #[serde(default)]
-    pub is_thread: bool,
 }
 
 /// One review thread as GitHub's GraphQL API reports it — the unit github.com
@@ -258,6 +246,17 @@ pub struct PrDetails {
     /// so a details record written before this field existed still reads.
     #[serde(default)]
     pub review_threads: Vec<PrReviewThread>,
+    /// Set when the review-thread read failed (network, GraphQL error, auth)
+    /// so `review_threads` being empty means "couldn't read them", not "the
+    /// PR has no inline comments". The pane shows a caption instead of
+    /// pretending the list is complete; cleared on a later read that succeeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_threads_error: Option<String>,
+    /// True when the thread list stopped at the page cap and may be missing
+    /// later threads; the pane says the list is partial rather than showing
+    /// it as complete.
+    #[serde(default)]
+    pub review_threads_capped: bool,
 }
 
 impl PrDetails {
@@ -506,6 +505,10 @@ pub(crate) struct GhPrDetailsWithComments {
     /// Defaults to empty for the status-only placeholder, where nothing asked
     /// for threads.
     pub review_threads: Vec<GhReviewThread>,
+    /// Why the thread read failed, if it did (`read_pr` sets this).
+    pub review_threads_error: Option<String>,
+    /// Whether the thread list hit the page cap (`read_pr` sets this).
+    pub review_threads_capped: bool,
 }
 
 /// Maps the metadata fields of `gh pr view --json
@@ -544,9 +547,6 @@ pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
             url: c.url,
             review_state: String::new(),
             location: None,
-            replies: Vec::new(),
-            resolved: false,
-            is_thread: false,
         })
         .collect();
     comments.extend(
@@ -561,9 +561,6 @@ pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
                 url: String::new(),
                 review_state: r.state,
                 location: None,
-                replies: Vec::new(),
-                resolved: false,
-                is_thread: false,
             }),
     );
     // Both timestamp fields are ISO 8601 UTC (`...Z`), so lexicographic order
@@ -597,7 +594,12 @@ pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
         .review_threads
         .into_iter()
         .map(PrReviewThread::from)
+        // A thread with no comments has nothing to show; GitHub never emits
+        // one, but a deserialized record could.
+        .filter(|t| !t.comments.is_empty())
         .collect();
+    let review_threads_error = raw.review_threads_error;
+    let review_threads_capped = raw.review_threads_capped;
     for thread in &mut review_threads {
         thread
             .comments
@@ -606,12 +608,10 @@ pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
     // Oldest thread first — a thread's position in the conversation follows
     // its root comment, the same way issue comments and reviews are ordered.
     review_threads.sort_by(|a, b| {
-        let at = |t: &PrReviewThread| {
-            t.comments
-                .first()
-                .map_or(String::new(), |c| c.created_at.clone())
-        };
-        at(a).cmp(&at(b)).then_with(|| a.id.cmp(&b.id))
+        fn at(t: &PrReviewThread) -> &str {
+            t.comments.first().map_or("", |c| c.created_at.as_str())
+        }
+        at(a).cmp(at(b)).then_with(|| a.id.cmp(&b.id))
     });
     PrDetails {
         number: raw.number,
@@ -629,6 +629,8 @@ pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
         merge_commit: raw.merge_commit,
         base_ref: raw.base_ref,
         review_threads,
+        review_threads_error,
+        review_threads_capped,
     }
 }
 
@@ -656,9 +658,6 @@ impl PrComment {
                 base_side,
                 outdated,
             }),
-            replies: Vec::new(),
-            resolved: false,
-            is_thread: true,
         }
     }
 }
@@ -689,10 +688,12 @@ impl PendingThread {
         &self.node.id
     }
 
-    pub(crate) fn into_review_thread(self) -> PrReviewThread {
+    /// The thread in the wire shape `pr_details_from_view` consumes, so a
+    /// parsed thread and a synthesized one go through the same mapping.
+    pub(crate) fn into_gh_review_thread(self) -> GhReviewThread {
         let node = self.node;
         let (_, nodes) = self.comments.into_parts();
-        PrReviewThread::from(GhReviewThread {
+        GhReviewThread {
             id: node.id,
             is_resolved: node.is_resolved,
             path: node.path,
@@ -711,7 +712,11 @@ impl PendingThread {
                     url: c.url,
                 })
                 .collect(),
-        })
+        }
+    }
+
+    pub(crate) fn into_review_thread(self) -> PrReviewThread {
+        PrReviewThread::from(self.into_gh_review_thread())
     }
 }
 
@@ -1198,7 +1203,7 @@ mod thread_tests {
             "frontend/src/main/contexts/app-context.tsx"
         );
         assert_eq!(thread.comments[1].author, "mrunia");
-        assert!(thread.comments[1].is_thread);
+        assert!(thread.comments[1].location.is_some());
     }
 
     #[test]
@@ -1221,6 +1226,75 @@ mod thread_tests {
         assert!(location.outdated);
         assert!(location.base_side);
         assert_eq!(thread.comments[0].author, ""); // deleted account
+    }
+
+    #[test]
+    fn thread_flags_round_trip_through_pr_details() {
+        let json = r#"{"number":1,"url":"https://x","state":"OPEN","isDraft":false,"title":"t","body":"b","author":{"login":"a"},"comments":[],"review_decision":""}"#;
+        let mut d = pr_details_from_json(json).unwrap();
+        assert_eq!(d.review_threads_error, None);
+        assert!(!d.review_threads_capped);
+        // What `pr.rs` sets when the thread read failed (or was truncated).
+        d.review_threads_error = Some("network down".into());
+        d.review_threads_capped = true;
+        let wire = serde_json::to_string(&d).unwrap();
+        let back: PrDetails = serde_json::from_str(&wire).unwrap();
+        assert_eq!(back.review_threads_error.as_deref(), Some("network down"));
+        assert!(back.review_threads_capped);
+        // Errors are omitted from the wire when absent, so an old record
+        // (or a healthy read) doesn't carry a null.
+        let ok = pr_details_from_json(json).unwrap();
+        let wire_ok = serde_json::to_string(&ok).unwrap();
+        assert!(!wire_ok.contains("review_threads_error"), "{wire_ok}");
+    }
+
+    #[test]
+    fn commentless_threads_are_dropped_and_threads_sort_by_their_root_time() {
+        let page: GhThreadsPage = serde_json::from_str(concat!(
+            "{\"repository\":{\"pullRequest\":{\"reviewThreads\":{\"pageInfo\":{\"hasNextPage\":false,\"endCursor\":null},\"nodes\":[",
+            "{\"id\":\"PRRT_empty\",\"isResolved\":false,\"path\":\"a.rs\",\"line\":1,\"comments\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]}},",
+            "{\"id\":\"PRRT_late\",\"isResolved\":false,\"path\":\"b.rs\",\"line\":2,\"comments\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[{\"id\":\"c1\",\"author\":{\"login\":\"a\"},\"body\":\"late\",\"createdAt\":\"2026-12-15T12:00:00Z\",\"url\":\"u1\"}]}},",
+            "{\"id\":\"PRRT_early\",\"isResolved\":false,\"path\":\"c.rs\",\"line\":3,\"comments\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[{\"id\":\"c2\",\"author\":{\"login\":\"a\"},\"body\":\"early\",\"createdAt\":\"2026-12-15T09:00:00Z\",\"url\":\"u2\"},{\"id\":\"c3\",\"author\":{\"login\":\"b\"},\"body\":\"reply\",\"createdAt\":\"2026-12-15T13:00:00Z\",\"url\":\"u3\"}]}}",
+            "]}}}}"
+        ))
+        .unwrap();
+        let details = pr_details_from_view(GhPrDetailsWithComments {
+            number: 1,
+            head_sha: None,
+            title: String::new(),
+            body: String::new(),
+            author: GhAuthor {
+                login: String::new(),
+            },
+            review_decision: String::new(),
+            comments: Vec::new(),
+            reviews: Vec::new(),
+            created_at: String::new(),
+            commits: Vec::new(),
+            merged_at: String::new(),
+            merged_by: None,
+            merge_commit: String::new(),
+            base_ref: String::new(),
+            review_threads: page
+                .into_connection()
+                .unwrap()
+                .into_parts()
+                .2
+                .into_iter()
+                .map(|n| PendingThread::from_node(n).into_gh_review_thread())
+                .collect(),
+            review_threads_error: None,
+            review_threads_capped: false,
+        });
+        let ids: Vec<&str> = details
+            .review_threads
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["PRRT_early", "PRRT_late"]);
+        // Replies sort under their root by time.
+        assert_eq!(details.review_threads[0].comments[0].body, "early");
+        assert_eq!(details.review_threads[0].comments[1].body, "reply");
     }
 
     #[test]

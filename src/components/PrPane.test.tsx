@@ -2586,6 +2586,48 @@ describe("PrPane timeline", () => {
     ).toBeInTheDocument();
   });
 
+  it("says review threads couldn't load instead of showing an empty list as complete", () => {
+    const details: PrDetails = {
+      ...timelineDetails,
+      review_threads: [],
+      review_threads_error: "gh api graphql timed out",
+    };
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: { info: PR_INFO, details } }],
+      ]),
+      checksByWtId: new Map([["corral/hulling", [passCheck]]]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+    });
+    render(<PrPane wt={wt} />);
+    const timeline = within(screen.getByRole("region", { name: "Timeline" }));
+    expect(
+      timeline.getByText(/Couldn't load review threads/),
+    ).toBeInTheDocument();
+    expect(timeline.getByText(/gh api graphql timed out/)).toBeInTheDocument();
+  });
+
+  it("says when the review-thread list is only partial", () => {
+    const details: PrDetails = {
+      ...timelineDetails,
+      review_threads_capped: true,
+    };
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: { info: PR_INFO, details } }],
+      ]),
+      checksByWtId: new Map([["corral/hulling", [passCheck]]]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+    });
+    render(<PrPane wt={wt} />);
+    const timeline = within(screen.getByRole("region", { name: "Timeline" }));
+    expect(
+      timeline.getByText(
+        /Showing the first 1 review threads; there are more on GitHub/,
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("starts an unresolved thread open and an all-comments hand-off includes thread replies", () => {
     const details: PrDetails = {
       ...timelineDetails,

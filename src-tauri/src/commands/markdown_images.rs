@@ -6,9 +6,9 @@
 //! the webview either 404s (no `gh` auth), is blocked by the host's headers,
 //! or is unreachable for a third-party host. The renderer rewrites every
 //! remote `<img src>` to a `data:` URL fetched here instead:
-//! [`corral_core::markdown_images`] does the fetching (GitHub-hosted URLs via
+//! [`corral_core::markdown_images`] does the fetching (GitHub attachments via
 //! `gh api` for the user's auth, others with a plain GET), capped and
-//! type-sniffed, and cached in memory per URL.
+//! type-sniffed, and cached in memory per (scope, URL).
 //!
 //! `async` + `spawn_blocking` like every other network command
 //! (`commands::issues`, `commands::linear`): this shells out to `gh` or opens
@@ -26,15 +26,16 @@ pub async fn fetch_markdown_image(
     url: String,
     project: Option<String>,
 ) -> Result<corral_core::markdown_images::FetchedImage, String> {
-    if let Some(image) = corral_core::markdown_images::cached(&url) {
-        return Ok(image);
-    }
     tauri::async_runtime::spawn_blocking(move || {
+        // The cache key includes this dir for GitHub attachments (the fetch
+        // depends on that project's `gh` login), so a cached answer can only
+        // be reused by the same project. Resolving the dir is a cheap path
+        // build — no git/gh work.
         let dir = match project {
-            Some(project) => corral_core::config::repo_path(&project)?,
-            None => std::env::current_dir()?,
+            Some(project) => Some(corral_core::config::repo_path(&project)?),
+            None => None,
         };
-        corral_core::markdown_images::fetch_image(&dir, &url)
+        corral_core::markdown_images::fetch_image(dir.as_deref(), &url)
     })
     .await
     .map_err(|e| e.to_string())?

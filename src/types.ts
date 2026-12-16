@@ -334,6 +334,13 @@ export interface PrDetails {
    * placeholder and records stored before threads were read on their own
    * have none. */
   review_threads?: PrReviewThread[];
+  /** Why the review-thread read failed, when it did — so an empty
+   * `review_threads` reads as "couldn't load" rather than "no inline
+   * comments". Absent on a successful read. */
+  review_threads_error?: string;
+  /** True when the thread list stopped at the page cap and may be missing
+   * later threads. */
+  review_threads_capped?: boolean;
 }
 
 /** One commit on a PR (`gh pr view --json commits`). */

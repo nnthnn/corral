@@ -4,20 +4,23 @@
 //! The PR tab renders GitHub markdown (descriptions, review comments, bot
 //! bodies) that routinely embeds screenshots: `github.com/user-attachments/...`
 //! uploads, `private-user-images.githubusercontent.com/...` for private
-//! repos, `github.com/<owner>/<repo>/assets/...`, and `camo.githubusercontent.com`
-//! proxies. Most of those URLs either require the viewer's GitHub session
-//! (private repos) or are served with response headers that make the webview's
-//! direct `<img src>` load fail — and a third-party image host is equally
-//! unusable from inside the webview. So every remote image goes through here:
-//! GitHub-hosted URLs are fetched with `gh api` (which carries the user's
-//! `gh` auth, the same login `gh pr view` already uses), anything else with a
-//! plain `GET` through `ureq`.
+//! repos, and every other `http(s)` image a comment links to. Those URLs
+//! either require the viewer's GitHub session (private repos), are served
+//! with response headers that make the webview's direct `<img src>` load
+//! fail, or are a third-party host the webview can't hotlink.
+//!
+//! So every remote image goes through here: GitHub attachments are fetched
+//! with `gh api` (raw bytes, carrying the user's `gh` auth — the same login
+//! `gh pr view` already uses); everything else with a plain `GET` through
+//! `ureq`.
 //!
 //! Everything is size-capped and type-sniffed: an image is only returned when
 //! the first bytes look like one of the raster formats or SVG, so a URL that
 //! answers with an HTML login page is rejected rather than handed to the
-//! webview as a broken `data:` image. Results are cached per URL (bounded, so
-//! scrolling through large reviews doesn't grow memory without limit).
+//! webview as a broken `data:` image. Results are cached per `(scope, URL)`
+//! (bounded, so scrolling through large reviews doesn't grow memory without
+//! limit) — the scope is the project directory for GitHub attachments (the
+//! fetch depends on that project's `gh` login) and nothing for plain GETs.
 
 use std::io::Read as _;
 use std::path::Path;
@@ -58,17 +61,39 @@ fn cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, Fetche
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-/// The cached answer for `url`, if this process already fetched it.
-pub fn cached(url: &str) -> Option<FetchedImage> {
-    cache().lock().ok()?.get(url).cloned()
+/// What a cached image answer is keyed by. A GitHub-hosted image is fetched
+/// with the *project's* `gh` login, so the same URL can legitimately resolve
+/// differently for two projects (different accounts, or one with access to a
+/// private repo and one without). Non-GitHub images are a plain anonymous
+/// GET, so their key carries no project.
+pub fn cache_key(url: &str, dir: Option<&Path>) -> String {
+    if is_github_image_url(url) {
+        // `dir` is the project's repo directory; its identity is what
+        // selects the `gh` login. None (a preview with no worktree) runs `gh`
+        // from the app's cwd — its own scope.
+        match dir {
+            Some(path) => format!("gh:{}|{url}", path.display()),
+            None => format!("gh:cwd|{url}"),
+        }
+    } else {
+        format!("web|{url}")
+    }
+}
+
+/// The cached answer for `(url, dir)`, if this process already fetched it.
+pub fn cached(url: &str, dir: Option<&Path>) -> Option<FetchedImage> {
+    cache().lock().ok()?.get(&cache_key(url, dir)).cloned()
 }
 
 /// Fetch `url` (or return its cached copy) as a `data:`-ready image.
 ///
 /// `dir` is the worktree whose repo `gh api` runs in, so `gh` resolves the
-/// same host/account a `gh pr view` in that repo would.
-pub fn fetch_image(dir: &Path, url: &str) -> Result<FetchedImage> {
-    if let Some(image) = cached(url) {
+/// same host/account a `gh pr view` in that repo would. It is also part of
+/// the cache key for GitHub-hosted images (see [`cache_key`]); `None` fetches
+/// without a project context (non-GitHub URLs still work, GitHub ones run
+/// `gh` from the app's cwd).
+pub fn fetch_image(dir: Option<&Path>, url: &str) -> Result<FetchedImage> {
+    if let Some(image) = cached(url, dir) {
         return Ok(image);
     }
     let (bytes, header_mime): (Vec<u8>, Option<String>) = if is_github_image_url(url) {
@@ -96,15 +121,23 @@ pub fn fetch_image(dir: &Path, url: &str) -> Result<FetchedImage> {
         if cache.len() >= CACHE_CAP {
             cache.clear();
         }
-        cache.insert(url.to_string(), image.clone());
+        cache.insert(cache_key(url, dir), image.clone());
     }
     Ok(image)
 }
 
-/// Whether `url` is a GitHub-hosted image worth asking `gh api` for. Scoped
-/// to the hosts GitHub serves user/repo images from; every other host goes
-/// through a plain `ureq` GET (no reason to hand a third-party URL to `gh`,
-/// which would also refuse hosts outside its configured API endpoints).
+/// Whether `url` is a GitHub attachment that needs `gh api` (the user's
+/// GitHub session) to fetch. Covers the URLs github.com embeds in PR bodies
+/// and review comments: `github.com/user-attachments/...` uploads and
+/// `private-user-images.githubusercontent.com/...` for private repos. Both
+/// work as literal `gh api` endpoints (verified for user-attachments).
+///
+/// Everything else — public `raw.githubusercontent.com`, `camo`, repo
+/// `/assets/` pages, third-party hosts — goes through the plain `ureq` GET:
+/// those are public URLs that don't need a GitHub session, and handing a
+/// non-GitHub web URL to `gh api` would fail (it only speaks api.github.com /
+/// its configured hostnames). A `403`/`404` from the public GET just leaves
+/// the original `<img>` in place.
 pub fn is_github_image_url(url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url) else {
         return false;
@@ -117,20 +150,9 @@ pub fn is_github_image_url(url: &str) -> bool {
     };
     let host = host.to_ascii_lowercase();
     match host.as_str() {
-        "github.com" | "www.github.com" => {
-            let path = parsed.path();
-            path.starts_with("/user-attachments/")
-                || path.contains("/assets/")
-                || path.starts_with("/screenshot")
-        }
-        "private-user-images.githubusercontent.com"
-        | "user-images.githubusercontent.com"
-        | "objects.githubusercontent.com"
-        | "camo.githubusercontent.com"
-        | "raw.githubusercontent.com"
-        | "github.com.cnpmjs.org"
-        | "ghproxy.com" => true,
-        _ => host.ends_with(".githubusercontent.com"),
+        "github.com" | "www.github.com" => parsed.path().starts_with("/user-attachments/"),
+        "private-user-images.githubusercontent.com" => true,
+        _ => false,
     }
 }
 
@@ -183,13 +205,23 @@ pub fn sniff_image_mime(bytes: &[u8], content_type: Option<&str>) -> Option<Stri
     Some(ct)
 }
 
-fn fetch_github_image(dir: &Path, url: &str) -> Result<(Vec<u8>, Option<String>)> {
+/// `gh api`'s raw stdout for `url` — the bytes are returned untouched (a
+/// PNG/JPEG is not UTF-8; decoding it with `from_utf8_lossy` would replace
+/// every high byte with U+FFFD and corrupt the image). `dir` is the project's
+/// repo so `gh` picks the same account/login a `gh pr view` there would.
+pub fn gh_api_bytes(dir: &Path, url: &str) -> Result<Vec<u8>> {
+    let (bytes, _) = crate::github::run_bounded_bytes(dir, &["api", url])
+        .map_err(|err| err.into_error("gh api"))?;
+    Ok(bytes)
+}
+
+fn fetch_github_image(dir: Option<&Path>, url: &str) -> Result<(Vec<u8>, Option<String>)> {
     // `gh api` writes the raw response body to stdout for binary endpoints
-    // (verified against a GitHub user-attachment PNG), so nothing has to be
-    // split out of headers here — the type sniff reads the bytes themselves.
-    let (stdout, _) =
-        crate::github::run_bounded(dir, &["api", url]).map_err(|err| err.into_error("gh api"))?;
-    Ok((stdout.into_bytes(), None))
+    // (verified against a GitHub user-attachment PNG). `gh_api_bytes` uses
+    // the byte-oriented runner, not `run_bounded`'s lossy UTF-8 decode — the
+    // type sniff then reads the bytes themselves.
+    let dir = dir.unwrap_or_else(|| Path::new("."));
+    Ok((gh_api_bytes(dir, url)?, None))
 }
 
 fn fetch_remote_image(url: &str) -> Result<(Vec<u8>, Option<String>)> {
@@ -244,13 +276,14 @@ mod tests {
         assert!(is_github_image_url(
             "https://private-user-images.githubusercontent.com/123/456.png"
         ));
-        assert!(is_github_image_url(
+        // Public URLs that don't need `gh`'s session go through the plain GET.
+        assert!(!is_github_image_url(
             "https://github.com/o/r/assets/images/logo.png"
         ));
-        assert!(is_github_image_url(
+        assert!(!is_github_image_url(
             "https://camo.githubusercontent.com/abc/687474703a2f2f"
         ));
-        assert!(is_github_image_url(
+        assert!(!is_github_image_url(
             "https://raw.githubusercontent.com/o/r/main/a.png"
         ));
         assert!(!is_github_image_url("https://example.com/a.png"));
@@ -259,6 +292,33 @@ mod tests {
             "http://github.com/user-attachments/assets/x"
         ));
         assert!(!is_github_image_url("not a url"));
+    }
+
+    #[test]
+    fn cache_keys_scope_github_images_by_project_but_not_plain_gets() {
+        let proj_a = Path::new("/work/a");
+        let proj_b = Path::new("/work/b");
+        let attachment = "https://github.com/user-attachments/assets/x";
+        assert_ne!(
+            cache_key(attachment, Some(proj_a)),
+            cache_key(attachment, Some(proj_b))
+        );
+        assert_ne!(
+            cache_key(attachment, Some(proj_a)),
+            cache_key(attachment, None)
+        );
+        assert_eq!(
+            cache_key(attachment, Some(proj_a)),
+            cache_key(attachment, Some(proj_a))
+        );
+        // A plain GET doesn't depend on the project's login.
+        let external = "https://example.com/a.png";
+        assert_eq!(
+            cache_key(external, Some(proj_a)),
+            cache_key(external, Some(proj_b))
+        );
+        assert_eq!(cache_key(external, Some(proj_a)), cache_key(external, None));
+        assert_eq!(cache_key(external, None), format!("web|{external}"));
     }
 
     #[test]
