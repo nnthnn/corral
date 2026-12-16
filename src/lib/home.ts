@@ -35,6 +35,8 @@ export interface HomeItem {
   /** Running only: the agent is waiting, but you've already seen it. */
   seenWaiting: boolean;
   prMark: RowPrMark | null;
+  /** The PR's checks, for "2 of 5 checks failed". */
+  checks: ChecksSummary | null;
   /** `worktreeMarks`' exit label ("Agent exited (1)"). */
   exitLabel?: string;
   /** Last commit time (unix seconds), for order and age. */
@@ -107,10 +109,11 @@ export function homeSections(s: HomeState): HomeSections {
   for (const wt of s.worktrees) {
     const id = wtId(wt);
     const session = sessionStatus(s as AppState, id);
+    const checks = checksFor(s, wt);
     const marks = worktreeMarks({
       wt,
       prInfo: resolvePr(wt, s.prByWtId).info,
-      checks: checksFor(s, wt),
+      checks,
       justMerged: s.justMergedIds.has(id),
       session,
     });
@@ -130,6 +133,7 @@ export function homeSections(s: HomeState): HomeSections {
       reasons: NEED_ORDER.filter((r) => has[r]),
       seenWaiting: marks.agent === "waiting" && !has.waiting,
       prMark: marks.prMark,
+      checks,
       lastActive: wt.status?.last_commit_time ?? 0,
       summary: raw ? summarizeText(raw) : null,
     };

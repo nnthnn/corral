@@ -129,6 +129,51 @@ describe("Home", () => {
     );
   });
 
+  it("words failed checks by whether the label already says so", () => {
+    const pr = (number: number) => ({
+      pr_state: {
+        number,
+        url: "",
+        state: "open" as const,
+        is_draft: false,
+        version: "abc",
+        review_decision: "",
+      },
+      pr_checks: { total: 5, pending: 0, failed: 2 },
+    });
+    useStore.setState({
+      projects: ["corral"],
+      worktrees: [wt("failing", pr(7)), wt("asks", pr(8))],
+      sessions: new Map([
+        [
+          "corral/asks",
+          {
+            id: "corral/asks",
+            project: "corral",
+            feature: "asks",
+            running: true,
+            exit_code: null,
+            killed: false,
+            waiting: true,
+            last_summary: "Retry the flaky test?",
+          },
+        ],
+      ]),
+    });
+    render(<Home />);
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    // Lead reason: the label says "Checks failed", the line adds the count.
+    expect(
+      within(needs).getByRole("button", { name: /failing/ }),
+    ).toHaveTextContent("Checks failed2 of 5 failed on PR #7");
+    // Second reason: the label says "Waiting", so the line says it all.
+    expect(
+      within(needs).getByRole("button", { name: /asks/ }),
+    ).toHaveTextContent(
+      "Waiting“Retry the flaky test?” · 2 of 5 checks failed on PR #8",
+    );
+  });
+
   it("says when nothing needs you", () => {
     useStore.setState({ projects: ["corral"], worktrees: [wt("quiet")] });
     render(<Home />);

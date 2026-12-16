@@ -209,10 +209,22 @@ function ItemRow({
   );
 }
 
-const REASON_TEXT: Record<NeedReason, (item: HomeItem) => string> = {
+/** A reason's part of the row's second line. `lead` is whether it's the
+ * row's first reason, which the label beside the name already states
+ * ("Checks failed"), so its line needn't say it again. */
+const REASON_TEXT: Record<
+  NeedReason,
+  (item: HomeItem, lead: boolean) => string
+> = {
   waiting: () => "Waiting for you",
   exited: (item) => `Agent ${item.exitLabel ?? "exited"}`,
-  checks: (item) => `On PR #${item.prMark?.number}`,
+  checks: (item, lead) => {
+    const pr = `PR #${item.prMark?.number}`;
+    const c = item.checks;
+    const count = c ? `${c.failed} of ${c.total}` : null;
+    if (lead) return count ? `${count} failed on ${pr}` : `On ${pr}`;
+    return count ? `${count} checks failed on ${pr}` : `Checks failed on ${pr}`;
+  },
   conflict: () => "Would conflict with its base branch",
   broken: () => "Its folder isn't a working git worktree",
 };
@@ -240,7 +252,7 @@ function NeedRow({ item }: { item: HomeItem }) {
   const parts = [first, ...rest].map((r) =>
     r === "waiting" && item.summary
       ? `“${item.summary}”`
-      : REASON_TEXT[r](item),
+      : REASON_TEXT[r](item, r === first),
   );
   const line = parts.join(" · ");
   return (
