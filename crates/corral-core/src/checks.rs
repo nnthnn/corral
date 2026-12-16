@@ -99,7 +99,8 @@ pub fn checks_from_json(json: &str) -> Result<Vec<CheckRun>> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrComment {
     /// Stable identity for the frontend's list key: the issue comment's URL,
-    /// or `review:<id>` for a review (`gh` exposes no per-review URL).
+    /// `review:<id>` for a review (`gh` exposes no per-review URL), or `rc:<
+    /// database id>` for one inline review comment.
     pub id: String,
     pub author: String,
     pub body: String,
@@ -114,8 +115,44 @@ pub struct PrComment {
     pub review_state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<PrCommentLocation>,
+    /// Replies in a review thread after its root comment — the rest of the
+    /// conversation GitHub shows when a review thread is expanded. An issue
+    /// comment has none. `#[serde(default)]` so a record written before this
+    /// field existed still reads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub inline_comments: Vec<PrComment>,
+    pub replies: Vec<PrComment>,
+    /// Whether GitHub reports this thread as resolved. Only meaningful for an
+    /// inline review thread's root comment; an issue comment is never
+    /// "resolved".
+    #[serde(default)]
+    pub resolved: bool,
+    /// Whether GitHub's resolver is known (i.e. this is a review thread, even
+    /// when not resolved). An issue comment leaves this `false`.
+    #[serde(default)]
+    pub is_thread: bool,
+}
+
+/// One review thread as GitHub's GraphQL API reports it — the unit github.com
+/// shows as a collapsible conversation box (file + line header, the root
+/// comment, its replies, and a resolved badge).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrReviewThread {
+    /// GraphQL node id of the thread.
+    pub id: String,
+    pub resolved: bool,
+    pub path: String,
+    pub line: Option<u64>,
+    pub original_line: Option<u64>,
+    #[serde(default)]
+    pub outdated: bool,
+    #[serde(default)]
+    pub base_side: bool,
+    /// Reviewer who marked the thread resolved, if any.
+    #[serde(default)]
+    pub resolved_by: Option<String>,
+    /// Root comment, then replies oldest first. A thread always has at least
+    /// this one comment.
+    pub comments: Vec<PrComment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,10 +250,43 @@ pub struct PrDetails {
     /// didn't report one. Names the destination in "Merged into main".
     #[serde(default)]
     pub base_ref: String,
+    /// Inline review threads, grouped the way github.com shows them: one
+    /// conversation per file+line, root comment and its replies together,
+    /// resolved threads kept with their resolved state. Read from the
+    /// PR's GraphQL `reviewThreads` connection. Empty when the PR has no
+    /// inline comments (or the read didn't ask for them); `#[serde(default)]`
+    /// so a details record written before this field existed still reads.
+    #[serde(default)]
+    pub review_threads: Vec<PrReviewThread>,
+}
+
+impl PrDetails {
+    /// Every inline review comment across `review_threads`, flat and oldest
+    /// first — the list `corral review`-style hand-offs (Add to chat) and
+    /// comment counts read. Each carries its file/line location, so a reply
+    /// is attributed to the same line as its thread's root.
+    pub fn inline_comments(&self) -> Vec<&PrComment> {
+        let mut all: Vec<&PrComment> = self
+            .review_threads
+            .iter()
+            .flat_map(|t| t.comments.iter())
+            .collect();
+        all.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        all
+    }
 }
 
 #[derive(Deserialize)]
 pub(crate) struct GhAuthor {
+    pub(crate) login: String,
+}
+
+/// A `{ login }` object in a GraphQL answer (`resolvedBy: { login }`, a
+/// comment's `author`), nullable — a deleted account or an unattributed
+/// comment comes back as `null`.
+#[derive(Deserialize)]
+pub(crate) struct GhLogin {
+    #[serde(default)]
     pub(crate) login: String,
 }
 
@@ -240,6 +310,138 @@ pub(crate) struct GhComment {
     #[serde(rename = "createdAt")]
     created_at: String,
     url: String,
+}
+
+/// One node of `gh api graphql`'s `reviewThreads { nodes { … } }` connection.
+#[derive(Deserialize)]
+pub(crate) struct GhThreadNode {
+    pub(crate) id: String,
+    #[serde(rename = "isResolved")]
+    is_resolved: bool,
+    #[serde(rename = "isOutdated", default)]
+    is_outdated: bool,
+    #[serde(rename = "path", default)]
+    path: String,
+    #[serde(rename = "line", default)]
+    line: Option<u64>,
+    #[serde(rename = "originalLine", default)]
+    original_line: Option<u64>,
+    #[serde(rename = "diffSide", default)]
+    diff_side: Option<String>,
+    #[serde(rename = "resolvedBy", default)]
+    resolved_by: Option<GhLogin>,
+    #[serde(default)]
+    comments: GhThreadComments,
+}
+
+/// One review thread as `gh api graphql` returns it (the PR's `reviewThreads`
+/// connection). Parsed in `pr.rs` and mapped to [`PrReviewThread`].
+pub(crate) struct GhReviewThread {
+    pub(crate) id: String,
+    pub(crate) is_resolved: bool,
+    pub(crate) path: String,
+    pub(crate) line: Option<u64>,
+    pub(crate) original_line: Option<u64>,
+    pub(crate) is_outdated: bool,
+    pub(crate) diff_side: Option<String>,
+    pub(crate) resolved_by: Option<String>,
+    pub(crate) comments: Vec<PrReviewThreadComment>,
+}
+
+/// A paginated comment connection (`comments(first: 100)`).
+#[derive(Default, Deserialize)]
+pub(crate) struct GhThreadComments {
+    #[serde(rename = "pageInfo", default)]
+    page_info: GhPageInfo,
+    #[serde(rename = "nodes", default)]
+    nodes: Vec<GhThreadCommentNode>,
+}
+
+impl GhThreadComments {
+    pub(crate) fn merge(&mut self, mut next: GhThreadComments) {
+        self.page_info = next.page_info;
+        self.nodes.append(&mut next.nodes);
+    }
+
+    pub(crate) fn has_next_page(&self) -> bool {
+        self.page_info.has_next_page
+    }
+
+    pub(crate) fn end_cursor(&self) -> Option<&str> {
+        self.page_info.end_cursor.as_deref()
+    }
+
+    pub(crate) fn into_parts(self) -> (bool, Vec<GhThreadCommentNode>) {
+        (self.page_info.has_next_page, self.nodes)
+    }
+}
+
+/// A cursor-paginated connection (`reviewThreads(first: N, after: …)`).
+#[derive(Deserialize)]
+pub(crate) struct GhThreadConnection {
+    #[serde(rename = "pageInfo", default)]
+    pub(crate) page_info: GhPageInfo,
+    #[serde(rename = "nodes", default)]
+    nodes: Vec<GhThreadNode>,
+}
+
+/// The shape of the `reviewThreads` page query's `data` envelope:
+/// `{ repository: { pullRequest: { reviewThreads: {…} } } }`.
+#[derive(Deserialize)]
+pub(crate) struct GhThreadsPage {
+    pub(crate) repository: Option<GhThreadsRepo>,
+}
+
+impl GhThreadsPage {
+    /// The `reviewThreads` connection from a parsed page, or `None` when the
+    /// repository / PR / connection is missing (a closed or deleted PR).
+    pub(crate) fn into_connection(self) -> Option<GhThreadConnection> {
+        Some(self.repository?.pull_request?.review_threads)
+    }
+}
+
+impl GhThreadConnection {
+    pub(crate) fn into_parts(self) -> (bool, Option<String>, Vec<GhThreadNode>) {
+        (
+            self.page_info.has_next_page,
+            self.page_info.end_cursor,
+            self.nodes,
+        )
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct GhThreadsRepo {
+    #[serde(rename = "pullRequest")]
+    pub(crate) pull_request: Option<GhThreadsPullRequest>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct GhThreadsPullRequest {
+    #[serde(rename = "reviewThreads")]
+    pub(crate) review_threads: GhThreadConnection,
+}
+
+#[derive(Default, Deserialize)]
+pub(crate) struct GhPageInfo {
+    #[serde(rename = "hasNextPage", default)]
+    pub(crate) has_next_page: bool,
+    #[serde(rename = "endCursor", default)]
+    pub(crate) end_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct GhThreadCommentNode {
+    #[serde(default)]
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) author: Option<GhLogin>,
+    #[serde(default)]
+    pub(crate) body: String,
+    #[serde(rename = "createdAt", default)]
+    pub(crate) created_at: String,
+    #[serde(default)]
+    pub(crate) url: String,
 }
 
 /// One entry of `gh pr view --json commits`.
@@ -301,6 +503,9 @@ pub(crate) struct GhPrDetailsWithComments {
     pub merged_by: Option<String>,
     pub merge_commit: String,
     pub base_ref: String,
+    /// Defaults to empty for the status-only placeholder, where nothing asked
+    /// for threads.
+    pub review_threads: Vec<GhReviewThread>,
 }
 
 /// Maps the metadata fields of `gh pr view --json
@@ -324,6 +529,10 @@ pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
             submitted_at: r.submitted_at.clone(),
         })
         .collect();
+    // Inline review threads are their own list on the details (see
+    // `PrReviewThread`), not comments: a review's thread replies are a
+    // conversation with its own resolved state, not extra text on the
+    // review body.
     let mut comments: Vec<PrComment> = raw
         .comments
         .into_iter()
@@ -335,7 +544,9 @@ pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
             url: c.url,
             review_state: String::new(),
             location: None,
-            inline_comments: Vec::new(),
+            replies: Vec::new(),
+            resolved: false,
+            is_thread: false,
         })
         .collect();
     comments.extend(
@@ -350,7 +561,9 @@ pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
                 url: String::new(),
                 review_state: r.state,
                 location: None,
-                inline_comments: Vec::new(),
+                replies: Vec::new(),
+                resolved: false,
+                is_thread: false,
             }),
     );
     // Both timestamp fields are ISO 8601 UTC (`...Z`), so lexicographic order
@@ -380,6 +593,26 @@ pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
     // `gh` lists them in branch order already; sorted anyway so the timeline
     // never depends on that.
     commits.sort_by(|a, b| a.committed_at.cmp(&b.committed_at));
+    let mut review_threads: Vec<PrReviewThread> = raw
+        .review_threads
+        .into_iter()
+        .map(PrReviewThread::from)
+        .collect();
+    for thread in &mut review_threads {
+        thread
+            .comments
+            .sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    }
+    // Oldest thread first — a thread's position in the conversation follows
+    // its root comment, the same way issue comments and reviews are ordered.
+    review_threads.sort_by(|a, b| {
+        let at = |t: &PrReviewThread| {
+            t.comments
+                .first()
+                .map_or(String::new(), |c| c.created_at.clone())
+        };
+        at(a).cmp(&at(b)).then_with(|| a.id.cmp(&b.id))
+    });
     PrDetails {
         number: raw.number,
         head_sha: raw.head_sha,
@@ -395,6 +628,127 @@ pub(crate) fn pr_details_from_view(raw: GhPrDetailsWithComments) -> PrDetails {
         merged_by: raw.merged_by,
         merge_commit: raw.merge_commit,
         base_ref: raw.base_ref,
+        review_threads,
+    }
+}
+
+impl PrComment {
+    /// One entry from `gh api graphql`'s `reviewThreads` connection: carries
+    /// its thread's file/line location so every comment (root or reply) is
+    /// attributable in a flat list.
+    pub(crate) fn from_thread_comment(
+        c: PrReviewThreadComment,
+        path: &str,
+        line: Option<u64>,
+        base_side: bool,
+        outdated: bool,
+    ) -> PrComment {
+        PrComment {
+            id: c.id,
+            author: c.author,
+            body: c.body,
+            created_at: c.created_at,
+            url: c.url,
+            review_state: String::new(),
+            location: Some(PrCommentLocation {
+                path: path.to_string(),
+                line,
+                base_side,
+                outdated,
+            }),
+            replies: Vec::new(),
+            resolved: false,
+            is_thread: true,
+        }
+    }
+}
+
+pub(crate) struct PrReviewThreadComment {
+    pub(crate) id: String,
+    pub(crate) author: String,
+    pub(crate) body: String,
+    pub(crate) created_at: String,
+    pub(crate) url: String,
+}
+
+/// A thread node while its comments may still be paged: keeps the comment
+/// connection (not just the first page's nodes) so a follow-up page can be
+/// appended before mapping to [`PrReviewThread`].
+pub(crate) struct PendingThread {
+    node: GhThreadNode,
+    pub(crate) comments: GhThreadComments,
+}
+
+impl PendingThread {
+    pub(crate) fn from_node(mut node: GhThreadNode) -> Self {
+        let comments = std::mem::take(&mut node.comments);
+        Self { node, comments }
+    }
+
+    pub(crate) fn thread_id(&self) -> &str {
+        &self.node.id
+    }
+
+    pub(crate) fn into_review_thread(self) -> PrReviewThread {
+        let node = self.node;
+        let (_, nodes) = self.comments.into_parts();
+        PrReviewThread::from(GhReviewThread {
+            id: node.id,
+            is_resolved: node.is_resolved,
+            path: node.path,
+            line: node.line,
+            original_line: node.original_line,
+            is_outdated: node.is_outdated,
+            diff_side: node.diff_side,
+            resolved_by: node.resolved_by.map(|r| r.login),
+            comments: nodes
+                .into_iter()
+                .map(|c| PrReviewThreadComment {
+                    id: c.id,
+                    author: c.author.map_or_else(String::new, |a| a.login),
+                    body: c.body,
+                    created_at: c.created_at,
+                    url: c.url,
+                })
+                .collect(),
+        })
+    }
+}
+
+/// The `data` half of the follow-up comments query:
+/// `{ node: { ... on PullRequestReviewThread { comments } } }`.
+#[derive(Deserialize)]
+pub(crate) struct NodeThreadCommentsData {
+    #[serde(default)]
+    pub(crate) node: Option<NodeThreadCommentsNode>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct NodeThreadCommentsNode {
+    #[serde(default)]
+    pub(crate) comments: GhThreadComments,
+}
+
+impl From<GhReviewThread> for PrReviewThread {
+    fn from(raw: GhReviewThread) -> Self {
+        let line = raw.line.or(raw.original_line);
+        let base_side = raw.diff_side.as_deref() == Some("LEFT");
+        let comments: Vec<PrComment> = raw
+            .comments
+            .into_iter()
+            .map(|c| PrComment::from_thread_comment(c, &raw.path, line, base_side, raw.is_outdated))
+            .collect();
+        PrReviewThread {
+            id: raw.id,
+            resolved: raw.is_resolved,
+            path: raw.path,
+            line,
+            original_line: raw.original_line,
+            outdated: raw.is_outdated,
+            base_side,
+            resolved_by: raw.resolved_by,
+            comments,
+        }
     }
 }
 
@@ -793,5 +1147,99 @@ mod tests {
                 "{text:?} must be classified instead"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod thread_tests {
+    use super::*;
+
+    fn thread_node(json: &str) -> GhThreadNode {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn parses_a_graphql_thread_with_replies_and_resolved_state() {
+        let json = concat!(
+            "{",
+            "\"id\":\"PRRT_1\",",
+            "\"isResolved\":true,",
+            "\"isOutdated\":false,",
+            "\"path\":\"frontend/src/main/contexts/app-context.tsx\",",
+            "\"line\":267,",
+            "\"originalLine\":267,",
+            "\"diffSide\":\"RIGHT\",",
+            "\"resolvedBy\":{\"login\":\"mrunia\"},",
+            "\"comments\":{",
+            "\"pageInfo\":{\"hasNextPage\":false,\"endCursor\":null},",
+            "\"nodes\":[",
+            "{\"id\":\"PRRC_1\",\"author\":{\"login\":\"cursor\"},\"body\":\"Finding body\",\"createdAt\":\"2026-12-15T21:41:37Z\",\"url\":\"https://x/1\"},",
+            "{\"id\":\"PRRC_2\",\"author\":{\"login\":\"mrunia\"},\"body\":\"fine?\",\"createdAt\":\"2026-12-16T16:40:29Z\",\"url\":\"https://x/2\"}",
+            "]}}"
+        );
+        let node = thread_node(json);
+        let pending = PendingThread::from_node(node);
+        assert!(!pending.comments.has_next_page());
+        assert_eq!(pending.thread_id(), "PRRT_1");
+        assert_eq!(pending.comments.end_cursor(), None);
+        let thread = pending.into_review_thread();
+        assert!(thread.resolved);
+        assert!(!thread.outdated);
+        assert_eq!(thread.path, "frontend/src/main/contexts/app-context.tsx");
+        assert_eq!(thread.line, Some(267));
+        assert_eq!(thread.resolved_by.as_deref(), Some("mrunia"));
+        assert!(!thread.base_side);
+        assert_eq!(thread.comments.len(), 2);
+        assert_eq!(thread.comments[0].id, "PRRC_1");
+        assert_eq!(thread.comments[0].author, "cursor");
+        assert_eq!(thread.comments[0].body, "Finding body");
+        assert_eq!(
+            thread.comments[0].location.as_ref().unwrap().path,
+            "frontend/src/main/contexts/app-context.tsx"
+        );
+        assert_eq!(thread.comments[1].author, "mrunia");
+        assert!(thread.comments[1].is_thread);
+    }
+
+    #[test]
+    fn a_thread_on_the_base_side_or_outdated_carries_that_location() {
+        let json = concat!(
+            "{\"id\":\"PRRT_2\",\"isResolved\":false,\"isOutdated\":true,",
+            "\"path\":\"a.rs\",\"line\":null,\"originalLine\":12,\"diffSide\":\"LEFT\",",
+            "\"resolvedBy\":null,",
+            "\"comments\":{\"pageInfo\":{\"hasNextPage\":false,\"endCursor\":null},",
+            "\"nodes\":[{\"id\":\"PRRC_3\",\"author\":null,\"body\":\"x\",\"createdAt\":\"2026-12-15T00:00:00Z\",\"url\":\"u\"}]}}"
+        );
+        let thread = PendingThread::from_node(thread_node(json)).into_review_thread();
+        assert!(!thread.resolved);
+        assert!(thread.outdated);
+        assert!(thread.base_side);
+        assert_eq!(thread.line, Some(12));
+        assert_eq!(thread.line, thread.original_line);
+        let location = thread.comments[0].location.as_ref().unwrap();
+        assert_eq!(location.line, Some(12));
+        assert!(location.outdated);
+        assert!(location.base_side);
+        assert_eq!(thread.comments[0].author, ""); // deleted account
+    }
+
+    #[test]
+    fn a_thread_longer_than_one_comments_page_reports_them() {
+        let json = concat!(
+            "{\"id\":\"PRRT_3\",\"isResolved\":false,\"isOutdated\":false,\"path\":\"a.rs\",\"line\":1,",
+            "\"comments\":{\"pageInfo\":{\"hasNextPage\":true,\"endCursor\":\"Y3Vyc29yOjE\"},",
+            "\"nodes\":[{\"id\":\"PRRC_1\",\"author\":{\"login\":\"a\"},\"body\":\"one\",\"createdAt\":\"2026-12-15T00:00:00Z\",\"url\":\"u1\"}]}}"
+        );
+        let mut pending = PendingThread::from_node(thread_node(json));
+        assert!(pending.comments.has_next_page());
+        assert_eq!(pending.comments.end_cursor(), Some("Y3Vyc29yOjE"));
+        let more: GhThreadComments = serde_json::from_str(concat!(
+            "{\"pageInfo\":{\"hasNextPage\":false,\"endCursor\":null},",
+            "\"nodes\":[{\"id\":\"PRRC_2\",\"author\":{\"login\":\"b\"},\"body\":\"two\",\"createdAt\":\"2026-12-15T00:01:00Z\",\"url\":\"u2\"}]}"
+        )).unwrap();
+        pending.comments.merge(more);
+        let thread = pending.into_review_thread();
+        assert_eq!(thread.comments.len(), 2);
+        assert_eq!(thread.comments[1].id, "PRRC_2");
     }
 }

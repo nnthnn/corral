@@ -173,4 +173,69 @@ describe("buildPrTimeline", () => {
       ),
     ).toEqual(["opened"]);
   });
+
+  it("puts each review thread on the timeline by its root comment, not inside a review", () => {
+    const items = buildPrTimeline(
+      details({
+        comments: [
+          comment("review:bot", "2026-12-12T11:00:00Z", {
+            author: "cursor",
+            body: "found 2 issues",
+            review_state: "COMMENTED",
+          }),
+        ],
+        review_threads: [
+          {
+            id: "PRRT_1",
+            resolved: true,
+            path: "a.ts",
+            line: 3,
+            comments: [
+              {
+                ...comment("PRRC_1", "2026-12-12T11:00:00Z", {
+                  author: "cursor",
+                  body: "finding 1",
+                }),
+                location: { path: "a.ts", line: 3 },
+              },
+              {
+                ...comment("PRRC_2", "2026-12-12T11:05:00Z", {
+                  author: "mrunia",
+                  body: "fine",
+                }),
+                location: { path: "a.ts", line: 3 },
+              },
+            ],
+          },
+          {
+            id: "PRRT_2",
+            resolved: false,
+            path: "b.ts",
+            line: 9,
+            comments: [
+              {
+                ...comment("PRRC_3", "2026-12-12T12:00:00Z", {
+                  author: "cursor",
+                  body: "finding 2",
+                }),
+                location: { path: "b.ts", line: 9 },
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(items.map((i) => i.kind)).toEqual([
+      "opened",
+      "comment",
+      "thread",
+      "thread",
+    ]);
+    const [first, second] = items.filter((i) => i.kind === "thread");
+    expect(first.kind === "thread" && first.thread.id).toBe("PRRT_1");
+    expect(second.kind === "thread" && second.thread.id).toBe("PRRT_2");
+    // A thread's position follows its root comment's time, so the reply at
+    // 11:05 doesn't move it after the 12:00 thread.
+    expect(first.at).toBe("2026-12-12T11:00:00Z");
+  });
 });

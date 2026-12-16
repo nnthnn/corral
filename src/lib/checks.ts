@@ -4,6 +4,7 @@ import type {
   ChecksSummary,
   MergePrResult,
   PrComment,
+  PrReviewThread,
   Worktree,
 } from "../types";
 import { wtId } from "../utils";
@@ -310,11 +311,24 @@ export async function addCommentsToChat(
   wt: Worktree,
   comments: PrComment[],
 ): Promise<void> {
-  const feedback = comments.flatMap((comment) =>
-    comment.inline_comments?.length
-      ? [...(comment.body.trim() ? [comment] : []), ...comment.inline_comments]
-      : [comment],
-  );
+  await addFeedbackToChat(wt, comments);
+}
+
+/** Everything an inline review thread says — its root finding and every
+ * reply — flattened in the order `addCommentsToChat` expects (each with its
+ * file/line location), so "Add to chat" on a thread hands the agent the same
+ * conversation the pane shows. */
+export function reviewThreadComments(thread: PrReviewThread): PrComment[] {
+  return thread.comments;
+}
+
+/** Switches to the Agent tab and pastes/submits an arbitrary list of PR
+ * comments (issue comments, review bodies, inline findings) — the shared
+ * hand-off behind `addCommentsToChat` and a thread's own "Add to chat". */
+export async function addFeedbackToChat(
+  wt: Worktree,
+  feedback: PrComment[],
+): Promise<void> {
   if (feedback.length === 0) return;
   const body = (comment: PrComment) =>
     comment.location

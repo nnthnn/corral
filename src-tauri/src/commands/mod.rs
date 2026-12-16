@@ -1,6 +1,7 @@
 pub mod fonts;
 pub mod issues;
 pub mod linear;
+pub mod markdown_images;
 pub mod project_settings;
 pub mod projects;
 pub mod provision;

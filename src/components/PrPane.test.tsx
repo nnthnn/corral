@@ -2370,7 +2370,15 @@ describe("PrPane timeline", () => {
         created_at: "2026-07-15T02:00:00Z",
         url: "",
         review_state: "CHANGES_REQUESTED",
-        inline_comments: [
+      },
+    ],
+    review_threads: [
+      {
+        id: "PRRT_1",
+        resolved: false,
+        path: "src/a.tsx",
+        line: 12,
+        comments: [
           {
             id: "rc1",
             author: "sarah",
@@ -2426,19 +2434,210 @@ describe("PrPane timeline", () => {
     expect(within(timeline).getByText(/on 9c0e7d2$/)).toBeInTheDocument();
   });
 
-  it("shows a review's inline comments as rows in its card, not nested cards", () => {
+  it("shows a review's body as a card and its inline finding as its own thread, not nested", () => {
     const timeline = within(renderTimeline());
     const card = timeline.getByText("Two small things.").closest("article");
     expect(card).not.toBeNull();
+    // The inline finding is not inside the review card.
     expect(
-      within(card as HTMLElement).getByText("Hoist the icon."),
-    ).toBeTruthy();
-    expect(card?.querySelectorAll("article")).toHaveLength(0);
-    // One "Add to chat" per card, handing over the whole review.
+      within(card as HTMLElement).queryByText("Hoist the icon."),
+    ).toBeNull();
+    // It has a thread card of its own: file/line header, root comment, and
+    // its own "Add to chat" handing over the thread's conversation.
+    const thread = timeline
+      .getByText("Hoist the icon.")
+      .closest("article") as HTMLElement;
+    expect(thread).not.toBeNull();
+    expect(thread).not.toBe(card);
+    expect(within(thread).getByText("src/a.tsx:12")).toBeInTheDocument();
+    expect(within(thread).getByText("Open")).toBeInTheDocument();
+    fireEvent.click(within(thread).getByText("Add to chat"));
+    expect(checks.addCommentsToChat).toHaveBeenCalledWith(wt, [
+      timelineDetails.review_threads?.[0].comments[0],
+    ]);
+    // The review card's own button still hands over just the review.
     fireEvent.click(within(card as HTMLElement).getByText("Add to chat"));
     expect(checks.addCommentsToChat).toHaveBeenCalledWith(wt, [
       timelineDetails.comments[0],
     ]);
+  });
+
+  it("shows a Bugbot-style review as a summary card plus one resolved, collapsible thread per finding", () => {
+    const details: PrDetails = {
+      ...timelineDetails,
+      comments: [
+        {
+          id: "review:PRR_bot",
+          author: "cursor",
+          body: "Cursor Bugbot has reviewed your changes and found 2 potential issues.",
+          created_at: "2026-12-15T21:41:37Z",
+          url: "",
+          review_state: "COMMENTED",
+        },
+      ],
+      reviews: [
+        {
+          id: "review:PRR_bot",
+          author: "cursor",
+          state: "COMMENTED",
+          submitted_at: "2026-12-15T21:41:37Z",
+        },
+      ],
+      review_threads: [
+        {
+          id: "PRRT_1",
+          resolved: true,
+          path: "frontend/src/main/contexts/app-context.tsx",
+          line: 267,
+          resolved_by: "mrunia",
+          comments: [
+            {
+              id: "PRRC_1",
+              author: "cursor",
+              body: "### Demo dismissal no longer syncs across tabs",
+              created_at: "2026-12-15T21:41:37Z",
+              url: "https://github.com/o/r/pull/1#discussion_r1",
+              review_state: "",
+              location: {
+                path: "frontend/src/main/contexts/app-context.tsx",
+                line: 267,
+              },
+            },
+            {
+              id: "PRRC_2",
+              author: "mrunia",
+              body: "This seems like a corner case, and also fine?",
+              created_at: "2026-12-16T16:40:29Z",
+              url: "https://github.com/o/r/pull/1#discussion_r2",
+              review_state: "",
+              location: {
+                path: "frontend/src/main/contexts/app-context.tsx",
+                line: 267,
+              },
+            },
+          ],
+        },
+        {
+          id: "PRRT_2",
+          resolved: true,
+          path: "frontend/src/main/contexts/app-context.tsx",
+          line: 153,
+          resolved_by: "mrunia",
+          comments: [
+            {
+              id: "PRRC_3",
+              author: "cursor",
+              body: "### Reload can lose an unstored demo offer",
+              created_at: "2026-12-15T21:41:37Z",
+              url: "https://github.com/o/r/pull/1#discussion_r3",
+              review_state: "",
+              location: {
+                path: "frontend/src/main/contexts/app-context.tsx",
+                line: 153,
+              },
+            },
+          ],
+        },
+      ],
+    };
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: { info: PR_INFO, details } }],
+      ]),
+      checksByWtId: new Map([["corral/hulling", [passCheck]]]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+    });
+    render(<PrPane wt={wt} />);
+    const timeline = within(screen.getByRole("region", { name: "Timeline" }));
+    // The review body is one summary card.
+    expect(
+      timeline.getByText(
+        "Cursor Bugbot has reviewed your changes and found 2 potential issues.",
+      ),
+    ).toBeInTheDocument();
+    // Each finding is its own thread, keyed by file:line — not folded into
+    // the review body.
+    const headers = timeline.getAllByText(
+      "frontend/src/main/contexts/app-context.tsx:267",
+    );
+    expect(headers).toHaveLength(1);
+    expect(
+      timeline.getByText("frontend/src/main/contexts/app-context.tsx:153"),
+    ).toBeInTheDocument();
+    // Resolved threads start folded: the comments are hidden, and the header
+    // says who resolved it.
+    expect(
+      timeline.queryByText("Demo dismissal no longer syncs across tabs"),
+    ).toBeNull();
+    expect(
+      timeline.getAllByText("mrunia marked this conversation as resolved."),
+    ).toHaveLength(2);
+    // Expanding one shows its root comment and the reply under it.
+    fireEvent.click(
+      timeline.getAllByRole("button", { name: "Expand review thread" })[0],
+    );
+    expect(
+      timeline.getByRole("heading", {
+        name: "Demo dismissal no longer syncs across tabs",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      timeline.getByText("This seems like a corner case, and also fine?"),
+    ).toBeInTheDocument();
+  });
+
+  it("starts an unresolved thread open and an all-comments hand-off includes thread replies", () => {
+    const details: PrDetails = {
+      ...timelineDetails,
+      review_threads: [
+        {
+          id: "PRRT_9",
+          resolved: false,
+          path: "src/x.ts",
+          line: 7,
+          comments: [
+            {
+              id: "PRRC_10",
+              author: "cursor",
+              body: "Root finding",
+              created_at: "2026-07-15T05:00:00Z",
+              url: "https://x/10",
+              review_state: "",
+              location: { path: "src/x.ts", line: 7 },
+            },
+            {
+              id: "PRRC_11",
+              author: "sarah",
+              body: "Reply text",
+              created_at: "2026-07-15T05:05:00Z",
+              url: "https://x/11",
+              review_state: "",
+              location: { path: "src/x.ts", line: 7 },
+            },
+          ],
+        },
+      ],
+    };
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: { info: PR_INFO, details } }],
+      ]),
+      checksByWtId: new Map([["corral/hulling", [passCheck]]]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+    });
+    render(<PrPane wt={wt} />);
+    const timeline = within(screen.getByRole("region", { name: "Timeline" }));
+    expect(timeline.getByText("Root finding")).toBeInTheDocument();
+    expect(timeline.getByText("Reply text")).toBeInTheDocument();
+    expect(timeline.getByText("Open")).toBeInTheDocument();
+    fireEvent.click(timeline.getByText("Add all comments to chat"));
+    expect(checks.addCommentsToChat).toHaveBeenCalledWith(
+      wt,
+      expect.arrayContaining([
+        details.review_threads?.[0].comments[0],
+        details.review_threads?.[0].comments[1],
+      ]),
+    );
   });
 
   it("leaves out the Now line's sha without a head commit to name, but keeps the verdict", () => {

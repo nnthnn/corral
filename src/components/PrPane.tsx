@@ -26,6 +26,7 @@ import {
   fetchPrChecks,
   formatPrCommentLocation,
   markPrReady,
+  reviewThreadComments,
 } from "../lib/checks";
 import { githubFor, githubPrHint } from "../lib/github";
 import {
@@ -45,6 +46,7 @@ import type {
   PrCommit,
   PrInfo,
   PrReview,
+  PrReviewThread,
   Worktree,
 } from "../types";
 import { checksWereFetched, relativeTime, wtId } from "../utils";
@@ -372,41 +374,10 @@ function CommitRun({ commits, at }: { commits: PrCommit[]; at: string }) {
   );
 }
 
-/** One line of a review's inline comments: where it is, then what it says.
- * Rows rather than nested cards, so a review with several reads as one
- * thing. */
-function InlineCommentRow({
-  comment,
-  reviewer,
-  wt,
-}: {
-  comment: PrComment;
-  reviewer: string;
-  wt: Worktree;
-}) {
-  return (
-    <div className="flex flex-col gap-1 border-t border-border px-3.5 py-2.5 first:border-t-0">
-      <span className="flex min-w-0 items-center gap-2">
-        {comment.location && (
-          <button
-            type="button"
-            className="min-w-0 truncate text-left font-mono text-sub text-muted hover:text-text hover:underline"
-            onClick={() => openUrl(comment.url)}
-          >
-            {formatPrCommentLocation(comment.location)}
-          </button>
-        )}
-        {comment.author.toLowerCase() !== reviewer.toLowerCase() && (
-          <span className="shrink-0 text-sub text-muted">{comment.author}</span>
-        )}
-      </span>
-      <MarkdownPreview wt={wt} path="" text={comment.body} compact />
-    </div>
-  );
-}
-
-/** A comment, or a review with a body or inline comments, as a card on the
- * timeline. */
+/** A comment, or a review with a body, as a card on the timeline. Inline
+ * review comments are not part of this card — they render as their own
+ * `ThreadCard`s (one per file/line, with their replies and resolved state),
+ * the way github.com shows a Bugbot-style review's findings. */
 function CommentCard({
   comment,
   wt,
@@ -418,7 +389,6 @@ function CommentCard({
    * and reading its record doesn't imply there's something left to act on. */
   readOnly?: boolean;
 }) {
-  const inline = comment.inline_comments ?? [];
   const tone = reviewTone(comment.review_state);
   const isReview = comment.review_state !== "";
   const hasBody = comment.body.trim() !== "";
@@ -448,34 +418,157 @@ function CommentCard({
             </Button>
           )}
         </header>
-        {(hasBody || inline.length === 0) && (
-          <div className="px-3.5 py-3">
-            {hasBody ? (
-              <MarkdownPreview wt={wt} path="" text={comment.body} compact />
-            ) : (
-              <p className="text-sub text-muted">No content.</p>
-            )}
-          </div>
-        )}
-        {inline.length > 0 && (
-          <div
-            className={clsx(
-              "flex flex-col",
-              hasBody && "border-t border-border",
-            )}
+        <div className="px-3.5 py-3">
+          {hasBody ? (
+            <MarkdownPreview wt={wt} path="" text={comment.body} compact />
+          ) : (
+            <p className="text-sub text-muted">No content.</p>
+          )}
+        </div>
+      </article>
+    </li>
+  );
+}
+
+/** One inline review thread — github.com's collapsible conversation box: a
+ * header naming the file/line (and a resolved badge when a reviewer closed
+ * it), the root comment, then its replies indented beneath it. A thread that
+ * hasn't been resolved starts expanded; a resolved one starts folded to its
+ * header so a review full of already-handled findings doesn't bury the rest
+ * of the timeline. */
+function ThreadCard({
+  thread,
+  wt,
+  readOnly = false,
+}: {
+  thread: PrReviewThread;
+  wt: Worktree;
+  /** Settled (merged/closed) PR history: no "Add to chat". */
+  readOnly?: boolean;
+}) {
+  const [open, setOpen] = useState(!thread.resolved);
+  const [root, ...replies] = thread.comments;
+  if (!root) return null;
+  const location =
+    thread.line !== null
+      ? {
+          path: thread.path,
+          line: thread.line,
+          base_side: thread.base_side,
+          outdated: thread.outdated,
+        }
+      : null;
+  const Chevron = open ? ChevronDown : ChevronRight;
+  return (
+    <li className="flex items-start gap-3">
+      <TimelineMarker tone={thread.resolved ? "muted" : "warning"} inCard>
+        <FileDiff size={13} />
+      </TimelineMarker>
+      <article className="min-w-0 flex-1 overflow-hidden rounded-md border border-border bg-surface">
+        <header className="flex items-center gap-2 border-b border-border px-3.5 py-2 text-base">
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-label={
+              open ? "Collapse review thread" : "Expand review thread"
+            }
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-none bg-transparent p-0 text-left text-inherit [font:inherit]"
+            onClick={() => setOpen((o) => !o)}
           >
-            {inline.map((c) => (
-              <InlineCommentRow
-                key={c.id}
-                comment={c}
-                reviewer={comment.author}
-                wt={wt}
-              />
-            ))}
+            <Chevron size={14} className="shrink-0 text-muted" />
+            {location && (
+              <Tooltip label={root.url ? "View on GitHub" : null}>
+                <button
+                  type="button"
+                  className="min-w-0 truncate text-left font-mono text-sub text-text hover:underline"
+                  onClick={() => root.url && openUrl(root.url)}
+                >
+                  {formatPrCommentLocation(location)}
+                </button>
+              </Tooltip>
+            )}
+            <span
+              className={clsx(
+                "ml-auto shrink-0 rounded-full border px-2 py-0.5 text-[11px] leading-tight",
+                thread.resolved
+                  ? "border-success/50 text-success"
+                  : "border-warning/50 text-warning",
+              )}
+            >
+              {thread.resolved ? "Resolved" : "Open"}
+            </span>
+          </button>
+          {!readOnly && (
+            <Button
+              variant="ghost"
+              className="shrink-0 px-2 py-1 text-sub"
+              onClick={() =>
+                void addCommentsToChat(wt, reviewThreadComments(thread))
+              }
+            >
+              Add to chat
+            </Button>
+          )}
+        </header>
+        {!open && thread.resolved && thread.resolved_by && (
+          <p className="px-3.5 py-2 text-sub text-muted">
+            {thread.resolved_by} marked this conversation as resolved.
+          </p>
+        )}
+        {open && (
+          <div className="flex flex-col">
+            <ThreadMessage comment={root} wt={wt} />
+            {replies.length > 0 && (
+              <div className="flex flex-col border-t border-border">
+                {replies.map((reply) => (
+                  <ThreadMessage key={reply.id} comment={reply} wt={wt} reply />
+                ))}
+              </div>
+            )}
           </div>
         )}
       </article>
     </li>
+  );
+}
+
+/** One message inside a review thread: author + time, then the markdown. A
+ * reply is indented under the root it answers. */
+function ThreadMessage({
+  comment,
+  wt,
+  reply = false,
+}: {
+  comment: PrComment;
+  wt: Worktree;
+  reply?: boolean;
+}) {
+  return (
+    <div
+      className={clsx(
+        "flex flex-col gap-1 px-3.5 py-2.5",
+        reply && "border-t border-border/60 bg-bg/40 pl-7",
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-2 text-sub text-muted">
+        <span className="font-semibold text-text">{comment.author}</span>
+        <span className="whitespace-nowrap">{ago(comment.created_at)}</span>
+        {comment.url && (
+          <Tooltip label="View on GitHub">
+            <a
+              href={comment.url}
+              target="_blank"
+              rel="noreferrer"
+              aria-label="View on GitHub"
+              className="ml-auto text-muted hover:text-text"
+            >
+              <ExternalLink size={13} />
+            </a>
+          </Tooltip>
+        )}
+      </span>
+      <MarkdownPreview wt={wt} path="" text={comment.body} compact />
+    </div>
   );
 }
 
@@ -535,6 +628,8 @@ function TimelineEntry({
       return <CommentCard comment={item.comment} wt={wt} readOnly={readOnly} />;
     case "review":
       return <ReviewLine review={item.review} />;
+    case "thread":
+      return <ThreadCard thread={item.thread} wt={wt} readOnly={readOnly} />;
   }
 }
 
@@ -548,6 +643,8 @@ function timelineKey(item: TimelineItem): string {
       return item.comment.id;
     case "review":
       return `review:${item.review.author}:${item.review.submitted_at}`;
+    case "thread":
+      return `thread:${item.thread.id}`;
   }
 }
 
@@ -1289,12 +1386,15 @@ export function PrPane({
   // `checksKnown`, or an unfetched list would claim the repo has no CI.
   const showChecks = checksKnown || (!!prInfo && isLivePr(prInfo));
 
-  const commentCount = comments.reduce((count, comment) => {
-    const inlineCount = comment.inline_comments?.length ?? 0;
-    return (
-      count + inlineCount + Number(inlineCount === 0 || !!comment.body.trim())
-    );
-  }, 0);
+  const threads = details?.review_threads ?? [];
+  // Every issue comment / review body counts once, and every message in a
+  // review thread (root finding + replies) counts too — the same total the
+  // timeline renders: comment cards, bare review lines and thread cards.
+  const commentCount =
+    comments.reduce(
+      (count, comment) => count + Number(!!comment.body.trim()),
+      0,
+    ) + threads.reduce((count, thread) => count + thread.comments.length, 0);
 
   // The Comments column's detail counts a *known* answer
   // only: before this PR's details land, or when their fetch failed, an empty
@@ -1727,15 +1827,22 @@ export function PrPane({
         >
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-base font-semibold">Timeline</h3>
-            {details && !settled && comments.length > 0 && (
-              <Button
-                variant="ghost"
-                className="px-3 py-1.5 text-sub"
-                onClick={() => void addCommentsToChat(wt, comments)}
-              >
-                Add all comments to chat
-              </Button>
-            )}
+            {details &&
+              !settled &&
+              (comments.length > 0 || threads.length > 0) && (
+                <Button
+                  variant="ghost"
+                  className="px-3 py-1.5 text-sub"
+                  onClick={() =>
+                    void addCommentsToChat(wt, [
+                      ...comments,
+                      ...threads.flatMap(reviewThreadComments),
+                    ])
+                  }
+                >
+                  Add all comments to chat
+                </Button>
+              )}
           </div>
           {/* Only a known answer can be drawn. Until the details land (or
               once their fetch failed) an empty timeline is "not heard yet",
