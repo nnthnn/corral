@@ -887,6 +887,12 @@ body.suspend-hover * {
   box-sizing: content-box;
 }
 
+/* make sure the xterm window takes up the full width of the area */
+#terminals .term-pane .xterm-scrollable-element > .xterm-screen,
+#terminals .term-pane .xterm-scrollable-element > .xterm-screen canvas {
+  width: 100% !important;
+}
+
 /* The read-only log viewers' (Run and Setup) outer box. The xterm inside is
  * given the content's natural width — the longest line, in columns (see
  * `NaturalLog` in `src/lib/log-scroll.ts`) — and this element does the

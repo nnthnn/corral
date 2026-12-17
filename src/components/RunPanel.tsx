@@ -667,7 +667,7 @@ export function RunPanel({ wt }: { wt: Worktree }) {
           <div
             ref={containerRef}
             data-testid="run-terminal"
-            className="relative min-h-full py-1.5 px-2 xterm-fit"
+            className="min-h-full py-1.5 pl-2 xterm-fit"
           />
           {!recipesUpFront && !state && !outputMissing && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center">

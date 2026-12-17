@@ -416,7 +416,7 @@ export function ProvisionPanel({ wt }: { wt: Worktree }) {
         <div
           ref={containerRef}
           data-testid="provision-terminal"
-          className="relative min-h-full py-1.5 px-2 xterm-fit"
+          className="min-h-full py-1.5 pl-2 xterm-fit"
         />
         {(!state || state.output.length === 0) && (
           <div

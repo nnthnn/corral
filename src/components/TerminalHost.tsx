@@ -107,7 +107,7 @@ export function TerminalHost() {
     <div
       id="terminals"
       ref={containerRef}
-      className="terminals absolute inset-0"
+      className="terminals h-full min-h-full"
     />
   );
 }
