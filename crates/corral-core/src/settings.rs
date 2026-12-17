@@ -110,6 +110,11 @@ pub struct Settings {
     /// (`"editor"` or `"terminal"`) of the last menu pick. Empty means none
     /// yet, which opens the editor.
     pub open_with_kind: String,
+    /// The merge method the "Merge PR" split button's main half uses, recalled
+    /// from the last pick in its menu: `"merge"`, `"squash"`, or `"rebase"`.
+    /// Empty (or anything unrecognized) means `"merge"`. Free-form string for
+    /// the same reason as `sound_choice` — the backend just stores it.
+    pub pr_merge_method: String,
     /// Auto-stop a session once it's been continuously "waiting" for
     /// `idle_timeout_minutes` — a cost/resource guard for unattended
     /// parallel agents. Off by default: this ends a real process, so it
@@ -206,6 +211,7 @@ impl Default for Settings {
             open_with_editor: String::new(),
             open_with_terminal: String::new(),
             open_with_kind: String::new(),
+            pr_merge_method: String::new(),
             idle_timeout_enabled: false,
             idle_timeout_minutes: 30,
             claude_executable_path: String::new(),
@@ -562,6 +568,7 @@ mod tests {
         // On by default: a settings.json written before this field existed
         // gets the badge, so the only way someone loses it is by opting out.
         assert!(s.dock_badge_enabled);
+        assert_eq!(s.pr_merge_method, "");
     }
 
     #[test]
@@ -673,6 +680,7 @@ mod tests {
             open_with_editor: "cursor".into(),
             open_with_terminal: "kitty".into(),
             open_with_kind: "terminal".into(),
+            pr_merge_method: "squash".into(),
             idle_timeout_enabled: true,
             idle_timeout_minutes: 45,
             claude_executable_path: "/opt/claude-nightly/bin/claude".into(),
@@ -713,6 +721,7 @@ mod tests {
         assert_eq!(loaded.open_with_editor, s.open_with_editor);
         assert_eq!(loaded.open_with_terminal, s.open_with_terminal);
         assert_eq!(loaded.open_with_kind, s.open_with_kind);
+        assert_eq!(loaded.pr_merge_method, s.pr_merge_method);
         assert_eq!(loaded.idle_timeout_enabled, s.idle_timeout_enabled);
         assert_eq!(loaded.idle_timeout_minutes, s.idle_timeout_minutes);
         assert_eq!(loaded.claude_executable_path, s.claude_executable_path);

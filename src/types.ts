@@ -353,6 +353,10 @@ export interface PrCommit {
   author: string;
 }
 
+/** How `gh pr merge` merges the PR (the Merge button's pick, remembered in
+ * `Settings.pr_merge_method`). */
+export type MergeMethodName = "merge" | "squash" | "rebase";
+
 export type MergePrResult =
   | { outcome: "merged" }
   | { outcome: "rejected"; reason: string };
@@ -400,6 +404,9 @@ export interface Settings {
   /** Which group the button's main half opens: that of the last menu pick.
    * Empty = none yet, which opens the editor. */
   open_with_kind: "" | "editor" | "terminal";
+  /** The merge method the "Merge PR" split button's main half uses, recalled
+   * from the last pick in its menu. Empty (or unrecognized) means `"merge"`. */
+  pr_merge_method: MergeMethodName | "";
   idle_timeout_enabled: boolean;
   idle_timeout_minutes: number;
   /** Path or command name used to spawn agent sessions. Empty = default

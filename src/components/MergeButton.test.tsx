@@ -690,7 +690,52 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
       expect(invoke).toHaveBeenCalledWith("merge_pr", {
         project: "corral",
         feature: "hulling",
+        method: "merge",
       }),
     );
+  });
+
+  it("merges with the last chosen method and remembers a new pick from the menu", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
+      ]),
+      settings: { ...useStore.getState().settings, pr_merge_method: "squash" },
+    });
+    // "rejected" keeps the PR open so the button is still there for the menu
+    // pick; all this test cares about is the `method` argument and the setting.
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "merge_pr"
+        ? Promise.resolve({ outcome: "rejected", reason: "not now" })
+        : Promise.resolve([]),
+    );
+    render(<MergeButton wt={openRemoteWt} />);
+    // Main half uses the remembered pick.
+    fireEvent.click(screen.getByText("Merge PR"));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("merge_pr", {
+        project: "corral",
+        feature: "hulling",
+        method: "squash",
+      }),
+    );
+    // Open the menu and pick Rebase: merges with it and remembers it. Wait
+    // for the first merge's post-call sync to finish (button back from
+    // "Merging…").
+    await vi.waitFor(() =>
+      expect(screen.getByText("Merge PR")).toBeInTheDocument(),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose merge method" }),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: /Rebase/ }));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("merge_pr", {
+        project: "corral",
+        feature: "hulling",
+        method: "rebase",
+      }),
+    );
+    expect(useStore.getState().settings.pr_merge_method).toBe("rebase");
   });
 });

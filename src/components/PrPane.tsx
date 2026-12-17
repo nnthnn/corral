@@ -54,6 +54,7 @@ import { Button } from "./Button";
 import { GithubUnavailable } from "./GithubUnavailable";
 import { LassoSpinner } from "./LassoSpinner";
 import { MarkdownPreview } from "./MarkdownPreview";
+import styles from "./PrPane.module.css";
 import { PrStatusBadge } from "./PrStatusBadge";
 import { Tooltip } from "./Tooltip";
 
@@ -1642,35 +1643,47 @@ export function PrPane({
                 what is still actionable, and a merged/closed PR has nothing
                 left for them to gate. */}
             <div className="flex items-center gap-2.5 px-4 py-3.5">
-              <span className={clsx("shrink-0", toneIconClass)}>
-                <SummaryIcon size={18} />
-              </span>
               <div className="min-w-0 flex-1">
-                <div className="text-base font-semibold">{headline}</div>
-                {merged ? (
-                  <div className="text-sub text-muted">
-                    Merged{mergedInto && ` into ${mergedInto}`}
-                    {mergedBy && (
-                      <>
-                        {" "}
-                        by <span className="text-text">{mergedBy}</span>
-                      </>
+                {/* The status icon leads the headline, and the lines below
+                    are indented to start under the headline text (the icon's
+                    `size-4` box + `gap-1` = `pl-5`). */}
+                <div className="flex items-center gap-1 text-base font-semibold">
+                  <span
+                    className={clsx(
+                      "flex size-4 shrink-0 items-center justify-center",
+                      toneIconClass,
                     )}
-                    {mergedWhen && `, ${mergedWhen}`}
-                    {mergeCommit && (
-                      <>
-                        {" · "}
-                        <code className="font-mono">
-                          {mergeCommit.slice(0, 7)}
-                        </code>
-                      </>
-                    )}
+                  >
+                    <SummaryIcon size={16} aria-hidden="true" />
+                  </span>
+                  {headline}
+                </div>
+                <div className="pl-5">
+                  {merged ? (
+                    <div className="text-sub text-muted">
+                      Merged{mergedInto && ` into ${mergedInto}`}
+                      {mergedBy && (
+                        <>
+                          {" "}
+                          by <span className="text-text">{mergedBy}</span>
+                        </>
+                      )}
+                      {mergedWhen && `, ${mergedWhen}`}
+                      {mergeCommit && (
+                        <>
+                          {" · "}
+                          <code className={styles.sha}>
+                            {mergeCommit.slice(0, 7)}
+                          </code>
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="text-sub text-muted">{subtitle}</div>
+                  )}
+                  <div className="mt-0.5 text-sub text-muted">
+                    Read-only history.
                   </div>
-                ) : (
-                  <div className="text-sub text-muted">{subtitle}</div>
-                )}
-                <div className="mt-0.5 text-sub text-muted">
-                  Read-only history.
                 </div>
               </div>
             </div>
