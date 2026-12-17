@@ -23,6 +23,11 @@ const TEMP_FILE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// not just when it's missing. It used to be write-once, which meant a user
 /// who had run any earlier build kept pointing every notification at the old
 /// logo forever, even after the bundled icon changed.
+///
+/// This is the **Linux** banner icon (`notify-rust`'s `icon`, a D-Bus
+/// `app_icon` string). macOS ignores that field entirely: its banner icon is
+/// the app identity's own icon, which `show_notification` overrides per
+/// notification through `mac-notification-sys` (see the macOS arm there).
 #[tauri::command]
 pub fn notify_icon(app: tauri::AppHandle) -> Option<String> {
     use tauri::Manager;
@@ -105,8 +110,15 @@ pub async fn send_notification(
     #[cfg(target_os = "macos")]
     init_notification_bundle(&app);
 
+    let blocking_app = app.clone();
     let (key, handle) = tauri::async_runtime::spawn_blocking(move || {
-        show_notification(&title, &body, icon.as_deref(), replace_key.as_deref())
+        show_notification(
+            &blocking_app,
+            &title,
+            &body,
+            icon.as_deref(),
+            replace_key.as_deref(),
+        )
     })
     .await
     .map_err(|e| format!("failed to show notification: {e}"))??;
@@ -127,7 +139,20 @@ pub async fn send_notification(
 /// `send_notification` so the blocking send runs inside `spawn_blocking`.
 /// Returns the server-assigned replaceable id (Linux only) together with the
 /// handle whose `wait_for_action` the caller parks on a thread.
+#[cfg(target_os = "macos")]
 fn show_notification(
+    app: &tauri::AppHandle,
+    title: &str,
+    body: &str,
+    icon: Option<&str>,
+    _replace_key: Option<&str>,
+) -> Result<(Option<String>, notify_rust::NotificationHandle), String> {
+    show_notification_macos(app, title, body, icon)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn show_notification(
+    _app: &tauri::AppHandle,
     title: &str,
     body: &str,
     icon: Option<&str>,
@@ -139,17 +164,15 @@ fn show_notification(
     if let Some(icon) = icon {
         notification.icon(icon);
     }
-    // "default" is the action the notification daemon fires when the body is
-    // clicked (e.g. mako's `on-button-left=invoke-default-action`).
+    // "default" is the action the notification daemon fires when the body
+    // is clicked (e.g. mako's `on-button-left=invoke-default-action`).
     notification.action("default", "Focus Corral");
-    // `Notification::id` is what makes the next `show()` take over this same
-    // banner rather than stack a new one. Only Linux has it: on macOS the
-    // plain (non-`preview-macos-un`) notify-rust path has no replaceable
-    // notifications at all, which is why `key` comes back `None` there.
-    // Ids are the daemon's `u32`; the frontend only ever hands back a string
-    // this command produced, so an unparseable one can only be a stale/buggy
-    // caller and is deliberately ignored (the alert posts as a new banner)
-    // rather than failing the whole notification.
+    // `Notification::id` is what makes the next `show()` take over this
+    // same banner rather than stack a new one. Only Linux has it; the
+    // frontend only ever hands back a string this command produced, so an
+    // unparseable one can only be a stale/buggy caller and is deliberately
+    // ignored (the alert posts as a new banner) rather than failing the
+    // whole notification.
     #[cfg(target_os = "linux")]
     if let Some(key) = replace_key.and_then(|k| k.parse::<u32>().ok()) {
         notification.id(key);
@@ -168,6 +191,71 @@ fn show_notification(
     let key = None;
 
     Ok((key, handle))
+}
+
+/// The macOS banner, sent through `mac-notification-sys` directly.
+///
+/// `notify-rust`'s macOS backend never reads `Notification::icon` — its ObjC
+/// bridge only sets `contentImage` (from `path_to_image`, a right-side
+/// image) and otherwise leaves the left-side tile to the app identity's own
+/// icon. `icon` is a Linux-only D-Bus field, so passing it changed nothing on
+/// macOS and the banner kept showing whatever macOS had cached as Corral's
+/// identity (the old transparent cut-out, which macOS then wraps in a light
+/// tile).
+///
+/// `mac-notification-sys`'s `app_icon` is that left-side tile: it becomes
+/// `NSUserNotification._identityImage`, so the banner shows the icon we name
+/// — the full-bleed opaque red app tile (`icons/128x128.png`), matching the
+/// Dock icon — regardless of what macOS has cached.
+///
+/// A macOS banner isn't replaceable, so `key` is always `None`. Click-to-focus
+/// rides `MainButton::SingleAction`: `send()` blocks on this `spawn_blocking`
+/// thread until the user clicks (or dismisses) the banner, and on a click
+/// this thread calls `focus_main_window` itself. `send_notification`'s
+/// action thread is handed an inert handle that has nothing left to post or
+/// wait on.
+#[cfg(target_os = "macos")]
+fn show_notification_macos(
+    app: &tauri::AppHandle,
+    title: &str,
+    body: &str,
+    icon: Option<&str>,
+) -> Result<(Option<String>, notify_rust::NotificationHandle), String> {
+    let notification = mac_notification(title, body, icon);
+    let clicked = matches!(
+        notification.send(),
+        Ok(mac_notification_sys::NotificationResponse::Click
+            | mac_notification_sys::NotificationResponse::ActionButton(_))
+    );
+    if clicked {
+        focus_main_window(app);
+    }
+    // `NotificationHandle::new(..)` consumes the notification, posts nothing
+    // on its own, and its `wait_for_action` then posts nothing either — so
+    // the action thread `send_notification` spawns just returns.
+    let handle = notify_rust::NotificationHandle::new(notify_rust::Notification::new());
+    Ok((None, handle))
+}
+
+/// The banner object `show_notification_macos` posts: title, body, the
+/// click-to-focus action, and — the whole point — `app_icon(icon)`, which
+/// `mac-notification-sys` turns into `_identityImage` so the banner's
+/// left-side tile is the icon we hand it rather than macOS's cached identity.
+#[cfg(target_os = "macos")]
+fn mac_notification<'a>(
+    title: &'a str,
+    body: &'a str,
+    icon: Option<&'a str>,
+) -> mac_notification_sys::Notification<'a> {
+    let mut notification = mac_notification_sys::Notification::new();
+    notification.title(title).message(body);
+    notification.main_button(mac_notification_sys::MainButton::SingleAction(
+        "Focus Corral",
+    ));
+    if let Some(icon) = icon {
+        notification.app_icon(icon);
+    }
+    notification
 }
 
 /// Sets the application icon's badge (the red counter dot next to the Dock
