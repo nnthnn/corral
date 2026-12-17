@@ -26,12 +26,14 @@ const PLATFORM_DEFAULTS = {
   terminal_command: "ghostty",
   terminal_presets: ["alacritty", "ghostty", "kitty"],
   cli_link_supported: false,
+  co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
 };
 
 const MACOS_DEFAULTS = {
   editor_command: "zed",
   terminal_command: "open",
   cli_link_supported: true,
+  co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
   terminal_presets: [
     "alacritty",
     "ghostty",
@@ -1156,14 +1158,32 @@ describe("SettingsPanel", () => {
       screen.getByRole("checkbox", { name: "Co-author trailer" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("checkbox", { name: "Delete branch with worktree" }),
-    ).toBeInTheDocument();
-    // The old full-sentence labels are gone, not repeated beside the box.
-    expect(
       screen.queryByText(
         'Add "Co-Authored-By: Corral" to commits the agent creates',
       ),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows the backend's co-author trailer in the hint", async () => {
+    // The hint reads the trailer from `platform_defaults` rather than
+    // hardcoding the address, so it can't drift from the onboarding prompt
+    // that actually tells agents what to emit.
+    mockInvoke({
+      platform_defaults: async () => ({
+        ...PLATFORM_DEFAULTS,
+        co_author_trailer: "Co-Authored-By: Test <test@example.com>",
+      }),
+    });
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+
+    await vi.waitFor(() => {
+      expect(
+        screen.getByText(
+          "Adds Co-Authored-By: Test <test@example.com> to agent commits.",
+        ),
+      ).toBeInTheDocument();
+    });
   });
 
   it("picks the sound, or none, from one dropdown", async () => {

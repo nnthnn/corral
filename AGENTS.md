@@ -1267,8 +1267,11 @@ for itself, not for the test.
 
 ## Working agreements
 
-- **Commit only when asked.** Only `Co-Authored-By: Corral` trailers are
-  allowed — never any other co-author.
+- **Commit only when asked.** Only the Corral `Co-Authored-By` trailer is
+  allowed — never any other co-author:
+  `Co-Authored-By: Corral <noreply@getcorral.app>` (the one value in
+  `corral_core::onboarding::CO_AUTHOR_TRAILER`, emitted by the onboarding
+  prompt and shown in Settings).
 - One feature per branch: `feat/<name>`; fast-forward merge into `main`; delete
   the merged branch. Small housekeeping can go straight to `main`.
 - **Verify before declaring done, with the recipe that matches the work** —
