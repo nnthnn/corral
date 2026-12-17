@@ -92,13 +92,18 @@ fn init_notification_bundle(app: &tauri::AppHandle) {
 /// round trip to the notification daemon, and a non-`async` command body runs
 /// inline on the GTK main thread — so a wedged or busy daemon (config reload,
 /// rate limiting, several sessions finishing a turn at once) froze the whole
-/// window, not just the toast. macOS needed nothing: its `show()` only clones
-/// the notification, and the actual post already happens on the action thread
-/// below (or in `Drop`). Only the send moves: the error is flattened to a
-/// `String` inside the closure so no `notify_rust::Error` has to cross a thread
-/// boundary, `init_notification_bundle` stays here (it's a cheap once-per-
-/// process initialiser, and its macOS `set_application` lookup is not
+/// window, not just the toast. Only the send moves: the error is flattened to
+/// a `String` inside the closure so no `notify_rust::Error` has to cross a
+/// thread boundary, `init_notification_bundle` stays here (it's a cheap
+/// once-per-process initialiser, and its macOS `set_application` lookup is not
 /// thread-specific), and the action-waiting thread is still spawned after.
+///
+/// On macOS the banner is posted through `mac-notification-sys` on a plain
+/// thread (its `send()` blocks until the banner is dismissed — it returns the
+/// click that focuses the window), so the `spawn_blocking` path below is the
+/// Linux one only. A macOS post is still a fire-and-forget command from the
+/// frontend's point of view: the returned id is always `None`, since macOS
+/// banners aren't replaceable.
 #[tauri::command]
 pub async fn send_notification(
     app: tauri::AppHandle,
@@ -108,51 +113,49 @@ pub async fn send_notification(
     replace_key: Option<String>,
 ) -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]
-    init_notification_bundle(&app);
+    {
+        let _ = &replace_key;
+        init_notification_bundle(&app);
 
-    let blocking_app = app.clone();
-    let (key, handle) = tauri::async_runtime::spawn_blocking(move || {
-        show_notification(
-            &blocking_app,
-            &title,
-            &body,
-            icon.as_deref(),
-            replace_key.as_deref(),
-        )
-    })
-    .await
-    .map_err(|e| format!("failed to show notification: {e}"))??;
-
-    let app = app.clone();
-    std::thread::spawn(move || {
-        handle.wait_for_action(|action| {
-            if action == "default" {
-                focus_main_window(&app);
+        // On macOS the send is a blocking `mac-notification-sys` call that
+        // parks until the banner is dismissed, so it runs on its own thread
+        // rather than occupying a worker in Tokio's shared `spawn_blocking`
+        // pool (every `spawn_blocking` command in the app draws from it).
+        std::thread::spawn(move || {
+            if let Err(e) = show_notification_macos(&app, &title, &body, icon.as_deref()) {
+                tracing::warn!("send_notification: {e}");
             }
         });
-    });
+        Ok(None)
+    }
 
-    Ok(key)
+    #[cfg(not(target_os = "macos"))]
+    {
+        let (key, handle) = tauri::async_runtime::spawn_blocking(move || {
+            show_notification(&title, &body, icon.as_deref(), replace_key.as_deref())
+        })
+        .await
+        .map_err(|e| format!("failed to show notification: {e}"))??;
+
+        let app = app.clone();
+        std::thread::spawn(move || {
+            handle.wait_for_action(|action| {
+                if action == "default" {
+                    focus_main_window(&app);
+                }
+            });
+        });
+
+        Ok(key)
+    }
 }
 
 /// Builds and shows the banner on the calling thread. Split out of
 /// `send_notification` so the blocking send runs inside `spawn_blocking`.
 /// Returns the server-assigned replaceable id (Linux only) together with the
 /// handle whose `wait_for_action` the caller parks on a thread.
-#[cfg(target_os = "macos")]
-fn show_notification(
-    app: &tauri::AppHandle,
-    title: &str,
-    body: &str,
-    icon: Option<&str>,
-    _replace_key: Option<&str>,
-) -> Result<(Option<String>, notify_rust::NotificationHandle), String> {
-    show_notification_macos(app, title, body, icon)
-}
-
 #[cfg(not(target_os = "macos"))]
 fn show_notification(
-    _app: &tauri::AppHandle,
     title: &str,
     body: &str,
     icon: Option<&str>,
@@ -208,33 +211,29 @@ fn show_notification(
 /// — the full-bleed opaque red app tile (`icons/128x128.png`), matching the
 /// Dock icon — regardless of what macOS has cached.
 ///
-/// A macOS banner isn't replaceable, so `key` is always `None`. Click-to-focus
-/// rides `MainButton::SingleAction`: `send()` blocks on this `spawn_blocking`
+/// Click-to-focus rides `MainButton::SingleAction`: `send()` blocks on this
 /// thread until the user clicks (or dismisses) the banner, and on a click
-/// this thread calls `focus_main_window` itself. `send_notification`'s
-/// action thread is handed an inert handle that has nothing left to post or
-/// wait on.
+/// this thread focuses the main window itself. The caller runs this on its
+/// own thread, not the Tokio `spawn_blocking` pool.
 #[cfg(target_os = "macos")]
 fn show_notification_macos(
     app: &tauri::AppHandle,
     title: &str,
     body: &str,
     icon: Option<&str>,
-) -> Result<(Option<String>, notify_rust::NotificationHandle), String> {
+) -> Result<Option<String>, String> {
     let notification = mac_notification(title, body, icon);
     let clicked = matches!(
-        notification.send(),
-        Ok(mac_notification_sys::NotificationResponse::Click
-            | mac_notification_sys::NotificationResponse::ActionButton(_))
+        notification
+            .send()
+            .map_err(|e| format!("failed to show notification: {e}"))?,
+        mac_notification_sys::NotificationResponse::Click
+            | mac_notification_sys::NotificationResponse::ActionButton(_)
     );
     if clicked {
         focus_main_window(app);
     }
-    // `NotificationHandle::new(..)` consumes the notification, posts nothing
-    // on its own, and its `wait_for_action` then posts nothing either — so
-    // the action thread `send_notification` spawns just returns.
-    let handle = notify_rust::NotificationHandle::new(notify_rust::Notification::new());
-    Ok((None, handle))
+    Ok(None)
 }
 
 /// The banner object `show_notification_macos` posts: title, body, the

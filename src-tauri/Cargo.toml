@@ -57,9 +57,10 @@ libc = "0.2"
 # The banner icon on macOS: `notify-rust`'s `Notification::icon` is a Linux-only
 # field (the macOS backend never reads it), so the notification's left-side
 # icon has to go through `mac-notification-sys`'s `app_icon` (`_identityImage`)
-# directly. Same crate version notify-rust already pulls in, declared here so
-# we can name it. See `commands::system::show_notification_macos`.
-mac-notification-sys = "0.6.15"
+# directly. Pinned to the exact version `notify-rust` pulls in — two copies
+# would each link their own ObjC bridge and `NSUserNotificationCenter`
+# delegate. See `commands::system::show_notification_macos`.
+mac-notification-sys = "=0.6.15"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
   "std",
