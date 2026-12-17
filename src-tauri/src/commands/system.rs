@@ -533,6 +533,10 @@ fn terminal_args(terminal_command: &str, path: &str) -> Vec<String> {
 /// Whether `name` is Otty's CLI (`otty` or `otty-cli`). Homebrew installs
 /// `otty` as a symlink to `Otty.app/Contents/MacOS/otty-cli`, so either name
 /// — or the full path to either — means Otty.
+///
+/// Only used by the macOS branches of `open_terminal`; kept compiled in
+/// tests everywhere so the name rule is tested on every platform.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn is_otty(name: &str) -> bool {
     std::path::Path::new(name)
         .file_name()
@@ -591,6 +595,9 @@ fn macos_terminal_executable(terminal_command: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(executable))
 }
 
+/// Runs a launcher that must finish before returning (macOS `/usr/bin/open`
+/// and Otty's CLI), turning a non-zero exit into the error string.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn run_terminal_launcher(command: &mut Command, name: &str) -> Result<(), String> {
     let output = command
         .output()
