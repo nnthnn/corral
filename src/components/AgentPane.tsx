@@ -88,7 +88,7 @@ export function AgentPane({ hidden }: { hidden: boolean }) {
       {wt && (hasTerminal || running) && (
         <AgentToolbar wt={wt} status={status} />
       )}
-      <div className="flex-1">
+      <div className="flex-1 min-h-0">
         <TerminalHost />
         {/* Over the briefing only (a terminal's toolbar says it), and only
          * while stopped/done/exited — a running session's working/waiting

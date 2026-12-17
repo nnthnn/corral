@@ -1271,9 +1271,7 @@ export class SessionManager {
 
   private async createTerminal(id: string) {
     const container = document.createElement("div");
-    container.className =
-      "term-pane xterm-fit h-full min-h-full";
-    // container.style.height = '934px';
+    container.className = "term-pane xterm-fit h-full";
     this.termsEl.appendChild(container);
 
     const { term, fit } = createLinkedTerminal({

@@ -714,9 +714,10 @@ for itself, not for the test.
   box really did — rounding the row/column count up by one whenever the size
   landed near a cell boundary, spilling the last row past the bottom edge (the
   tell was pi's bottom status line getting clipped). The rendered layout is
-  unchanged for the `inset-0` panes. If a new terminal container uses padding
-  and looks a row short/tall, add `.xterm-fit` — don't "fix" it by trimming
-  padding.
+  unchanged under either box model (`h-full`/`min-h-full` normal-flow boxes
+  with `content-box` still report the content box as their computed height).
+  If a new terminal container uses padding and looks a row short/tall, add
+  `.xterm-fit` — don't "fix" it by trimming padding.
 - **Gate platform-specific workarounds on `target_os`, not just `dev`.**
   Now that macOS builds ship too, a bare `cfg(not(dev))` means "every release
   build on every OS." The localhost-plugin content-serving workaround is
