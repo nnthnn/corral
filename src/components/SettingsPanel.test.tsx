@@ -1161,7 +1161,7 @@ describe("SettingsPanel", () => {
     // The old full-sentence labels are gone, not repeated beside the box.
     expect(
       screen.queryByText(
-        'Add "Co-Authored-By: Corral" to commits the agent creates',
+        'Add "Co-Authored-By: Corral <noreply@getcorral.app>" to commits the agent creates',
       ),
     ).not.toBeInTheDocument();
   });

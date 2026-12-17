@@ -1267,8 +1267,8 @@ for itself, not for the test.
 
 ## Working agreements
 
-- **Commit only when asked.** Only `Co-Authored-By: Corral` trailers are
-  allowed — never any other co-author.
+- **Commit only when asked.** Only `Co-Authored-By: Corral <noreply@getcorral.app>`
+  trailers are allowed — never any other co-author.
 - One feature per branch: `feat/<name>`; fast-forward merge into `main`; delete
   the merged branch. Small housekeeping can go straight to `main`.
 - **Verify before declaring done, with the recipe that matches the work** —
