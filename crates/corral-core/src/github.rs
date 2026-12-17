@@ -517,14 +517,40 @@ pub fn run_bounded(dir: &Path, args: &[&str]) -> Result<(String, String), GhRunE
     run_bounded_with(dir, "gh", args, REQUEST_TIMEOUT)
 }
 
-/// [`run_bounded`]'s body, parameterised on the binary and deadline so tests
-/// can exercise the timeout without waiting out the real one.
-fn run_bounded_with(
+/// Like [`run_bounded`], but for a command whose stdout is binary (a `gh api`
+/// endpoint returning an image, say): returns the raw stdout bytes untouched
+/// instead of decoding them as UTF-8. Decoding a PNG/JPEG with
+/// `from_utf8_lossy` would replace every invalid byte with U+FFFD and corrupt
+/// the image before anything could base64-encode it.
+///
+/// Failure reporting is the same as [`run_bounded`]'s, except a non-zero exit
+/// with empty stderr reports `Exited(code)` rather than trying to present
+/// stdout as a text message (it isn't text).
+pub fn run_bounded_bytes(dir: &Path, args: &[&str]) -> Result<(Vec<u8>, String), GhRunError> {
+    run_bounded_bytes_with(dir, "gh", args, REQUEST_TIMEOUT)
+}
+
+/// [`run_bounded_bytes`] parameterised on binary/timeout for tests.
+fn run_bounded_bytes_with(
     dir: &Path,
     bin: &str,
     args: &[&str],
     timeout: Duration,
-) -> Result<(String, String), GhRunError> {
+) -> Result<(Vec<u8>, String), GhRunError> {
+    let (out, err) = run_bounded_raw(dir, bin, args, timeout)?;
+    Ok((out, String::from_utf8_lossy(&err).trim().to_string()))
+}
+
+/// [`run_bounded`]'s body, parameterised on the binary and deadline so tests
+/// can exercise the timeout without waiting out the real one. Returns raw
+/// stdout bytes and raw stderr bytes; [`run_bounded`] decodes them and applies
+/// the exit-status rules, [`run_bounded_bytes`] keeps stdout raw.
+fn run_bounded_raw(
+    dir: &Path,
+    bin: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(Vec<u8>, Vec<u8>), GhRunError> {
     use std::io::Read;
     use std::sync::mpsc;
 
@@ -572,26 +598,44 @@ fn run_bounded_with(
             timeout.as_secs().max(1)
         )));
     };
-    let out = String::from_utf8_lossy(&out).trim().to_string();
-    let err = String::from_utf8_lossy(&err).trim().to_string();
     if status.success() {
-        Ok((out, err))
-    } else if !err.is_empty() {
-        Err(GhRunError::Failed(err))
-    } else if !out.is_empty() && !(outputs_json_on_success(args) && looks_like_json_payload(&out)) {
+        return Ok((out, err));
+    }
+    let err_text = String::from_utf8_lossy(&err).trim().to_string();
+    let out_text = String::from_utf8_lossy(&out).trim().to_string();
+    if !err_text.is_empty() {
+        Err(GhRunError::Failed(err_text))
+    } else if !out_text.is_empty()
+        && !(outputs_json_on_success(args) && looks_like_json_payload(&out_text))
+    {
         // Some tools write their failure to stdout; keep it as the reason
         // when there is no stderr. The one exception is a command whose
         // *successful* stdout is JSON (`gh pr view --json`, `gh api`, …): a
         // JSON-looking payload there is its answer shape, not a reason, so
         // fall through to the exit status (its error, when it has one, is on
         // stderr — which the branch above already preferred).
-        Err(GhRunError::Failed(out))
+        Err(GhRunError::Failed(out_text))
     } else {
         Err(GhRunError::Exited(match status.code() {
             Some(code) => format!("exited with status {code}"),
             None => "terminated by a signal".to_string(),
         }))
     }
+}
+
+/// [`run_bounded`] over [`run_bounded_raw`]: decodes stdout/stderr as UTF-8
+/// (lossy) and returns them trimmed on success.
+fn run_bounded_with(
+    dir: &Path,
+    bin: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(String, String), GhRunError> {
+    let (out, err) = run_bounded_raw(dir, bin, args, timeout)?;
+    Ok((
+        String::from_utf8_lossy(&out).trim().to_string(),
+        String::from_utf8_lossy(&err).trim().to_string(),
+    ))
 }
 
 /// Whether the command prints JSON on success, so that a JSON-looking stdout
@@ -707,6 +751,39 @@ pub fn classify(err: &Error) -> Option<GhState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_bounded_bytes_returns_raw_binary_stdout_untouched() {
+        // Bytes that aren't valid UTF-8 (like a PNG's signature plus body):
+        // run_bounded's from_utf8_lossy would turn the high bytes into U+FFFD,
+        // so a GitHub-hosted image would be corrupted before base64 encoding.
+        // run_bounded_bytes must hand back the exact bytes.
+        let dir = std::env::temp_dir();
+        // `sh`'s printf understands octal escapes for arbitrary bytes.
+        let (out, err) = run_bounded_bytes_with(
+            &dir,
+            "sh",
+            &["-c", "printf '\\211PNG\\r\\n\\032\\n\\377\\376'"],
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(out, b"\x89PNG\r\n\x1a\n\xff\xfe");
+        assert_eq!(err, "");
+    }
+
+    #[test]
+    fn run_bounded_bytes_reports_stderr_on_a_nonzero_exit() {
+        let dir = std::env::temp_dir();
+        let err = run_bounded_bytes_with(
+            &dir,
+            "sh",
+            &["-c", "echo 'not found' >&2; exit 1"],
+            Duration::from_secs(5),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(err, "not found");
+    }
 
     #[test]
     fn run_bounded_keeps_stdout_and_stderr_apart() {

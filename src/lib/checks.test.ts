@@ -560,38 +560,27 @@ describe("addCommentsToChat", () => {
     expect(text).toContain("second");
   });
 
-  it("includes inline findings and their locations when sending reviews", async () => {
+  it("includes each thread comment's location when sending findings", async () => {
     const submitTo = vi.fn(async () => true);
     useStore.setState({ sessionMgr: { submitTo } as never });
     await addCommentsToChat(wt, [
       {
-        id: "review:1",
+        id: "PRRC_1",
         author: "cursor",
-        body: "Found one issue",
+        body: "Check signup routing",
         created_at: "2026-07-15T00:00:00Z",
-        url: "https://x/review",
-        review_state: "COMMENTED",
-        inline_comments: [
-          {
-            id: "https://x/inline",
-            author: "cursor[bot]",
-            body: "Check signup routing",
-            created_at: "2026-07-15T00:00:00Z",
-            url: "https://x/inline",
-            review_state: "",
-            location: {
-              path: "src/auth.ts",
-              line: 311,
-              base_side: true,
-              outdated: true,
-            },
-          },
-        ],
+        url: "https://x/inline",
+        review_state: "",
+        location: {
+          path: "src/auth.ts",
+          line: 311,
+          base_side: true,
+          outdated: true,
+        },
       },
     ]);
     expect(submitTo).toHaveBeenCalledTimes(1);
     const [, text] = submitTo.mock.calls[0] as unknown as [string, string];
-    expect(text).toContain("Found one issue");
     expect(text).toContain(
       "src/auth.ts:311 (outdated base diff)\nGitHub comment: https://x/inline\n\nCheck signup routing",
     );

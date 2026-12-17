@@ -1,4 +1,10 @@
-import type { PrComment, PrCommit, PrDetails, PrReview } from "../types";
+import type {
+  PrComment,
+  PrCommit,
+  PrDetails,
+  PrReview,
+  PrReviewThread,
+} from "../types";
 
 /** One entry in the PR pane's timeline, oldest first. */
 export type TimelineItem =
@@ -7,13 +13,16 @@ export type TimelineItem =
    * say when each was *pushed*, so a run is the honest unit: what landed
    * between two conversation events. */
   | { kind: "commits"; at: string; commits: PrCommit[] }
-  /** An issue comment, or a review with a body or inline comments (both
-   * arrive in `details.comments`; `review_state` tells them apart). */
+  /** An issue comment, or a review with a body (both arrive in
+   * `details.comments`; `review_state` tells them apart). */
   | { kind: "comment"; at: string; comment: PrComment }
   /** A review with nothing to read: an approval or a "changes requested"
-   * submitted without a body or inline comments. Shown as one line, since
-   * there's no card's worth of content. */
-  | { kind: "review"; at: string; review: PrReview };
+   * submitted without a body. Shown as one line, since there's no card's
+   * worth of content. */
+  | { kind: "review"; at: string; review: PrReview }
+  /** One inline review thread (a finding on a file/line plus its replies),
+   * placed by its root comment's time. */
+  | { kind: "thread"; at: string; thread: PrReviewThread };
 
 /** Review states worth a line of their own when the review has no body. A
  * bare "commented" review with nothing in it says nothing, and `DISMISSED` is
@@ -28,7 +37,14 @@ const KIND_RANK: Record<TimelineItem["kind"], number> = {
   commits: 1,
   review: 2,
   comment: 2,
+  thread: 2,
 };
+
+/** When a thread's conversation started: its root comment, or (a thread with
+ * no comments — shouldn't happen, but a record can be hand-built) "". */
+export function threadRootAt(thread: PrReviewThread): string {
+  return thread.comments[0]?.created_at ?? "";
+}
 
 /** Builds the timeline from one details answer: the PR opening, its commits
  * folded into runs, its comments and reviews, oldest first.
@@ -46,10 +62,19 @@ export function buildPrTimeline(details: PrDetails): TimelineItem[] {
   for (const comment of details.comments) {
     events.push({ kind: "comment", at: comment.created_at, comment });
   }
-  // A review that already has a card (a body, or inline comments) is in
-  // `comments` under the same `review:<id>`; only the rest get a line of
-  // their own. A review without an id (an older record) falls back to author
-  // and time, which the backend copies verbatim from the same field.
+  // Inline review threads — one per finding, with its replies — are their own
+  // timeline entries, placed by when the thread's root comment was written.
+  for (const thread of details.review_threads ?? []) {
+    events.push({
+      kind: "thread",
+      at: threadRootAt(thread),
+      thread,
+    });
+  }
+  // A review that already has a card (a body) is in `comments` under the
+  // same `review:<id>`; only the rest get a line of their own. A review
+  // without an id (an older record) falls back to author and time, which the
+  // backend copies verbatim from the same field.
   const reviewCards = details.comments.filter((c) => c.review_state);
   const cardIds = new Set(reviewCards.map((c) => c.id));
   const cardKeys = new Set(

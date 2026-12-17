@@ -137,14 +137,45 @@ describe("resolveMarkdownImages", () => {
     expect(html).toContain(encodeURIComponent(svg));
   });
 
-  it("leaves external images alone", async () => {
+  it("fetches external images through the backend and inlines them", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      mime: "image/png",
+      data: "QUJD",
+    });
+    const html = await resolveMarkdownImages(
+      wt,
+      "readme.md",
+      '<img src="https://github.com/user-attachments/assets/abc">',
+    );
+    expect(invoke).toHaveBeenCalledWith("fetch_markdown_image", {
+      url: "https://github.com/user-attachments/assets/abc",
+      project: "corral",
+    });
+    expect(html).toContain("data:image/png;base64,QUJD");
+  });
+
+  it("leaves an external image in place when the backend can't fetch it", async () => {
+    vi.mocked(invoke).mockRejectedValue(new Error("not an image"));
     const html = await resolveMarkdownImages(
       wt,
       "readme.md",
       '<img src="https://example.com/x.png">',
     );
-    expect(invoke).not.toHaveBeenCalled();
     expect(html).toContain("https://example.com/x.png");
+  });
+
+  it("still fetches remote images without a worktree (no project for gh)", async () => {
+    vi.mocked(invoke).mockResolvedValue({ mime: "image/gif", data: "R0lG" });
+    const html = await resolveMarkdownImages(
+      undefined,
+      "",
+      '<img src="https://github.com/user-attachments/assets/abc">',
+    );
+    expect(invoke).toHaveBeenCalledWith("fetch_markdown_image", {
+      url: "https://github.com/user-attachments/assets/abc",
+      project: null,
+    });
+    expect(html).toContain("data:image/gif;base64,R0lG");
   });
 
   it("leaves a src in place when it can't be resolved", async () => {

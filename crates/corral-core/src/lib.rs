@@ -22,6 +22,7 @@ pub mod json_store;
 pub mod keyed_store;
 pub mod linear;
 pub mod log_err;
+pub mod markdown_images;
 pub mod merge;
 pub mod names;
 pub mod natural;

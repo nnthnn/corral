@@ -41,6 +41,29 @@ describe("MarkdownPreview", () => {
     );
   });
 
+  it("fetches a remote image through the backend", async () => {
+    vi.mocked(invoke).mockResolvedValue({ mime: "image/png", data: "QUJD" });
+    render(
+      <MarkdownPreview
+        wt={wt}
+        path="README.md"
+        text={
+          "![shot](https://github.com/user-attachments/assets/596e307c-06ed-417b-a998-c875c7da2072)"
+        }
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("img", { name: "shot" })).toHaveAttribute(
+        "src",
+        "data:image/png;base64,QUJD",
+      ),
+    );
+    expect(invoke).toHaveBeenCalledWith("fetch_markdown_image", {
+      url: "https://github.com/user-attachments/assets/596e307c-06ed-417b-a998-c875c7da2072",
+      project: "corral",
+    });
+  });
+
   it("applies the compact size class and the caller's className", () => {
     const { container } = render(
       <MarkdownPreview

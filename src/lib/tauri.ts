@@ -265,6 +265,13 @@ interface CommandMap {
     args: { project: string; number: number };
     result: GithubIssue;
   };
+  /** A remote image referenced from markdown, fetched by the backend (GitHub
+   * attachments via `gh api`, other hosts via a plain GET) so the webview can
+   * show it from a `data:` URL. */
+  fetch_markdown_image: {
+    args: { url: string; project?: string | null };
+    result: { mime: string; data: string };
+  };
   /** The one way a new key reaches the backend. It's a separate argument
    * rather than part of `save_settings`, since `Settings.linear_api_key` is
    * `#[serde(skip)]` and never travels with the settings blob. */

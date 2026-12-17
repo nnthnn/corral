@@ -39,17 +39,22 @@ export function MarkdownPreview({
   const project = wt?.project;
   const feature = wt?.feature;
 
-  // Show the sanitized HTML immediately, then swap in worktree-resolved
-  // `data:` URLs for any relative images once they've been read.
+  // Show the sanitized HTML immediately, then swap in `data:` URLs for every
+  // image once they've been resolved: worktree-relative files read by the
+  // backend, and absolute http(s) URLs fetched by the backend (GitHub
+  // attachments need `gh` auth; other hosts set headers that make a direct
+  // <img> load fail). Remote images resolve even without a worktree (`wt`
+  // undefined) — the fetch only needs the project for `gh`'s login, which is
+  // optional.
   useEffect(() => {
     setHtml(baseHtml);
-    if (project === undefined || feature === undefined) return;
+    const hasWorktree = project !== undefined && feature !== undefined;
+    if (!hasWorktree && !/<img[\s>]/i.test(baseHtml)) return;
     let cancelled = false;
-    void resolveMarkdownImages({ project, feature }, path, baseHtml).then(
-      (resolved) => {
-        if (!cancelled) setHtml(resolved);
-      },
-    );
+    const target = hasWorktree ? { project, feature } : undefined;
+    void resolveMarkdownImages(target, path, baseHtml).then((resolved) => {
+      if (!cancelled) setHtml(resolved);
+    });
     return () => {
       cancelled = true;
     };

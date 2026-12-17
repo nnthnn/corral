@@ -236,9 +236,17 @@ export interface CheckRun {
   url: string;
 }
 
+/** One file/line location a review comment points at. */
+export interface PrCommentLocation {
+  path: string;
+  line: number | null;
+  base_side?: boolean;
+  outdated?: boolean;
+}
+
 export interface PrComment {
-  /** Stable list key: the issue comment's URL, or `review:<id>` for a review
-   * (`gh` exposes no per-review URL). */
+  /** Stable list key: the issue comment's URL, `review:<id>` for a review
+   * (`gh` exposes no per-review URL), or the review thread comment's node id. */
   id: string;
   author: string;
   body: string;
@@ -249,13 +257,25 @@ export interface PrComment {
    * (`APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`, `DISMISSED`) — reviews
    * with a body appear in the same timeline on github.com. */
   review_state: string;
-  location?: {
-    path: string;
-    line: number | null;
-    base_side?: boolean;
-    outdated?: boolean;
-  };
-  inline_comments?: PrComment[];
+  location?: PrCommentLocation;
+}
+
+/** One inline review thread — github.com's collapsible conversation box:
+ * the file/line it points at, the root comment and every reply, and whether
+ * a reviewer resolved it. Inline review comments live here, not inside a
+ * review's card: a Bugbot-style review makes one thread per finding, and the
+ * replies to each belong with that finding, not folded into the review body. */
+export interface PrReviewThread {
+  id: string;
+  resolved: boolean;
+  path: string;
+  line: number | null;
+  original_line?: number | null;
+  outdated?: boolean;
+  base_side?: boolean;
+  resolved_by?: string | null;
+  /** Root comment first, then replies oldest first. */
+  comments: PrComment[];
 }
 
 export interface PrReview {
@@ -310,6 +330,17 @@ export interface PrDetails {
   merge_commit?: string;
   /** Branch the PR targets (`baseRefName`), empty when `gh` didn't say. */
   base_ref?: string;
+  /** Inline review threads, oldest first. Optional because a status-only
+   * placeholder and records stored before threads were read on their own
+   * have none. */
+  review_threads?: PrReviewThread[];
+  /** Why the review-thread read failed, when it did — so an empty
+   * `review_threads` reads as "couldn't load" rather than "no inline
+   * comments". Absent on a successful read. */
+  review_threads_error?: string;
+  /** True when the thread list stopped at the page cap and may be missing
+   * later threads. */
+  review_threads_capped?: boolean;
 }
 
 /** One commit on a PR (`gh pr view --json commits`). */
