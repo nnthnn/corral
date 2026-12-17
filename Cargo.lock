@@ -730,6 +730,7 @@ dependencies = [
  "ignore",
  "image",
  "libc",
+ "mac-notification-sys",
  "notify",
  "notify-rust",
  "objc2",
