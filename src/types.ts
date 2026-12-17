@@ -576,6 +576,9 @@ export interface PlatformDefaults {
    * action (Settings' CLI row). Compile-time fact from Rust, like
    * `window_chrome`; false on Linux/Windows. */
   cli_link_supported: boolean;
+  /** The `Co-Authored-By` trailer agent commits carry when the co-author
+   * trailer setting is on (`corral_core::onboarding::CO_AUTHOR_TRAILER`). */
+  co_author_trailer: string;
 }
 
 /** State of the macOS `/usr/local/bin/corral` symlink, from

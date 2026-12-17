@@ -90,9 +90,8 @@ pub struct Settings {
     /// `--dangerously-skip-permissions`, OpenCode v2 via `--auto` (OpenCode
     /// v1 legacy has no equivalent flag, so it's unaffected).
     pub skip_permissions: bool,
-    /// Instruct fresh sessions to add a
-    /// `Co-Authored-By: Corral <noreply@getcorral.app>` trailer to commits they
-    /// create.
+    /// Instruct fresh sessions to add the [`onboarding::CO_AUTHOR_TRAILER`]
+    /// trailer to commits they create.
     pub co_author_trailer: bool,
     /// Play a synthesized sound when a backgrounded agent starts waiting,
     /// independent of the OS notification popup.

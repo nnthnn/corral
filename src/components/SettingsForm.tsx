@@ -1609,7 +1609,11 @@ export function SettingsForm() {
                 <SettingsField
                   group="workflow"
                   label="Co-author trailer"
-                  hint="Adds Co-Authored-By: Corral <noreply@getcorral.app> to agent commits."
+                  hint={
+                    platformDefaults
+                      ? `Adds ${platformDefaults.co_author_trailer} to agent commits.`
+                      : "Adds a Co-Authored-By trailer for Corral to agent commits."
+                  }
                   keywords="coauthor co-authored by commits trailer"
                 >
                   <input

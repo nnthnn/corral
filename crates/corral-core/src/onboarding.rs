@@ -26,6 +26,15 @@
 /// dev build, and a fresh `/tmp/.mount_*` path for an AppImage.
 pub const CLI_PATH_ENV: &str = "CORRAL_CLI";
 
+/// The `Co-Authored-By` trailer Corral puts on agent commits when the
+/// co-author trailer setting is on. Single source of truth: the onboarding
+/// prompt below, the Settings hint (via `platform_defaults`), and AGENTS.md's
+/// working agreement all name this one value.
+///
+/// The address is a real mailbox on `getcorral.app` with a Gravatar, so
+/// GitHub renders Corral's avatar beside the co-author on commits.
+pub const CO_AUTHOR_TRAILER: &str = "Co-Authored-By: Corral <noreply@getcorral.app>";
+
 /// Corral-specific guidance for OpenCode v2's `browser.*` tools, injected as a
 /// separate session instruction entry (`corral-browser`) so it applies to
 /// resumed sessions too. The built-in `browser` skill already documents the
@@ -214,12 +223,11 @@ pub fn system_prompt(
         .push_str(". Don't wrap short commands; only use it for work that will outlive the turn.");
 
     if co_author_trailer {
-        prompt.push_str(
+        prompt.push_str(&format!(
             "\n\n---\n\nWhen you create git commits in this session, add a \
-             `Co-Authored-By: Corral <noreply@getcorral.app>` trailer at the \
-             end of the commit message. Never add any other `Co-Authored-By` \
-             trailer.",
-        );
+             `{CO_AUTHOR_TRAILER}` trailer at the end of the commit message. \
+             Never add any other `Co-Authored-By` trailer."
+        ));
     }
 
     let extra = extra_instructions.trim();
@@ -302,7 +310,7 @@ mod tests {
     #[test]
     fn includes_co_author_trailer_when_enabled() {
         let prompt = system_prompt("corral", "hulling", "", "", true, "", Some(CLI));
-        assert!(prompt.contains("Co-Authored-By: Corral <noreply@getcorral.app>"));
+        assert!(prompt.contains(CO_AUTHOR_TRAILER));
         // The old domain must not leak back in.
         assert!(!prompt.contains("corral.dev"));
     }

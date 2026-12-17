@@ -400,6 +400,10 @@ pub struct PlatformDefaults {
     /// at all: on Linux the answer is always "not applicable", and not
     /// mounting the row there is simpler than rendering a disabled one.
     cli_link_supported: bool,
+    /// The `Co-Authored-By` trailer agent commits carry when the co-author
+    /// trailer setting is on — `corral_core::onboarding::CO_AUTHOR_TRAILER`,
+    /// so Settings' hint can't drift from the prompt that actually emits it.
+    co_author_trailer: &'static str,
 }
 
 #[tauri::command]
@@ -421,6 +425,7 @@ pub fn platform_defaults() -> PlatformDefaults {
             &["alacritty", "ghostty", "kitty"]
         },
         cli_link_supported: corral_core::cli_install::supported(),
+        co_author_trailer: corral_core::onboarding::CO_AUTHOR_TRAILER,
     }
 }
 
