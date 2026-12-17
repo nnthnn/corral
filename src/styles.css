@@ -874,17 +874,25 @@ body.suspend-hover * {
  * and for a `border-box` element those computed values *include* the element's
  * padding, which FitAddon never subtracts. Tailwind preflight makes every
  * element `border-box`, so any padded terminal container (the agent pane's
- * `py-1.5 px-2`, the Run/Setup logs' `p-1`) made FitAddon believe it had more
- * room than the content box really did — rounding the row (or column) count up
- * by one whenever the size landed near a cell boundary, spilling the last row
- * past the bottom edge (visibly clipping pi's status bar). Forcing content-box
- * makes `getComputedStyle` report the content box, exactly what FitAddon's
- * math assumes. Applied to: `.term-pane` (session.ts), RunPanel, and
- * ProvisionPanel. The rendered layout is unchanged because each of these is
- * (`absolute inset-0` with auto width/height, or a fixed height whose wrapper
- * was moved outward) under either box model. */
+ * `.term-pane`, the Run/Setup logs' `pl-2 py-1.5`) made FitAddon believe it
+ * had more room than the content box really did — rounding the row (or column)
+ * count up by one whenever the size landed near a cell boundary, spilling the
+ * last row past the bottom edge (visibly clipping pi's status bar). Forcing
+ * content-box makes `getComputedStyle` report the content box, exactly what
+ * FitAddon's math assumes. Applied to: `.term-pane` (session.ts, normal flow
+ * inside `#terminals`, a `h-full` block in the pane's flex column) and the
+ * Run/Setup log boxes (`min-h-full` inside `.log-scroll`). */
 .xterm-fit {
   box-sizing: content-box;
+}
+
+/* xterm sizes `.xterm-screen` and its canvas inline to `cols * cellWidth`,
+ * which can be a few pixels narrower than the pane, leaving a visible strip
+ * after the last column. Fill the pane's width: nothing is clipped or
+ * scaled except the painted canvas width matches the box. */
+#terminals .term-pane .xterm-scrollable-element > .xterm-screen,
+#terminals .term-pane .xterm-scrollable-element > .xterm-screen canvas {
+  width: 100% !important;
 }
 
 /* The read-only log viewers' (Run and Setup) outer box. The xterm inside is

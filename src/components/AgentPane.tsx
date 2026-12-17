@@ -78,7 +78,7 @@ export function AgentPane({ hidden }: { hidden: boolean }) {
   const loadingTerminal = running && !hasTerminal;
 
   return (
-    <div id="agent-pane" className="tab-pane absolute inset-0" hidden={hidden}>
+    <div id="agent-pane" className="tab-pane h-full" hidden={hidden}>
       {/* Over a terminal, and over the briefing's "Starting…" too: a
           session is `running` a moment before its terminal attaches, so the
           state and Stop are already in the toolbar there rather than waiting
@@ -88,7 +88,7 @@ export function AgentPane({ hidden }: { hidden: boolean }) {
       {wt && (hasTerminal || running) && (
         <AgentToolbar wt={wt} status={status} />
       )}
-      <div className="relative flex-1 min-h-0">
+      <div className="flex-1 min-h-0">
         <TerminalHost />
         {/* Over the briefing only (a terminal's toolbar says it), and only
          * while stopped/done/exited — a running session's working/waiting

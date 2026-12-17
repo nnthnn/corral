@@ -103,11 +103,5 @@ export function TerminalHost() {
     else sessionMgr.hideAll();
   }, [selectedId, running, activeTab, settingsOpen, terminalsVersion]);
 
-  return (
-    <div
-      id="terminals"
-      ref={containerRef}
-      className="terminals absolute inset-0"
-    />
-  );
+  return <div id="terminals" ref={containerRef} className="terminals h-full" />;
 }
