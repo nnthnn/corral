@@ -18,23 +18,6 @@ use crate::json_store;
 use crate::paths;
 use crate::secret;
 
-/// Default external-editor command for the "Zed" button. Zed's CLI is named
-/// differently per platform: distro packages on Linux install `zeditor` (the
-/// `zed` name is often a stale wrapper — see AGENTS.md), while the macOS app
-/// installs `zed`.
-#[cfg(target_os = "macos")]
-pub const DEFAULT_EDITOR_COMMAND: &str = "zed";
-#[cfg(not(target_os = "macos"))]
-pub const DEFAULT_EDITOR_COMMAND: &str = "zeditor";
-
-/// Default external-terminal command for the "Shell" button. macOS has no
-/// `--working-directory` convention: `open -a Terminal <dir>` is the
-/// equivalent (see `commands/system.rs::terminal_args`).
-#[cfg(target_os = "macos")]
-pub const DEFAULT_TERMINAL_COMMAND: &str = "open";
-#[cfg(not(target_os = "macos"))]
-pub const DEFAULT_TERMINAL_COMMAND: &str = "ghostty";
-
 fn settings_path() -> Result<PathBuf> {
     Ok(settings_path_in(&paths::config_root()?))
 }
@@ -48,7 +31,6 @@ fn settings_path_in(config_root: &std::path::Path) -> PathBuf {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub editor_command: String,
     pub notifications_enabled: bool,
     pub terminal_font_size: u16,
     /// Diff viewer font size in pixels. Independently adjustable from
@@ -115,18 +97,14 @@ pub struct Settings {
     /// means "use the default" (`~/corral`) — see `config::worktrees_root`.
     /// May contain a leading `~` for the home directory.
     pub worktrees_root: String,
-    /// Command used by the "Shell" button to open an external terminal at a
-    /// worktree's path (e.g. `ghostty`, `alacritty`, `kitty` on Linux, `open`
-    /// on macOS — see `DEFAULT_TERMINAL_COMMAND`).
-    pub terminal_command: String,
     /// The editor the header's "Open with" split button opens by default,
-    /// recalled from the last pick in its menu — a command name from the
-    /// frontend's editor list (`zeditor`, `code`, …). Empty means "none picked
-    /// yet", and the button falls back to `editor_command`.
+    /// recalled from the last pick in its menu — a key from the frontend's
+    /// editor list (`zed`, `code`, …). Empty means "none picked yet", and
+    /// the button opens the catalog's first editor.
     pub open_with_editor: String,
     /// The terminal the "Open with" menu's terminal half opens by default,
-    /// same shape as `open_with_editor` (falls back to `terminal_command`
-    /// when empty).
+    /// same shape as `open_with_editor` (the catalog's first terminal is the
+    /// fallback).
     pub open_with_terminal: String,
     /// Which of the two the "Open with" button's main half opens: the group
     /// (`"editor"` or `"terminal"`) of the last menu pick. Empty means none
@@ -204,7 +182,6 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            editor_command: DEFAULT_EDITOR_COMMAND.into(),
             notifications_enabled: true,
             terminal_font_size: 13,
             diff_font_size: 16,
@@ -226,7 +203,6 @@ impl Default for Settings {
             delete_branch_default: true,
             caffeinate_enabled: true,
             worktrees_root: String::new(),
-            terminal_command: DEFAULT_TERMINAL_COMMAND.into(),
             open_with_editor: String::new(),
             open_with_terminal: String::new(),
             open_with_kind: String::new(),
@@ -551,7 +527,6 @@ mod tests {
         assert!(s.caffeinate_enabled);
         assert!(s.project_order.is_empty());
         assert!(s.pinned_worktrees.is_empty());
-        assert_eq!(s.terminal_command, DEFAULT_TERMINAL_COMMAND);
         assert!(!s.idle_timeout_enabled);
         assert_eq!(s.idle_timeout_minutes, 30);
     }
@@ -611,32 +586,30 @@ mod tests {
         assert_eq!(s.worktrees_root, "");
     }
 
+    /// `editor_command` and `terminal_command` used to live in `Settings`
+    /// (and in every shipped `settings.json`). They're gone — the Open-with
+    /// menu owns app choice, and `corral open` reads `$VISUAL`/`$EDITOR`.
+    /// A file still holding them must load cleanly and be rewritten without
+    /// the stale keys on the next save.
     #[test]
-    fn terminal_command_defaults_to_the_platform_default() {
-        let s = Settings::default();
-        assert_eq!(s.terminal_command, DEFAULT_TERMINAL_COMMAND);
-    }
+    fn removed_editor_and_terminal_commands_are_ignored_and_rewritten_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = settings_path_in(dir.path());
+        std::fs::write(
+            &path,
+            r#"{"editor_command":"code","terminal_command":"kitty","sidebar_width":300}"#,
+        )
+        .unwrap();
 
-    #[test]
-    fn editor_command_defaults_to_the_platform_default() {
-        let s = Settings::default();
-        assert_eq!(s.editor_command, DEFAULT_EDITOR_COMMAND);
-    }
+        let mut loaded = load_under(&path).unwrap();
+        assert_eq!(loaded.sidebar_width, 300);
+        loaded.sidebar_width = 320;
+        save_under(&path, &loaded).unwrap();
 
-    #[test]
-    fn deserializes_missing_terminal_command_to_the_platform_default() {
-        // Simulates a settings.json written before this field existed.
-        let json = r#"{
-            "editor_command": "zeditor",
-            "notifications_enabled": true,
-            "terminal_font_size": 13,
-            "collapsed_groups": [],
-            "sidebar_collapsed": false,
-            "changes_collapsed": false,
-            "extra_instructions": ""
-        }"#;
-        let s: Settings = serde_json::from_str(json).unwrap();
-        assert_eq!(s.terminal_command, DEFAULT_TERMINAL_COMMAND);
+        let blob = std::fs::read_to_string(&path).unwrap();
+        assert!(!blob.contains("editor_command"), "stale key kept: {blob}");
+        assert!(!blob.contains("terminal_command"), "stale key kept: {blob}");
+        assert_eq!(load_under(&path).unwrap().sidebar_width, 320);
     }
 
     #[test]
@@ -677,7 +650,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let s = Settings {
-            editor_command: "code".into(),
             notifications_enabled: false,
             terminal_font_size: 16,
             collapsed_groups: vec!["corral".into(), "other-project".into()],
@@ -698,7 +670,6 @@ mod tests {
             delete_branch_default: false,
             caffeinate_enabled: false,
             worktrees_root: "~/elsewhere".into(),
-            terminal_command: "alacritty".into(),
             open_with_editor: "cursor".into(),
             open_with_terminal: "kitty".into(),
             open_with_kind: "terminal".into(),
@@ -719,7 +690,6 @@ mod tests {
         save_under(&path, &s).unwrap();
         let loaded = load_under(&path).unwrap();
 
-        assert_eq!(loaded.editor_command, s.editor_command);
         assert_eq!(loaded.notifications_enabled, s.notifications_enabled);
         assert_eq!(loaded.terminal_font_size, s.terminal_font_size);
         assert_eq!(loaded.collapsed_groups, s.collapsed_groups);
@@ -740,7 +710,6 @@ mod tests {
         assert_eq!(loaded.delete_branch_default, s.delete_branch_default);
         assert_eq!(loaded.caffeinate_enabled, s.caffeinate_enabled);
         assert_eq!(loaded.worktrees_root, s.worktrees_root);
-        assert_eq!(loaded.terminal_command, s.terminal_command);
         assert_eq!(loaded.open_with_editor, s.open_with_editor);
         assert_eq!(loaded.open_with_terminal, s.open_with_terminal);
         assert_eq!(loaded.open_with_kind, s.open_with_kind);
@@ -891,16 +860,19 @@ mod tests {
         // its rewrite.
         // The other process's save lands first.
         let mut saved = load_under(&path).unwrap();
-        saved.editor_command = "vim".into();
+        saved.worktrees_root = "~/wt".into();
         save_under(&path, &saved).unwrap();
 
         let loaded = load_under(&path).unwrap();
-        assert_eq!(loaded.editor_command, "vim", "concurrent save was reverted");
+        assert_eq!(
+            loaded.worktrees_root, "~/wt",
+            "concurrent save was reverted"
+        );
         assert_eq!(loaded.sidebar_width, 300);
         assert_eq!(loaded.linear_api_key, "lin_api_legacy");
         let blob = std::fs::read_to_string(&path).unwrap();
         assert!(!blob.contains("lin_api_legacy"), "legacy key not evicted");
-        assert!(blob.contains("vim"));
+        assert!(blob.contains("~/wt"));
 
         // A second migration pass sees a clean blob and leaves it alone.
         let before = std::fs::read(&path).unwrap();

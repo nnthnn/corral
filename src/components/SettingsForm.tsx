@@ -102,20 +102,6 @@ function visibleTop(pane: HTMLElement): number {
   );
 }
 
-/** The terminal command as the field shows it. The backend stores macOS's
- * `open` as a bare command, but "open" reads as a verb, so the field says
- * "Terminal". Paired with `storedTerminal`, so the two can't drift — a one-way
- * rename here makes every open of Settings look like an unsaved edit. */
-const SHOWN_OPEN = "Terminal";
-
-function shownTerminal(command: string): string {
-  return command === "open" ? SHOWN_OPEN : command;
-}
-
-function storedTerminal(shown: string): string {
-  return shown === SHOWN_OPEN ? "open" : shown;
-}
-
 /** One setting and everything that belongs to it: label, control, hint,
  * note.
  *
@@ -420,9 +406,8 @@ export function SettingsForm() {
     () => useStore.getState().settingsSection,
   );
   const [section, setSection] = useState<SettingsSection>(() =>
-    requestedSection ? settingsSectionFor(requestedSection) : "editor-terminal",
+    requestedSection ? settingsSectionFor(requestedSection) : "general",
   );
-  const [editorCommand, setEditorCommand] = useState(initial.editor_command);
   const [notificationsEnabled, setNotificationsEnabled] = useState(
     initial.notifications_enabled,
   );
@@ -438,24 +423,16 @@ export function SettingsForm() {
     families: FALLBACK_MONOSPACE_FONTS,
     enumerated: false,
   });
-  // The backend's platform defaults for the two command fields. A blank field
-  // must persist *these* (macOS: `zed`/`open`), not a hardcoded Linux value —
-  // the backend's `Settings::default()` seeds the same pair, so saving the
-  // default verbatim round-trips instead of silently pinning `ghostty` on a
-  // Mac. Starts `null` and falls back to the loaded settings' own values, so a
-  // slow/mocked backend can't make the field look empty.
+  // The backend's compile-time platform facts (today: whether the macOS CLI
+  // link row exists). Advisory and fetched on mount; starts `null` so the CLI
+  // row stays hidden until the answer lands rather than flashing a row this
+  // platform doesn't have.
   const [platformDefaults, setPlatformDefaults] =
     useState<PlatformDefaults | null>(null);
   const [diffFontSize, setDiffFontSize] = useState(
     String(initial.diff_font_size),
   );
   const [worktreesRoot, setWorktreesRoot] = useState(initial.worktrees_root);
-  // The field shows the app's name ("Terminal"); the store holds the command
-  // (`open`). Holding the *shown* form in state and mapping back on save is
-  // what keeps opening Settings with `open` selected from looking edited.
-  const [terminalCommand, setTerminalCommand] = useState(
-    shownTerminal(initial.terminal_command),
-  );
   const [claudeExecutablePath, setClaudeExecutablePath] = useState(
     initial.claude_executable_path,
   );
@@ -684,8 +661,7 @@ export function SettingsForm() {
     monospaceFonts().then((fonts) => {
       if (!cancelled) setTerminalFonts(fonts);
     });
-    // Advisory only: if the backend can't answer, the save path falls back to
-    // whatever is already in the field, so nothing is lost.
+    // Advisory only: the CLI row stays hidden if the backend can't answer.
     invoke("platform_defaults")
       .then((defaults) => {
         if (!cancelled) setPlatformDefaults(defaults);
@@ -702,29 +678,6 @@ export function SettingsForm() {
   const missingFont = terminalFonts.enumerated
     ? firstUninstalledFamily(fontFamily, terminalFonts.families)
     : null;
-  const defaultTerminal = platformDefaults?.terminal_command ?? "ghostty";
-
-  /** The command the app would run if this field were left blank: the stored
-   * value, else the platform default, else the built-in one. A blank field
-   * keeps this instead of writing `""` into settings, which would make the
-   * "Zed"/"Shell" buttons spawn nothing. */
-  function usedEditorCommand(): string {
-    return (
-      savedSettings.editor_command ||
-      platformDefaults?.editor_command ||
-      "zeditor"
-    );
-  }
-
-  /** The terminal's, in the field's spelling. */
-  function usedTerminalCommand(): string {
-    return (
-      storedTerminal(savedSettings.terminal_command) ||
-      platformDefaults?.terminal_command ||
-      "ghostty"
-    );
-  }
-
   /** The settings blob this form would save right now, built from the live
    * field state. The one definition of "what would be saved", shared by the
    * write and by the unsaved-changes check below — so "changed" can never
@@ -749,11 +702,6 @@ export function SettingsForm() {
     const parsedIdleTimeoutMinutes = Number(idleTimeoutMinutes);
     return {
       ...current,
-      // Saved as typed. A blank command falls back to the stored value (then
-      // the platform default, then the built-in), so a `settings.json` edited
-      // to `""` is repaired on Save without a stored blank reading as an edit.
-      // Trimming here would make a stored value with padding look unsaved.
-      editor_command: editorCommand || usedEditorCommand(),
       notifications_enabled: notificationsEnabled,
       dock_badge_enabled: dockBadgeEnabled,
       extra_instructions: extraInstructions,
@@ -775,9 +723,6 @@ export function SettingsForm() {
       delete_branch_default: deleteBranchDefault,
       caffeinate_enabled: caffeinateEnabled,
       worktrees_root: worktreesRoot,
-      terminal_command: storedTerminal(
-        terminalCommand || usedTerminalCommand(),
-      ),
       idle_timeout_enabled: idleTimeoutEnabled,
       idle_timeout_minutes:
         Number.isFinite(parsedIdleTimeoutMinutes) &&
@@ -839,14 +784,8 @@ export function SettingsForm() {
 
     // Re-read after the sessionMgr calls above: setFontSize/setFontFamily
     // synchronously update the store (via onFontSizeChange/onFontFamilyChange
-    // in TerminalHost.tsx) when they detect a change, so `s.settings` captured
-    // before those calls is stale. Spreading from a fresh read here ensures
-    // we don't clobber the font values they just applied.
-    // Fall back to the loaded value (not a hardcoded string) so a failed
-    // `platform_defaults` fetch can never blank out a real setting. If the
-    // stored value is *also* blank, save the platform default so a
-    // hand-edited `settings.json` with "" gets repaired on the next Save
-    // instead of persisting an empty command.
+    // in TerminalHost.tsx) when they detect a change, so the store captured
+    // before those calls is stale; `draftSettings` reads it fresh.
     const typedLinearKey = linearApiKey.trim();
     const updated = draftSettings();
     try {
@@ -883,20 +822,13 @@ export function SettingsForm() {
   // is anything that differs from what is stored — including one made and then
   // undone. Compared field-by-field rather than by JSON.stringify so key order
   // in the store can't fake a diff.
-  // A blank command is not an edit: it means "keep running what's stored", so
-  // its save-time fallback must not count. Every other field the stored blob
-  // has is compared as written (`pickKnown` drops the rest).
+  // Every field the stored blob has is compared as written (`pickKnown` drops
+  // the rest). The unsaved marker is derived, not set on change, so undoing
+  // an edit clears it.
   const draft = draftSettings();
-  const keepsStoredWhenBlank = ["editor_command", "terminal_command"];
   const dirty = Object.keys(draft).some(
     (key) =>
-      draft[key as keyof Settings] !== savedSettings[key as keyof Settings] &&
-      !(
-        keepsStoredWhenBlank.includes(key) &&
-        (key === "editor_command"
-          ? editorCommand === ""
-          : terminalCommand === "")
-      ),
+      draft[key as keyof Settings] !== savedSettings[key as keyof Settings],
   );
 
   // Ctrl/Cmd+S saves from anywhere in Settings, including while a field has
@@ -1173,60 +1105,21 @@ export function SettingsForm() {
           </nav>
           <div className={styles.content}>
             <section
-              id="settings-section-editor-terminal"
+              id="settings-section-general"
               className={styles.section}
-              aria-label="Editor & Terminal settings"
+              aria-label="General settings"
             >
               <h3
                 className={styles.sectionTitle}
-                hidden={searching && hiddenGroups.includes("editor-terminal")}
+                hidden={searching && hiddenGroups.includes("general")}
               >
-                Editor &amp; Terminal
+                General
               </h3>
               <div className={styles.sectionCard}>
                 <SettingsField
-                  label="Editor command"
-                  hint="Runs when you press the editor button."
-                  group="editor-terminal"
-                >
-                  <input
-                    className="settings-mono"
-                    list="editor-command-list"
-                    placeholder={platformDefaults?.editor_command ?? "zeditor"}
-                    required
-                    value={editorCommand}
-                    onChange={(e) => setEditorCommand(e.target.value)}
-                  />
-                  <datalist id="editor-command-list">
-                    <option value="zed" />
-                    <option value="zeditor" />
-                  </datalist>
-                </SettingsField>
-                <SettingsField
-                  label="Terminal app"
-                  hint="The Shell button opens the worktree here."
-                  group="editor-terminal"
-                >
-                  <input
-                    className="settings-mono"
-                    list="terminal-command-list"
-                    placeholder={
-                      defaultTerminal === "open" ? "Terminal" : defaultTerminal
-                    }
-                    required
-                    value={terminalCommand}
-                    onChange={(e) => setTerminalCommand(e.target.value)}
-                  />
-                  <datalist id="terminal-command-list">
-                    {platformDefaults?.terminal_presets.map((preset) => (
-                      <option key={preset} value={preset} />
-                    ))}
-                  </datalist>
-                </SettingsField>
-                <SettingsField
                   label="Worktrees root"
                   hint="Where new worktrees go. Existing ones stay put."
-                  group="editor-terminal"
+                  group="general"
                 >
                   <input
                     className="settings-mono"
@@ -1238,7 +1131,7 @@ export function SettingsForm() {
                 <SettingsField
                   label="Terminal font"
                   keywords="monospace typeface font"
-                  group="editor-terminal"
+                  group="general"
                   note={
                     missingFont && (
                       <span className={styles.fieldNoteText}>
@@ -1264,7 +1157,7 @@ export function SettingsForm() {
                 {/* Terminal and diff sizes are one concern (text size), so they
                     share a row: two small number fields with their unit, rather
                     than two full-width inputs on rows of their own. */}
-                <SettingsField label="Font size" group="editor-terminal">
+                <SettingsField label="Font size" group="general">
                   <div
                     className={clsx(
                       styles.inlineFields,
@@ -1307,12 +1200,11 @@ export function SettingsForm() {
                 </SettingsField>
                 {/* macOS only: the `.deb`/`.rpm` already ship `/usr/bin/corral`.
                     `platform_defaults` is a compile-time platform fact from
-                    Rust, asked once on mount like the editor/terminal
-                    defaults above; until it answers (or in the preview
-                    gallery) the row stays hidden rather than flashing a
-                    Linux-irrelevant one. */}
+                    Rust, asked once on mount; until it answers (or in the
+                    preview gallery) the row stays hidden rather than flashing
+                    a Linux-irrelevant one. */}
                 <CliLinkSection
-                  group="editor-terminal"
+                  group="general"
                   supported={platformDefaults?.cli_link_supported ?? false}
                 />
               </div>

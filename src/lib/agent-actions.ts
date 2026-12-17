@@ -3,7 +3,7 @@ import type { Worktree } from "../types";
 import { wtId } from "../utils";
 import { resetAlertLatch } from "./notifications";
 import { invoke } from "./tauri";
-import { showError, type ToastInput } from "./toasts";
+import { showError } from "./toasts";
 
 export const agentButtonLabel = (wt: Worktree): string =>
   wt.has_resumable_session ? "Resume agent" : "Start agent";
@@ -89,14 +89,12 @@ export async function restartFresh(id: string): Promise<void> {
   if (wt) await startAgent(wt, true);
 }
 
-/** Open `wt` in an editor. `command` defaults to the configured
- * `editor_command`; the header's "Open with" menu passes the app the user
- * picked instead, without rewriting the setting. `label` names that app in the
- * error toast. */
+/** Open `wt` in `command` from the Open with catalog. `label` names that app
+ * in the error toast. */
 export async function openEditor(
   wt: Worktree,
-  command = useStore.getState().settings.editor_command,
-  label = "Editor",
+  command: string,
+  label: string,
 ): Promise<void> {
   try {
     await invoke("open_in_zed", { path: wt.path, editorCommand: command });
@@ -105,19 +103,22 @@ export async function openEditor(
       title: `${label} didn't open`,
       subject: wtId(wt),
       output: err,
-      ...settingsFix(
-        command === useStore.getState().settings.editor_command,
-        "editor",
-      ),
+      detail: `Make sure \`${command}\` is on your PATH.`,
     });
   }
 }
 
-/** Open `wt` in a terminal. Same `command`/`label` story as `openEditor`. */
+/** Open `wt` in a terminal. Same `command`/`label` story as `openEditor`.
+ *
+ * On macOS `Terminal`, `iTerm2` and `Warp` are launched through `/usr/bin/open`
+ * with a bundle id (or Warp's URL scheme), so the failure toast doesn't suggest
+ * adding them to PATH. `ghostty` on macOS is launched as the CLI when it's on
+ * PATH and by bundle id (`com.mitchellh.ghostty`) when it isn't — the error
+ * says which path failed. */
 export async function openTerminal(
   wt: Worktree,
-  command = useStore.getState().settings.terminal_command,
-  label = "Terminal",
+  command: string,
+  label: string,
 ): Promise<void> {
   try {
     await invoke("open_terminal", { path: wt.path, terminalCommand: command });
@@ -126,26 +127,49 @@ export async function openTerminal(
       title: `${label} didn't open`,
       subject: wtId(wt),
       output: err,
-      ...settingsFix(
-        command === useStore.getState().settings.terminal_command,
-        "terminal",
-      ),
+      detail: terminalMissingHint(command, err),
     });
   }
 }
 
-/** Point at Settings when the command that failed is the one set there. An
- * app picked from "Open with" isn't, so Settings can't fix it. */
-function settingsFix(
-  fromSettings: boolean,
-  what: "editor" | "terminal",
-): Pick<ToastInput, "detail" | "action"> {
-  if (!fromSettings) return {};
-  return {
-    detail: `Check the ${what} command in Settings.`,
-    action: {
-      label: "Open Settings",
-      run: () => useStore.setState({ settingsOpen: true }),
-    },
-  };
+/** The failure toast's detail for a terminal that didn't open, or `undefined`
+ * when the backend's failure came from launching a macOS app bundle (which a
+ * PATH entry can't fix). */
+function terminalMissingHint(
+  command: string,
+  err: unknown,
+): string | undefined {
+  if (bundleLaunchFailure(command, err)) return undefined;
+  return `Make sure \`${command}\` is on your PATH.`;
+}
+
+/** Whether the backend's error is a macOS `/usr/bin/open` bundle-id failure:
+ * `LSCopyApplicationURLsForBundleIdentifier() failed while trying to determine
+ * the application with bundle identifier <id>` for a `-b` launch, or
+ * `No application knows how to open URL warp://…` for Warp. A PATH spawn
+ * failure (`failed to launch <command>: …`) never looks like either.
+ *
+ * `ghostty` is checked by its bundle id: on macOS the backend only reaches
+ * the bundle path when `ghostty` isn't on PATH, and only that path names
+ * `com.mitchellh.ghostty`; a CLI spawn error doesn't. */
+function bundleLaunchFailure(command: string, err: unknown): boolean {
+  const text = err instanceof Error ? err.message : String(err);
+  if (command === "Warp") return text.includes("warp://");
+  const bundleId = terminalBundleId(command);
+  return bundleId !== undefined && text.includes(bundleId);
+}
+
+/** The macOS bundle id `commands/system.rs::macos_terminal_app` launches for
+ * a terminal preset. */
+function terminalBundleId(command: string): string | undefined {
+  switch (command) {
+    case "Terminal":
+      return "com.apple.Terminal";
+    case "iTerm2":
+      return "com.googlecode.iterm2";
+    case "ghostty":
+      return "com.mitchellh.ghostty";
+    default:
+      return undefined;
+  }
 }

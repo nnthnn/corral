@@ -20,29 +20,15 @@ function mockInvoke(
   }) as typeof invoke);
 }
 
-/** The backend's platform defaults as the form fetches them on mount. */
+/** The backend's platform facts as the form fetches them on mount. */
 const PLATFORM_DEFAULTS = {
-  editor_command: "zeditor",
-  terminal_command: "ghostty",
-  terminal_presets: ["alacritty", "ghostty", "kitty"],
   cli_link_supported: false,
   co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
 };
 
 const MACOS_DEFAULTS = {
-  editor_command: "zed",
-  terminal_command: "open",
   cli_link_supported: true,
   co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
-  terminal_presets: [
-    "alacritty",
-    "ghostty",
-    "iTerm2",
-    "kitty",
-    "Otty",
-    "Terminal",
-    "Warp",
-  ],
 };
 
 beforeEach(() => {
@@ -68,13 +54,20 @@ describe("SettingsPanel", () => {
       settingsOpen: true,
       settings: {
         ...s.settings,
-        editor_command: "zed",
+        worktrees_root: "~/wt",
         terminal_font_size: 18,
       },
     }));
     render(<SettingsPanel />);
-    expect(screen.getByDisplayValue("zed")).toBeInTheDocument();
+    expect(screen.getByLabelText("Worktrees root")).toHaveValue("~/wt");
     expect(screen.getByDisplayValue("18")).toBeInTheDocument();
+  });
+
+  it("no longer offers the dead Editor command and Terminal app fields", () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+    expect(screen.queryByLabelText("Editor command")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Terminal app")).not.toBeInTheDocument();
   });
 
   it("shows the storage hint the backend sends", async () => {
@@ -519,95 +512,6 @@ describe("SettingsPanel", () => {
     await screen.findByText("Error: disk full");
   });
 
-  it("persists the platform default when the command fields are blank", async () => {
-    // Regression guard for the frontend/backend default split: the platform
-    // default is macOS `zed`/`open`, so a blank field must save *that* — not
-    // the hardcoded Linux `zeditor`/`ghostty`, which would silently pin a Mac
-    // to a terminal command it doesn't have.
-    mockInvoke({
-      platform_defaults: async () => MACOS_DEFAULTS,
-      save_settings: async () => undefined,
-    });
-    useStore.setState((s) => ({
-      settingsOpen: true,
-      settings: { ...s.settings, editor_command: "", terminal_command: "" },
-    }));
-    render(<SettingsPanel />);
-    // Let the advisory mount fetch land so the placeholder reflects the
-    // platform default — the save path reads it synchronously.
-    await vi.waitFor(() =>
-      expect(screen.getByPlaceholderText("zed")).toBeInTheDocument(),
-    );
-
-    // Submitted directly rather than by clicking: both command inputs are
-    // `required`, so native constraint validation blocks a click-through on an
-    // empty field. This is the state a settings.json with `""` loads into.
-    fireEvent.submit(document.querySelector("form") as HTMLFormElement);
-
-    await vi.waitFor(() => {
-      const saved = useStore.getState().settings;
-      expect(saved.editor_command).toBe("zed");
-      expect(saved.terminal_command).toBe("open");
-    });
-  });
-
-  it("offers macOS terminal presets while keeping the field editable", async () => {
-    mockInvoke({
-      platform_defaults: async () => MACOS_DEFAULTS,
-      save_settings: async () => undefined,
-    });
-    useStore.setState((s) => ({
-      settingsOpen: true,
-      settings: { ...s.settings, terminal_command: "open" },
-    }));
-    render(<SettingsPanel />);
-
-    const input = screen.getByRole<HTMLInputElement>("combobox", {
-      name: "Terminal app",
-    });
-    expect(input).toHaveValue("Terminal");
-    await vi.waitFor(() => {
-      expect(Array.from(input.list?.options ?? [], (o) => o.value)).toEqual(
-        MACOS_DEFAULTS.terminal_presets,
-      );
-    });
-
-    fireEvent.change(input, { target: { value: "Otty" } });
-    fireEvent.click(screen.getByRole("button", { name: /save/i }));
-    await vi.waitFor(() =>
-      expect(useStore.getState().settings.terminal_command).toBe("Otty"),
-    );
-  });
-
-  it("never blanks the command fields when the platform defaults are unavailable", async () => {
-    // The blank-field fallback must never produce an empty command just
-    // because the advisory fetch failed — an empty `editor_command` would
-    // make the "Zed" button spawn nothing.
-    mockInvoke({
-      platform_defaults: async () => {
-        throw new Error("unavailable");
-      },
-      save_settings: async () => undefined,
-    });
-    useStore.setState((s) => ({
-      settingsOpen: true,
-      settings: {
-        ...s.settings,
-        editor_command: "",
-        terminal_command: "",
-      },
-    }));
-    render(<SettingsPanel />);
-    fireEvent.submit(document.querySelector("form") as HTMLFormElement);
-
-    await vi.waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("save_settings", expect.anything()),
-    );
-    const saved = useStore.getState().settings;
-    expect(saved.editor_command).not.toBe("");
-    expect(saved.terminal_command).not.toBe("");
-  });
-
   it("marks unsaved changes, and clears the mark once saved", async () => {
     useStore.setState({ settingsOpen: true });
     const save = vi.fn(async () => undefined);
@@ -631,12 +535,10 @@ describe("SettingsPanel", () => {
   });
 
   it("doesn't report edits on open, whatever the stored values look like", () => {
-    // Every way a stored value can differ from what the field shows used to
-    // read as an edit: `/open` shown as "Terminal", padding, a blank command
-    // standing in for "use PATH", or a number out of the field's range.
+    // A stored value can differ from what the field shows in the two ways the
+    // form still normalizes — padding around a path, and a number outside
+    // the field's range — and neither may read as an edit.
     const stored: Partial<Settings> = {
-      editor_command: "",
-      terminal_command: "open",
       worktrees_root: " ~/worktrees ",
       harness: "opencode2",
       opencode2_executable_path: " /usr/local/bin/opencode ",
@@ -660,40 +562,15 @@ describe("SettingsPanel", () => {
     }
   });
 
-  it("round-trips the shown terminal name back to the stored command", async () => {
-    useStore.setState({
-      settingsOpen: true,
-      settings: {
-        ...useStore.getState().settings,
-        terminal_command: "open",
-      },
-    });
-    const save = vi.fn(async () => undefined);
-    mockInvoke({ save_settings: save });
-    render(<SettingsPanel />);
-
-    // The field says "Terminal"; saving without touching it must leave the
-    // stored `open` alone rather than writing the label.
-    expect(screen.getByLabelText("Terminal app")).toHaveValue("Terminal");
-    act(() => {
-      fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    });
-    await vi.waitFor(() =>
-      expect(useStore.getState().settings.terminal_command).toBe("open"),
-    );
-  });
-
   it("doesn't mark anything unsaved when opened on a real saved blob", () => {
     // A real `settings.json` omits fields an older build never wrote
-    // (`browser_enabled`, `linear_api_key`), and carries values the form shows
-    // differently (`open` → "Terminal"). Neither may read as an edit. This is
-    // the bug where Settings opened dirty on a real profile but not in the
-    // defaults-based fixtures.
+    // (`browser_enabled`, `linear_api_key`); that must not read as an edit.
+    // This is the bug where Settings opened dirty on a real profile but not in
+    // the defaults-based fixtures.
     useStore.setState(useStore.getInitialState());
     useStore.setState({
       settingsOpen: true,
       settings: {
-        editor_command: "zed",
         notifications_enabled: true,
         terminal_font_size: 13,
         diff_font_size: 16,
@@ -713,7 +590,6 @@ describe("SettingsPanel", () => {
         delete_branch_default: true,
         caffeinate_enabled: true,
         worktrees_root: "",
-        terminal_command: "ghostty",
         idle_timeout_enabled: false,
         idle_timeout_minutes: 30,
         claude_executable_path: "",
@@ -735,7 +611,6 @@ describe("SettingsPanel", () => {
     // the user never touched.
     useStore.setState(useStore.getInitialState());
     const stored = {
-      editor_command: "zed",
       notifications_enabled: true,
       terminal_font_size: 13,
       diff_font_size: 16,
@@ -755,7 +630,6 @@ describe("SettingsPanel", () => {
       delete_branch_default: true,
       caffeinate_enabled: true,
       worktrees_root: "",
-      terminal_command: "open",
       idle_timeout_enabled: false,
       idle_timeout_minutes: 30,
       claude_executable_path: "",
@@ -942,13 +816,14 @@ describe("SettingsPanel", () => {
     useStore.setState({ settingsOpen: true });
     render(<SettingsPanel />);
 
-    // One scrolling page: Editor & Terminal's fields and Integrations' are
+    // One scrolling page: General's fields and Integrations' are
     // both rendered, rather than one section swapped in at a time.
-    expect(screen.getByLabelText("Editor command")).toBeVisible();
+    expect(screen.getByLabelText("Worktrees root")).toBeVisible();
     expect(screen.getByLabelText("Linear API key")).toBeVisible();
-    expect(
-      screen.getByRole("link", { name: "Editor & Terminal" }),
-    ).toHaveAttribute("aria-current", "location");
+    expect(screen.getByRole("link", { name: "General" })).toHaveAttribute(
+      "aria-current",
+      "location",
+    );
 
     act(() => {
       fireEvent.click(screen.getByRole("link", { name: "Integrations" }));
@@ -958,9 +833,9 @@ describe("SettingsPanel", () => {
       "aria-current",
       "location",
     );
-    expect(
-      screen.getByRole("link", { name: "Editor & Terminal" }),
-    ).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("link", { name: "General" })).not.toHaveAttribute(
+      "aria-current",
+    );
   });
 
   it("filters fields across every section while searching", () => {
@@ -974,9 +849,7 @@ describe("SettingsPanel", () => {
 
     // A hit on Advanced shows even though General is the selected page.
     expect(screen.getByLabelText("Linear API key")).toBeVisible();
-    expect(
-      document.querySelector('input[list="editor-command-list"]'),
-    ).not.toBeVisible();
+    expect(screen.getByLabelText("Worktrees root")).not.toBeVisible();
     // The match is highlighted in the searchable label.
     expect(screen.getByText("Linear", { selector: "mark" })).toBeVisible();
   });
@@ -1069,7 +942,7 @@ describe("SettingsPanel", () => {
     render(<SettingsPanel />);
 
     for (const [link, section] of [
-      ["Editor & Terminal", "settings-section-editor-terminal"],
+      ["General", "settings-section-general"],
       ["Agent", "settings-section-agent"],
       ["Notifications", "settings-section-notifications"],
       ["Workflow", "settings-section-workflow"],
@@ -1114,12 +987,7 @@ describe("SettingsPanel", () => {
     // section's card is hidden outright, so its title isn't standing over an
     // empty panel.
     expect(screen.getByRole("heading", { name: "Agent" })).toBeVisible();
-    for (const other of [
-      "Editor & Terminal",
-      "Workflow",
-      "Power",
-      "Diagnostics",
-    ]) {
+    for (const other of ["General", "Workflow", "Power", "Diagnostics"]) {
       expect(
         screen.queryByRole("heading", { name: other }),
       ).not.toBeInTheDocument();
@@ -1304,9 +1172,10 @@ describe("SettingsPanel", () => {
     // At the top the first section is current, whatever its offset.
     scrollTo(0);
     await vi.waitFor(() =>
-      expect(
-        screen.getByRole("link", { name: "Editor & Terminal" }),
-      ).toHaveAttribute("aria-current", "location"),
+      expect(screen.getByRole("link", { name: "General" })).toHaveAttribute(
+        "aria-current",
+        "location",
+      ),
     );
 
     // Scrolled past Agent's top (one section down): Agent is current, and it
@@ -1318,9 +1187,9 @@ describe("SettingsPanel", () => {
         "location",
       ),
     );
-    expect(
-      screen.getByRole("link", { name: "Editor & Terminal" }),
-    ).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("link", { name: "General" })).not.toHaveAttribute(
+      "aria-current",
+    );
 
     paneRect.mockRestore();
   });

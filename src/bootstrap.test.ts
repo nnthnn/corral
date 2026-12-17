@@ -26,11 +26,15 @@ beforeEach(() => {
   vi.mocked(windowChromeKind).mockReset().mockResolvedValue("none");
 });
 
+const MACOS_PLATFORM = {
+  cli_link_supported: true,
+  co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+};
+
 describe("bootstrap", () => {
   it("loads settings, initializes notifications, and loads worktrees", async () => {
     vi.mocked(invoke)
       .mockResolvedValueOnce({
-        editor_command: "zeditor",
         notifications_enabled: true,
         terminal_font_size: 13,
         collapsed_groups: [],
@@ -38,6 +42,10 @@ describe("bootstrap", () => {
         changes_collapsed: false,
         extra_instructions: "",
       }) // get_settings
+      .mockResolvedValueOnce({
+        cli_link_supported: false,
+        co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+      }) // platform_defaults
       .mockResolvedValueOnce("/home/alice") // home_dir
       .mockResolvedValueOnce("/tmp/icon.png") // notify_icon
       .mockResolvedValueOnce([]) // list_worktrees
@@ -48,10 +56,50 @@ describe("bootstrap", () => {
     expect(listen).toHaveBeenCalledWith("fs-changed", expect.any(Function));
   });
 
+  it("fetches the platform facts at startup without blocking the first load", async () => {
+    // Advisory: the store lands once the answer does, and a slow answer
+    // doesn't hold up the listener/watcher setup that follows it.
+    let settle!: (value: typeof MACOS_PLATFORM) => void;
+    vi.mocked(invoke).mockImplementation(((cmd: string) => {
+      if (cmd === "get_settings") {
+        return Promise.resolve({
+          notifications_enabled: true,
+          terminal_font_size: 13,
+          collapsed_groups: [],
+          sidebar_collapsed: false,
+          changes_collapsed: false,
+          extra_instructions: "",
+        });
+      }
+      if (cmd === "platform_defaults") {
+        return new Promise<typeof MACOS_PLATFORM>((resolve) => {
+          settle = resolve;
+        });
+      }
+      if (
+        cmd === "list_worktrees" ||
+        cmd === "list_sessions" ||
+        cmd === "list_projects"
+      ) {
+        return Promise.resolve([]);
+      }
+      return Promise.resolve(undefined);
+    }) as typeof invoke);
+    await bootstrap();
+    // Bootstrap finished while platform_defaults is still pending.
+    expect(useStore.getState().platform).toBeNull();
+    expect(listen).toHaveBeenCalledWith("fs-changed", expect.any(Function));
+    settle({ ...MACOS_PLATFORM });
+    await vi.waitFor(() =>
+      expect(useStore.getState().platform?.co_author_trailer).toContain(
+        "getcorral.app",
+      ),
+    );
+  });
+
   it("sets needsCustomChrome from the window-chrome check", async () => {
     vi.mocked(invoke)
       .mockResolvedValueOnce({
-        editor_command: "zeditor",
         notifications_enabled: true,
         terminal_font_size: 13,
         collapsed_groups: [],
@@ -59,6 +107,10 @@ describe("bootstrap", () => {
         changes_collapsed: false,
         extra_instructions: "",
       }) // get_settings
+      .mockResolvedValueOnce({
+        cli_link_supported: false,
+        co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+      }) // platform_defaults
       .mockResolvedValueOnce("/home/alice") // home_dir
       .mockResolvedValueOnce("/tmp/icon.png") // notify_icon
       .mockResolvedValueOnce([]) // list_worktrees

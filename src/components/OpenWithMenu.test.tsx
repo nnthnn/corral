@@ -11,7 +11,7 @@ const groups: OpenChoiceGroup[] = [
     kind: "editor",
     label: "Editor",
     choices: [
-      { key: "zed", label: "Zed", command: "zeditor" },
+      { key: "zed", label: "Zed", command: "zed" },
       { key: "code", label: "VS Code", command: "code" },
     ],
   },
@@ -22,7 +22,7 @@ const groups: OpenChoiceGroup[] = [
   },
 ];
 
-const zed: OpenChoice = { key: "zed", label: "Zed", command: "zeditor" };
+const zed: OpenChoice = { key: "zed", label: "Zed", command: "zed" };
 
 describe("OpenWithMenu", () => {
   it("names the main half after the current choice", () => {

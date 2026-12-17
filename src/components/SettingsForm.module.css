@@ -307,7 +307,7 @@
 /* The label and its hint must not read at the same weight: the name takes the
    text colour, the explanation stays muted. */
 /* The setting's name, and the explanation under it — the design's two-line
-   left column ("Editor command" / "Runs when you press the editor button"). */
+   left column ("Worktrees root" / "Where new worktrees go."). */
 .fieldName {
   color: var(--color-text);
   font-size: var(--text-body);
@@ -582,7 +582,7 @@
 
 /* Like `.field:last-child` and `.diagnostics:last-child`: the card's own
    border closes the last row, so a divider here draws a second hairline
-   just above it. The CLI row is the last child of Editor & Terminal. */
+   just above it. The CLI row is the last child of General. */
 .githubSection:last-child {
   border-bottom: 0;
 }

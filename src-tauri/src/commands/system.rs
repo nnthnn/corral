@@ -366,8 +366,7 @@ fn cleanup_stale_temp_files_in(
 }
 
 /// The current user's home directory, so the frontend can shorten absolute
-/// paths to `~/...` for display without ever sending a real path through a
-/// command that expects one (e.g. `open_in_zed`).
+/// paths to `~/...` for display.
 #[tauri::command]
 pub fn home_dir() -> Option<String> {
     corral_core::config::home_dir()
@@ -383,22 +382,17 @@ pub fn window_chrome() -> &'static str {
     crate::window_chrome_kind()
 }
 
-/// The platform's default external-editor and external-terminal commands —
-/// the same values `Settings::default()` seeds, so the frontend can persist a
-/// blank field as the *actual* default instead of hardcoding a Linux-only
-/// fallback (`zeditor`/`ghostty`) that would clobber macOS's `zed`/`open`.
+/// Compile-time platform facts shared with the webview: whether this platform
+/// has the macOS `/usr/local/bin/corral` link action (Settings' "CLI" row)
+/// and the `Co-Authored-By` trailer string. Both are compile-time facts, so
+/// the webview never has to guess "am I on a Mac?" from a UA or media-query —
+/// the same reason `window_chrome` lives in Rust.
+/// `cli_link_supported` is kept here rather than on `cli_link_status` so the
+/// row can decide whether to ask at all: on Linux the answer is always "not
+/// applicable", and not mounting the row there is simpler than rendering a
+/// disabled one.
 #[derive(serde::Serialize)]
 pub struct PlatformDefaults {
-    editor_command: &'static str,
-    terminal_command: &'static str,
-    terminal_presets: &'static [&'static str],
-    /// Whether this platform has the macOS `/usr/local/bin/corral` link
-    /// action (Settings' "CLI" row). A compile-time fact, like the presets,
-    /// so the webview never has to guess "am I on a Mac?" from a UA or
-    /// media-query — the same reason `window_chrome` lives in Rust. Kept here
-    /// rather than on `cli_link_status` so the row can decide whether to ask
-    /// at all: on Linux the answer is always "not applicable", and not
-    /// mounting the row there is simpler than rendering a disabled one.
     cli_link_supported: bool,
     /// The `Co-Authored-By` trailer agent commits carry when the co-author
     /// trailer setting is on — `corral_core::onboarding::CO_AUTHOR_TRAILER`,
@@ -409,21 +403,6 @@ pub struct PlatformDefaults {
 #[tauri::command]
 pub fn platform_defaults() -> PlatformDefaults {
     PlatformDefaults {
-        editor_command: corral_core::settings::DEFAULT_EDITOR_COMMAND,
-        terminal_command: corral_core::settings::DEFAULT_TERMINAL_COMMAND,
-        terminal_presets: if cfg!(target_os = "macos") {
-            &[
-                "alacritty",
-                "ghostty",
-                "iTerm2",
-                "kitty",
-                "Otty",
-                "Terminal",
-                "Warp",
-            ]
-        } else {
-            &["alacritty", "ghostty", "kitty"]
-        },
         cli_link_supported: corral_core::cli_install::supported(),
         co_author_trailer: corral_core::onboarding::CO_AUTHOR_TRAILER,
     }
@@ -497,13 +476,14 @@ fn app_log_tail() -> String {
 /// startup + failure cycles without making the paste unwieldy.
 const LOG_TAIL_LINES: usize = 400;
 
-/// Whether `command` is Zed (as `zeditor` or a path ending in it), which is the
-/// one editor here that takes `-n` for "new window".
+/// Whether `command` is Zed's CLI (or a path ending in it): `zed`, or the
+/// legacy `zeditor` name some Linux packages still install. The one editor
+/// here that takes `-n` for "new window".
 fn is_zed(command: &str) -> bool {
     std::path::Path::new(command)
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|name| name == "zeditor" || name == "zed")
+        .is_some_and(|name| name == "zed" || name == "zeditor")
 }
 
 /// Opens `path` in `editor_command`.
@@ -527,7 +507,7 @@ pub fn open_in_zed(path: String, editor_command: String) -> Result<(), String> {
 }
 
 /// Terminal-specific way of asking for a starting directory. Kitty's flag is
-/// `--directory`/`-d`, not `--working-directory` (Ghostty/Alacritty), and
+/// `--directory`/`-d`, not `--working-directory` (Ghostty), and
 /// macOS's `open` takes an app plus the folder to hand it — `open -a Terminal
 /// <dir>` is the macOS equivalent of `--working-directory`. Matched on the
 /// command's file name so a full path (e.g. `/usr/bin/kitty`) still resolves
@@ -539,10 +519,29 @@ fn terminal_args(terminal_command: &str, path: &str) -> Vec<String> {
         .unwrap_or(terminal_command);
     match program_name {
         "kitty" => vec!["--directory".to_string(), path.to_string()],
-        "otty-cli" => vec!["open".to_string(), path.to_string()],
+        // WezTerm has no `--working-directory`; `start --cwd <dir>` opens a
+        // window (or a tab in the running GUI) with the shell already there.
+        "wezterm" => vec!["start".to_string(), "--cwd".to_string(), path.to_string()],
+        // Otty's CLI takes `open <dir>` (used by the macOS branch above and
+        // on Linux); it doesn't advertise `--working-directory`.
+        "otty" | "otty-cli" => vec!["open".to_string(), path.to_string()],
         "open" => vec!["-a".to_string(), "Terminal".to_string(), path.to_string()],
         _ => vec![format!("--working-directory={path}")],
     }
+}
+
+/// Whether `name` is Otty's CLI (`otty` or `otty-cli`). Homebrew installs
+/// `otty` as a symlink to `Otty.app/Contents/MacOS/otty-cli`, so either name
+/// — or the full path to either — means Otty.
+///
+/// Only used by the macOS branches of `open_terminal`; kept compiled in
+/// tests everywhere so the name rule is tested on every platform.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn is_otty(name: &str) -> bool {
+    std::path::Path::new(name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| name == "otty" || name == "otty-cli")
 }
 
 #[cfg(target_os = "macos")]
@@ -573,8 +572,8 @@ fn macos_terminal_executable(terminal_command: &str) -> PathBuf {
     let (executable, bundle_path) = match terminal_command {
         "Otty" => ("otty-cli", "Otty.app/Contents/MacOS/otty-cli"),
         "kitty" => ("kitty", "kitty.app/Contents/MacOS/kitty"),
-        "alacritty" => ("alacritty", "Alacritty.app/Contents/MacOS/alacritty"),
-        _ if configured.ends_with("otty") => {
+        "wezterm" => ("wezterm", "WezTerm.app/Contents/MacOS/wezterm"),
+        _ if is_otty(terminal_command) => {
             return corral_core::bin::resolve_executable(terminal_command)
                 .and_then(|path| path.canonicalize().ok())
                 .filter(|path| path.ends_with("otty-cli"))
@@ -596,6 +595,9 @@ fn macos_terminal_executable(terminal_command: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(executable))
 }
 
+/// Runs a launcher that must finish before returning (macOS `/usr/bin/open`
+/// and Otty's CLI), turning a non-zero exit into the error string.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn run_terminal_launcher(command: &mut Command, name: &str) -> Result<(), String> {
     let output = command
         .output()
@@ -621,22 +623,40 @@ pub async fn open_terminal(path: String, terminal_command: String) -> Result<(),
 
         #[cfg(target_os = "macos")]
         let executable = macos_terminal_executable(&terminal_command);
+        // Off macOS the command is run as named. The one alias worth
+        // honoring is Otty's: the menu offers `otty` (the Homebrew name),
+        // but a Linux install may only have `otty-cli` on PATH. Matched on
+        // the file name (like `is_otty` on macOS), so a full path to an
+        // `otty` binary is aliased too.
         #[cfg(not(target_os = "macos"))]
-        let executable = PathBuf::from(&terminal_command);
+        let executable = {
+            let configured = PathBuf::from(&terminal_command);
+            let named_otty = configured.file_name().and_then(|n| n.to_str()) == Some("otty");
+            if named_otty
+                && corral_core::bin::resolve_executable(&terminal_command).is_none()
+                && corral_core::bin::resolve_executable("otty-cli").is_some()
+            {
+                PathBuf::from("otty-cli")
+            } else {
+                configured
+            }
+        };
 
-        let mut command = Command::new(&executable);
-        command.args(terminal_args(
-            executable.to_str().unwrap_or(&terminal_command),
-            &path,
-        ));
-        if cfg!(target_os = "macos") && executable.ends_with("otty-cli") {
-            run_terminal_launcher(&mut command, "otty-cli")?;
+        #[cfg(target_os = "macos")]
+        if is_otty(executable.to_str().unwrap_or(&terminal_command)) {
+            run_terminal_launcher(Command::new(&executable).args(["open", &path]), "otty-cli")?;
             // Otty's CLI creates the window without activating the app.
             return run_terminal_launcher(
                 Command::new("/usr/bin/open").args(["-b", "io.appmakes.otty"]),
                 "Otty",
             );
         }
+
+        let mut command = Command::new(&executable);
+        command.args(terminal_args(
+            executable.to_str().unwrap_or(&terminal_command),
+            &path,
+        ));
         command
             .spawn()
             .map_err(|e| format!("failed to launch {terminal_command}: {e}"))?;
@@ -649,7 +669,7 @@ pub async fn open_terminal(path: String, terminal_command: String) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::{
-        cleanup_stale_temp_files_in, is_zed, terminal_args, write_pasted_image,
+        cleanup_stale_temp_files_in, is_otty, is_zed, terminal_args, write_pasted_image,
         write_text_attachment,
     };
     #[cfg(target_os = "macos")]
@@ -657,24 +677,23 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     #[test]
-    fn is_zed_recognises_only_zed_and_its_binary_name() {
+    fn is_zed_recognises_the_zed_and_legacy_zeditor_names() {
+        assert!(is_zed("zed"));
         assert!(is_zed("zeditor"));
-        assert!(is_zed("/usr/local/bin/zeditor"));
+        assert!(is_zed("/usr/bin/zed"));
+        assert!(is_zed("/usr/bin/zeditor"));
         assert!(is_zed("/Applications/Zed.app/Contents/MacOS/zed"));
         // `-n` is Zed-specific; the menu's other editors must not receive it.
         assert!(!is_zed("code"));
         assert!(!is_zed("/usr/local/bin/cursor"));
         assert!(!is_zed("nvim"));
+        assert!(!is_zed("zed-helper"));
     }
 
     #[test]
-    fn terminal_args_uses_combined_working_directory_flag_for_ghostty_and_alacritty() {
+    fn terminal_args_uses_combined_working_directory_flag_for_ghostty() {
         assert_eq!(
             terminal_args("ghostty", "/some/path"),
-            vec!["--working-directory=/some/path".to_string()]
-        );
-        assert_eq!(
-            terminal_args("alacritty", "/some/path"),
             vec!["--working-directory=/some/path".to_string()]
         );
     }
@@ -689,13 +708,38 @@ mod tests {
 
     #[test]
     fn terminal_args_uses_open_subcommand_for_otty() {
+        // The same `open <dir>` form on every platform (the catalogue's
+        // command is `otty`; a legacy Linux install may only have `otty-cli`).
+        for program in ["otty", "otty-cli", "/usr/bin/otty-cli"] {
+            assert_eq!(
+                terminal_args(program, "/some path"),
+                vec!["open".to_string(), "/some path".to_string()],
+                "{program}"
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_args_uses_start_cwd_for_wezterm() {
         assert_eq!(
-            terminal_args(
-                "/Applications/Otty.app/Contents/MacOS/otty-cli",
-                "/some path"
-            ),
-            vec!["open".to_string(), "/some path".to_string()]
+            terminal_args("wezterm", "/some/path"),
+            vec![
+                "start".to_string(),
+                "--cwd".to_string(),
+                "/some/path".to_string()
+            ]
         );
+    }
+
+    #[test]
+    fn is_otty_matches_otty_and_its_cli_name() {
+        assert!(is_otty("otty"));
+        assert!(is_otty("otty-cli"));
+        assert!(is_otty("/opt/homebrew/bin/otty"));
+        assert!(is_otty("/Applications/Otty.app/Contents/MacOS/otty-cli"));
+        assert!(!is_otty("ghostty"));
+        assert!(!is_otty("kitty"));
+        assert!(!is_otty("otty-helper"));
     }
 
     #[test]
@@ -715,6 +759,8 @@ mod tests {
     fn macos_resolves_the_installed_otty_alias() {
         use std::os::unix::fs::{PermissionsExt, symlink};
 
+        // Homebrew installs `otty` as a symlink to the CLI inside the app
+        // bundle; `open_terminal` recognizes it by either resolved name.
         let dir = tempfile::tempdir().unwrap();
         let cli = dir.path().join("otty-cli");
         let alias = dir.path().join("otty");
@@ -724,10 +770,7 @@ mod tests {
 
         let executable = macos_terminal_executable(alias.to_str().unwrap());
         assert_eq!(executable, cli.canonicalize().unwrap());
-        assert_eq!(
-            terminal_args(executable.to_str().unwrap(), "/some path"),
-            ["open", "/some path"],
-        );
+        assert!(is_otty(executable.to_str().unwrap()));
     }
 
     #[cfg(target_os = "macos")]

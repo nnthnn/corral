@@ -236,9 +236,8 @@ interface CommandMap {
     result: "none" | "macos" | "close-only";
   };
   memory_usage: { args: undefined; result: number | null };
-  /** The backend's platform defaults for the editor/terminal commands, so the
-   * settings form can persist them verbatim instead of hardcoding a
-   * Linux-only fallback that would overwrite a macOS default with `ghostty`. */
+  /** Compile-time platform facts: whether the macOS CLI link row applies and
+   * the co-author trailer string. */
   platform_defaults: { args: undefined; result: PlatformDefaults };
   copy_diagnostics: { args: undefined; result: string };
   save_pasted_image: { args: { bytes: number[] }; result: string };

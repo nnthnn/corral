@@ -54,10 +54,14 @@ enum Commands {
     },
     /// List all active worktrees.
     List,
-    /// Open a worktree in Zed.
+    /// Open a worktree in `$VISUAL` or `$EDITOR` (falling back to Zed).
+    /// The value is shell-split, so `code --wait` and quoted paths with
+    /// spaces both work.
     Open {
-        feature: String,
+        /// Worktree to open; defaults to the one containing `cwd`.
+        feature: Option<String>,
         /// Disambiguate when the same feature exists in multiple projects.
+        /// Only meaningful together with a feature name.
         #[arg(long)]
         project: Option<String>,
     },
@@ -230,7 +234,7 @@ fn main() -> Result<()> {
     match cli.command {
         Commands::New { project, no_agent } => cmd_new(&project, no_agent),
         Commands::List => cmd_list(),
-        Commands::Open { feature, project } => cmd_open(&feature, project.as_deref()),
+        Commands::Open { feature, project } => cmd_open(feature.as_deref(), project.as_deref()),
         Commands::Done {
             feature,
             project,
@@ -365,21 +369,148 @@ fn cmd_list() -> Result<()> {
     Ok(())
 }
 
-fn cmd_open(feature: &str, project: Option<&str>) -> Result<()> {
-    let wt = resolve(feature, project)?;
-    let settings = corral_core::settings::load().unwrap_or_default();
-    Command::new(&settings.editor_command)
-        .arg("-n")
-        .arg(&wt.path)
+fn cmd_open(feature: Option<&str>, project: Option<&str>) -> Result<()> {
+    validate_open_args(feature, project)?;
+    let wt = match feature {
+        Some(f) => resolve(f, project)?,
+        None => {
+            // Same default as `rename`/`review`: the worktree containing the
+            // cwd, so an agent in its own PTY can just run `corral open`.
+            let cwd = std::env::current_dir().context("getting current directory")?;
+            worktree::Worktree::from_path(&cwd)
+                .context("not inside a corral-managed worktree (pass a feature explicitly)")?
+        }
+    };
+    let editor = editor_command(
+        std::env::var("VISUAL").ok().as_deref(),
+        std::env::var("EDITOR").ok().as_deref(),
+        is_existing_executable,
+    );
+    let path = wt.path.to_string_lossy().into_owned();
+    let args = open_args(&editor, &path);
+    Command::new(&editor.program)
+        .args(&args)
         .spawn()
         .with_context(|| {
             format!(
                 "failed to launch `{}` (is it on your PATH?)",
-                settings.editor_command
+                editor.program
             )
         })?;
-    println!("opened {} with {}", label(&wt), settings.editor_command);
+    println!("opened {} with {}", label(&wt), editor.program);
     Ok(())
+}
+
+/// The argument list `corral open` hands the resolved editor: the editor's
+/// own `$EDITOR` args, then the worktree path — and for Zed its `-n` new-window
+/// flag, placed *before* the user's args so a value ending in `--` can't turn
+/// it into a positional operand (Zed would otherwise try to open a file
+/// literally named `-n`; its own flags still parse before `--`).
+///
+/// Split out so the ordering is pinned by a test rather than only by eye.
+fn open_args(editor: &EditorInvocation, path: &str) -> Vec<String> {
+    let mut args = editor.args.clone();
+    if is_zed(&editor.program) {
+        args.insert(0, "-n".to_string());
+    }
+    args.push(path.to_string());
+    args
+}
+
+/// `--project` only disambiguates a named feature; with no feature there is
+/// nothing to narrow (the cwd worktree decides the project), so accepting it
+/// silently would be a lie. Split out so the rule is unit-testable without a
+/// worktrees root.
+fn validate_open_args(feature: Option<&str>, project: Option<&str>) -> Result<()> {
+    if feature.is_none() && project.is_some() {
+        anyhow::bail!(
+            "--project only narrows a named feature; omit it to open the worktree containing the cwd"
+        );
+    }
+    Ok(())
+}
+
+/// The editor `corral open` launches, parsed from the classic `$VISUAL` /
+/// `$EDITOR` pair. `$VISUAL` wins when both are set and non-blank.
+///
+/// The value is not run through a shell, but it is parsed the way a shell
+/// would split it — `shell_words::split` honours single/double quotes and
+/// backslash escapes — so `code --wait` becomes program + flag and a quoted
+/// path with spaces (`"/Applications/My Apps/zed" -w`) stays one argument.
+/// If the quoting is malformed the whole value is taken as one program
+/// name, which is the pre-splitting behaviour: an editor whose path happens
+/// to contain a quote still launches instead of being mangled.
+///
+/// With neither set (or both blank), fall back to Zed (the editor the app's
+/// Open with menu offers first). Zed's CLI is `zed` on macOS, but Linux
+/// packages still install `zeditor` in places (Arch, nixpkgs) — so the
+/// fallback picks whichever exists on PATH, preferring `zed`.
+fn editor_command(
+    visual: Option<&str>,
+    editor: Option<&str>,
+    exists: impl Fn(&str) -> bool,
+) -> EditorInvocation {
+    let from_env = [visual, editor]
+        .into_iter()
+        .flatten()
+        .find(|value| !value.trim().is_empty());
+    match from_env {
+        Some(value) => {
+            let whole = value.trim();
+            match shell_words::split(whole) {
+                Ok(tokens) if !tokens.is_empty() => {
+                    let mut tokens = tokens.into_iter();
+                    EditorInvocation {
+                        program: tokens.next().unwrap_or_default(),
+                        args: tokens.collect(),
+                    }
+                }
+                // Malformed quoting (or only whitespace, which the `.find`
+                // above already filtered): keep the historical behaviour of
+                // one program, no args.
+                _ => EditorInvocation {
+                    program: whole.to_string(),
+                    args: Vec::new(),
+                },
+            }
+        }
+        None => EditorInvocation {
+            program: default_editor(&exists).to_string(),
+            args: Vec::new(),
+        },
+    }
+}
+
+struct EditorInvocation {
+    program: String,
+    args: Vec<String>,
+}
+
+/// The fallback editor when neither `$VISUAL` nor `$EDITOR` is set: `zed`
+/// if it's on PATH, else `zeditor` (Linux packages often ship only the
+/// `zeditor` name), else `zed` so the launch error names the common one.
+fn default_editor(exists: &impl Fn(&str) -> bool) -> &'static str {
+    ["zed", "zeditor"]
+        .into_iter()
+        .find(|name| exists(name))
+        .unwrap_or("zed")
+}
+
+/// Whether `program` names an existing executable (a path, or a bare name on
+/// PATH) — the real check behind the fallback editor pick.
+fn is_existing_executable(program: &str) -> bool {
+    corral_core::bin::resolve_executable(program).is_some()
+}
+
+/// Same rule as `commands::system::is_zed` in the app: a path whose file
+/// name is `zed` or `zeditor` — the legacy Linux name some packages still
+/// ship, and it takes the same `-n` new-window flag. Matched on the file
+/// name so `/opt/zed/bin/zed` still gets `-n`.
+fn is_zed(program: &str) -> bool {
+    std::path::Path::new(program)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| name == "zed" || name == "zeditor")
 }
 
 fn cmd_done(feature: &str, project: Option<&str>, keep_branch: bool) -> Result<()> {
@@ -971,6 +1102,158 @@ mod tests {
         // cutting at 3 must yield just "é".
         assert_eq!(truncate_on_char_boundary("é", 1), "");
         assert_eq!(truncate_on_char_boundary("é", 3), "é");
+    }
+
+    #[test]
+    fn open_without_a_feature_parses_as_a_cwd_defaulted_command() {
+        let cli = Cli::try_parse_from(["corral", "open"]).unwrap();
+        let Commands::Open { feature, project } = cli.command else {
+            panic!("expected open");
+        };
+        assert!(feature.is_none());
+        assert!(project.is_none());
+    }
+
+    #[test]
+    fn open_rejects_project_without_a_feature() {
+        // `--project` with no feature narrows nothing; silently ignoring it
+        // made `corral open --project foo` look scoped when it wasn't.
+        let err = validate_open_args(None, Some("corral")).unwrap_err();
+        assert!(
+            err.to_string().contains("--project only narrows"),
+            "unexpected error: {err}"
+        );
+        assert!(validate_open_args(None, None).is_ok());
+        assert!(validate_open_args(Some("hulling"), Some("corral")).is_ok());
+        assert!(validate_open_args(Some("hulling"), None).is_ok());
+    }
+
+    /// Nothing on the host is consulted by these parsing tests.
+    fn nothing_exists(_: &str) -> bool {
+        false
+    }
+
+    #[test]
+    fn editor_command_prefers_visual_over_editor() {
+        let picked = editor_command(Some("nvim"), Some("code"), nothing_exists);
+        assert_eq!(picked.program, "nvim");
+        assert!(picked.args.is_empty());
+    }
+
+    #[test]
+    fn editor_command_falls_back_to_editor_when_visual_is_unset_or_blank() {
+        assert_eq!(
+            editor_command(None, Some("code"), nothing_exists).program,
+            "code"
+        );
+        assert_eq!(
+            editor_command(Some("   "), Some("code"), nothing_exists).program,
+            "code"
+        );
+    }
+
+    #[test]
+    fn editor_command_splits_flags_out_of_the_environment() {
+        // `code --wait` etc. are the common values people put in $EDITOR.
+        let picked = editor_command(None, Some("  code --wait  "), nothing_exists);
+        assert_eq!(picked.program, "code");
+        assert_eq!(picked.args, vec!["--wait".to_string()]);
+    }
+
+    #[test]
+    fn editor_command_honours_quotes_around_a_path_with_spaces() {
+        // A quoted path (`"/Applications/Sublime Text.app/…/subl" -w`) stays
+        // one argument — whitespace splitting would chop it in half.
+        let picked = editor_command(
+            None,
+            Some(r#""/Applications/Sublime Text.app/Contents/MacOS/subl" -w"#),
+            nothing_exists,
+        );
+        assert_eq!(
+            picked.program,
+            "/Applications/Sublime Text.app/Contents/MacOS/subl"
+        );
+        assert_eq!(picked.args, vec!["-w".to_string()]);
+
+        let single = editor_command(Some("'/tmp/a b/ed' -w"), None, nothing_exists);
+        assert_eq!(single.program, "/tmp/a b/ed");
+        assert_eq!(single.args, vec!["-w".to_string()]);
+    }
+
+    #[test]
+    fn editor_command_keeps_zed_new_window_behaviour_for_a_quoted_zed_path() {
+        // Quoting a spaced Zed install must still resolve to `zed` as the
+        // program — `is_zed` reads `editor.program`, not the raw env value.
+        let picked = editor_command(
+            Some(r#""/Applications/My Apps/zed" -w"#),
+            None,
+            nothing_exists,
+        );
+        assert_eq!(picked.program, "/Applications/My Apps/zed");
+        assert!(is_zed(&picked.program));
+    }
+
+    #[test]
+    fn editor_command_falls_back_to_the_whole_value_on_malformed_quoting() {
+        // An unclosed quote is not a shell value; keep the pre-splitting
+        // behaviour (one program, no args) rather than mangling the path.
+        let picked = editor_command(None, Some(r#""/tmp/a b/ed -w"#), nothing_exists);
+        assert_eq!(picked.program, r#""/tmp/a b/ed -w"#);
+        assert!(picked.args.is_empty());
+    }
+
+    #[test]
+    fn editor_command_falls_back_to_zed_when_available() {
+        // Neither variable set (or set to blank) → Zed, the same first choice
+        // the app's Open with menu offers.
+        let only_zed = |value: &str| value == "zed";
+        assert_eq!(editor_command(None, None, only_zed).program, "zed");
+        let blank = editor_command(Some(""), Some("  "), only_zed);
+        assert_eq!(blank.program, "zed");
+        assert!(blank.args.is_empty());
+    }
+
+    #[test]
+    fn editor_command_falls_back_to_zeditor_when_zed_is_missing() {
+        // Linux packages often ship only the older `zeditor` name; the
+        // fallback must find it instead of spawning a nonexistent `zed`.
+        let only_zeditor = |value: &str| value == "zeditor";
+        assert_eq!(editor_command(None, None, only_zeditor).program, "zeditor");
+    }
+
+    #[test]
+    fn editor_command_names_zed_when_neither_is_installed() {
+        // Neither found: the launch error should name the common one.
+        assert_eq!(editor_command(None, None, nothing_exists).program, "zed");
+    }
+
+    #[test]
+    fn open_args_put_zed_flag_before_user_args_and_path_last() {
+        let zed_w = editor_command(Some("zed -w"), None, nothing_exists);
+        assert_eq!(open_args(&zed_w, "/wt"), ["-n", "-w", "/wt"]);
+
+        // The case the front-insert exists for: a `--` in `$EDITOR` must stay
+        // after `-n`, or Zed reads `-n` as a file name.
+        let zed_dash = editor_command(Some("zed --"), None, nothing_exists);
+        assert_eq!(open_args(&zed_dash, "/wt"), ["-n", "--", "/wt"]);
+
+        // The legacy Linux binary is the same CLI and gets the same flag.
+        let legacy = editor_command(Some("zeditor"), None, nothing_exists);
+        assert_eq!(open_args(&legacy, "/wt"), ["-n", "/wt"]);
+
+        // Other editors get their args as written and then the path.
+        let code = editor_command(Some("code --wait"), None, nothing_exists);
+        assert_eq!(open_args(&code, "/wt"), ["--wait", "/wt"]);
+    }
+
+    #[test]
+    fn is_zed_matches_the_zed_and_legacy_zeditor_commands() {
+        assert!(is_zed("zed"));
+        assert!(is_zed("zeditor"));
+        assert!(is_zed("/Applications/Zed.app/Contents/MacOS/zed"));
+        assert!(is_zed("/usr/bin/zeditor"));
+        assert!(!is_zed("code"));
+        assert!(!is_zed("zed-helper"));
     }
 
     #[test]

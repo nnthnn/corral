@@ -8,6 +8,7 @@ import type {
   FileContent,
   FileEntry,
   GithubCapability,
+  PlatformDefaults,
   ProvisionState,
   ReviewFinding,
   RunState,
@@ -17,7 +18,6 @@ import type {
 import { matchesWorktreeFilter, orderedWorktreeIds, wtId } from "./utils";
 
 export const DEFAULT_SETTINGS: Settings = {
-  editor_command: "zeditor",
   notifications_enabled: true,
   terminal_font_size: 13,
   diff_font_size: 16,
@@ -39,7 +39,6 @@ export const DEFAULT_SETTINGS: Settings = {
   delete_branch_default: true,
   caffeinate_enabled: true,
   worktrees_root: "",
-  terminal_command: "ghostty",
   open_with_editor: "",
   open_with_terminal: "",
   open_with_kind: "",
@@ -55,6 +54,12 @@ export const DEFAULT_SETTINGS: Settings = {
   linear_api_key: "",
   linear_api_key_set: false,
 };
+
+/** Alias for `PlatformDefaults` (the backend's compile-time platform facts,
+ * reported once at startup by `bootstrap()`). `AppState.platform` is `null`
+ * until `platform_defaults` answers, so a caller must treat unknown as
+ * "don't assume macOS". */
+export type PlatformFacts = PlatformDefaults;
 
 /** `AppState.github`: a capability plus the project it answers for. */
 export interface GithubSlot {
@@ -144,6 +149,9 @@ export interface AppState {
   notifyIcon: string | undefined;
   /** Fetched once at startup; used to shorten displayed paths to `~/...`. */
   homeDir: string | undefined;
+  /** Backend compile-time platform facts, fetched once at startup (see
+   * `bootstrap()`); `null` until it lands. */
+  platform: PlatformFacts | null;
   settings: Settings;
   collapsedGroups: Set<string>;
   /** Auto-detected project icon (a `data:` URI) or `null` if none was found —
@@ -408,6 +416,7 @@ export const useStore = create<AppState>(() => ({
   selectedId: null,
   notifyIcon: undefined,
   homeDir: undefined,
+  platform: null,
   settings: { ...DEFAULT_SETTINGS },
   collapsedGroups: new Set(),
   projectIcons: new Map(),

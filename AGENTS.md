@@ -143,9 +143,7 @@ corral/
   `.claude` back to the main repo's `.claude` so settings/permissions are shared
   instead of drifting per-worktree (OpenCode/Pi worktrees don't get the link).
 - Removing a worktree = `git worktree remove` then `git branch -d` (safe delete).
-- Editor is Zed via `zeditor -n <path>` (this system's `zed` symlink at
-  `/usr/local/bin/zed` is stale/unreliable — `zeditor` on `/usr/bin` is the
-  real CLI entry point).
+- Editor is Zed via its `zed` CLI (`zed -n <path>` — new window).
 - Sessions are keyed `<project>/<feature>` — one agent per worktree.
 
 ## Build & run

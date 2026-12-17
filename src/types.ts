@@ -360,7 +360,6 @@ export type MergePrResult =
 export type SoundChoice = "chime" | "whistle" | "holler" | "moo";
 
 export interface Settings {
-  editor_command: string;
   notifications_enabled: boolean;
   terminal_font_size: number;
   /** Diff viewer font size in pixels. Independently zoomable from the
@@ -392,10 +391,9 @@ export interface Settings {
   delete_branch_default: boolean;
   caffeinate_enabled: boolean;
   worktrees_root: string;
-  terminal_command: string;
   /** The editor the header's "Open with" split button opens by default,
-   * recalled from the last menu pick. Empty = never picked; falls back to
-   * `editor_command`. */
+   * recalled from the last menu pick. Empty = never picked; the catalog's
+   * first editor (Zed) is the fallback. */
   open_with_editor: string;
   /** The terminal half's last pick, same shape as `open_with_editor`. */
   open_with_terminal: string;
@@ -565,13 +563,9 @@ export interface RunTargets {
   targets: RunTarget[];
 }
 
-/** The backend's platform defaults for the editor/terminal commands (see
- * `commands::system::platform_defaults`). `Settings::default()` seeds the same
- * values, so this is what a blank settings field should round-trip to. */
+/** Compile-time platform facts from Rust (see
+ * `commands::system::platform_defaults`). */
 export interface PlatformDefaults {
-  editor_command: string;
-  terminal_command: string;
-  terminal_presets: string[];
   /** Whether this platform has the macOS `/usr/local/bin/corral` link
    * action (Settings' CLI row). Compile-time fact from Rust, like
    * `window_chrome`; false on Linux/Windows. */

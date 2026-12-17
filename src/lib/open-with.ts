@@ -14,10 +14,10 @@ import { setSettings } from "./settings";
  *
  * Commands follow each launcher's own convention: editors go through
  * `open_in_zed` (which only passes Zed's `-n` flag to Zed), terminals through
- * `open_terminal`, whose macOS branch special-cases Terminal/iTerm2/Warp by
- * bundle name. */
+ * `open_terminal`, whose macOS branch launches `Terminal`, `iTerm2`, `Warp`
+ * and a PATH-less `ghostty` by bundle id. */
 export const EDITOR_CHOICES: OpenChoice[] = [
-  { key: "zed", label: "Zed", command: "zeditor" },
+  { key: "zed", label: "Zed", command: "zed" },
   { key: "code", label: "VS Code", command: "code" },
   { key: "cursor", label: "Cursor", command: "cursor" },
   { key: "nvim", label: "Neovim", command: "nvim" },
@@ -26,8 +26,8 @@ export const EDITOR_CHOICES: OpenChoice[] = [
 export const TERMINAL_CHOICES: OpenChoice[] = [
   { key: "ghostty", label: "Ghostty", command: "ghostty" },
   { key: "kitty", label: "kitty", command: "kitty" },
-  { key: "alacritty", label: "Alacritty", command: "alacritty" },
-  { key: "otty", label: "Otty", command: "otty-cli" },
+  { key: "wezterm", label: "WezTerm", command: "wezterm" },
+  { key: "otty", label: "Otty", command: "otty" },
   { key: "terminal", label: "Terminal", command: "Terminal" },
   { key: "iterm2", label: "iTerm2", command: "iTerm2" },
 ];
@@ -38,48 +38,26 @@ export const OPEN_WITH_GROUPS: OpenChoiceGroup[] = [
 ];
 
 /** The choice a menu half should launch: the remembered pick when it's still
- * one of the known choices, else whichever entry matches the configured
- * `editor_command`/`terminal_command`, else the list's first entry.
- *
- * Matching the configured command is what keeps a custom Settings value
- * honest: typing `nvim` there makes the button read Neovim rather than
- * snapping back to the first catalog entry. An unrecognised custom command
- * finds no match and falls back to the first entry — launching something
- * rather than a name that may not exist.
- */
+ * one of the known choices, else the list's first entry. A key that's no
+ * longer offered (the catalog lost an app, or a hand-edited value) falls back
+ * rather than leaving the button dead. */
 export function resolveOpenChoice(
   choices: OpenChoice[],
   rememberedKey: string,
-  configuredCommand: string,
 ): OpenChoice | null {
-  return (
-    choices.find((c) => c.key === rememberedKey) ??
-    choices.find((c) => c.command === configuredCommand) ??
-    choices[0] ??
-    null
-  );
+  return choices.find((c) => c.key === rememberedKey) ?? choices[0] ?? null;
 }
 
 /** The editor/terminal pair the "Open with" control launches, from `settings`.
  * Extracted so the header renders the same answer the menu highlights. The
  * main half opens whichever `open_with_kind` names (`openWithCurrent`). */
 export function openWithTargets(settings: {
-  editor_command: string;
-  terminal_command: string;
   open_with_editor: string;
   open_with_terminal: string;
 }): { editor: OpenChoice | null; terminal: OpenChoice | null } {
   return {
-    editor: resolveOpenChoice(
-      EDITOR_CHOICES,
-      settings.open_with_editor,
-      settings.editor_command,
-    ),
-    terminal: resolveOpenChoice(
-      TERMINAL_CHOICES,
-      settings.open_with_terminal,
-      settings.terminal_command,
-    ),
+    editor: resolveOpenChoice(EDITOR_CHOICES, settings.open_with_editor),
+    terminal: resolveOpenChoice(TERMINAL_CHOICES, settings.open_with_terminal),
   };
 }
 
@@ -87,10 +65,7 @@ export function openWithTargets(settings: {
  * as the group the button's main half follows — a terminal picked from the
  * menu makes the button "Open in iTerm2", not leave it on the editor. It
  * remembers the *group*, not the app: each group keeps its own pick, so the
- * button shows whichever group was picked last (`openWithCurrent`). The
- * remembered pick is the menu's own memory — `editor_command` /
- * `terminal_command` in Settings are left alone, so picking a one-off app
- * doesn't quietly rewrite the configured default. */
+ * button shows whichever group was picked last (`openWithCurrent`). */
 export function openIn(
   wt: Worktree,
   choice: OpenChoice,
