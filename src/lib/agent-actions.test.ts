@@ -240,67 +240,89 @@ describe("restartFresh", () => {
 });
 
 describe("openEditor", () => {
-  it("invokes open_in_zed with the configured editor command", async () => {
-    useStore.setState((s) => ({
-      settings: { ...s.settings, editor_command: "zed" },
-    }));
+  it("invokes open_in_zed with the picked editor command", async () => {
     vi.mocked(invoke).mockResolvedValueOnce(undefined);
-    await openEditor(wt);
+    await openEditor(wt, "zed", "Zed");
     expect(invoke).toHaveBeenCalledWith("open_in_zed", {
       path: "/path",
       editorCommand: "zed",
     });
   });
 
-  it("launches the command it's handed, leaving the setting alone", async () => {
-    // The "Open with" menu passes the picked app explicitly, so a one-off
-    // pick can't rewrite the configured default.
-    useStore.setState((s) => ({
-      settings: { ...s.settings, editor_command: "zeditor" },
-    }));
-    vi.mocked(invoke).mockResolvedValueOnce(undefined);
-    await openEditor(wt, "code");
-    expect(invoke).toHaveBeenCalledWith("open_in_zed", {
-      path: "/path",
-      editorCommand: "code",
-    });
-    expect(useStore.getState().settings.editor_command).toBe("zeditor");
-  });
-
-  it("points a failed configured editor at Settings, but not a one-off pick", async () => {
-    useStore.setState((s) => ({
-      settings: { ...s.settings, editor_command: "zed" },
-    }));
-    vi.mocked(invoke).mockRejectedValueOnce("not found");
-    await openEditor(wt);
-    const [configured] = useStore.getState().toasts;
-    expect(configured).toMatchObject({
-      title: "Editor didn't open",
-      detail: "Check the editor command in Settings.",
-      output: "not found",
-    });
-    configured.action?.run();
-    expect(useStore.getState().settingsOpen).toBe(true);
-
+  it("names the app and command in the failure toast", async () => {
     vi.mocked(invoke).mockRejectedValueOnce("not found");
     await openEditor(wt, "code", "VS Code");
-    const picked = useStore.getState().toasts[1];
-    expect(picked.title).toBe("VS Code didn't open");
-    expect(picked).not.toHaveProperty("action");
+    const [toast] = useStore.getState().toasts;
+    expect(toast).toMatchObject({
+      title: "VS Code didn't open",
+      detail: "Make sure `code` is on your PATH.",
+      output: "not found",
+    });
+    expect(toast).not.toHaveProperty("action");
   });
 });
 
 describe("openTerminal", () => {
-  it("invokes open_terminal with the configured terminal command", async () => {
-    useStore.setState((s) => ({
-      settings: { ...s.settings, terminal_command: "ghostty" },
-    }));
+  it("invokes open_terminal with the picked terminal command", async () => {
     vi.mocked(invoke).mockResolvedValueOnce(undefined);
-    await openTerminal(wt);
+    await openTerminal(wt, "wezterm", "WezTerm");
     expect(invoke).toHaveBeenCalledWith("open_terminal", {
       path: "/path",
-      terminalCommand: "ghostty",
+      terminalCommand: "wezterm",
     });
+  });
+
+  it("doesn't tell the user to put a macOS bundle-launched terminal on PATH", async () => {
+    // The backend's `/usr/bin/open -b` failure names the bundle id; that's
+    // not a PATH problem. (Exact stderr from `open -b` on macOS.)
+    vi.mocked(invoke).mockRejectedValueOnce(
+      "iTerm2 exited with exit status: 1: LSCopyApplicationURLsForBundleIdentifier() failed while trying to determine the application with bundle identifier com.googlecode.iterm2.",
+    );
+    await openTerminal(wt, "iTerm2", "iTerm2");
+    const [toast] = useStore.getState().toasts;
+    expect(toast).toMatchObject({ title: "iTerm2 didn't open" });
+    expect(toast.detail).toBeUndefined();
+
+    // A PATH-based terminal keeps the hint.
+    vi.mocked(invoke).mockRejectedValueOnce(
+      "failed to launch wezterm: No such file",
+    );
+    await openTerminal(wt, "wezterm", "WezTerm");
+    expect(useStore.getState().toasts[1]).toMatchObject({
+      detail: "Make sure `wezterm` is on your PATH.",
+    });
+  });
+
+  it("keeps the PATH hint when ghostty's CLI fails, and drops it when the bundle is missing", async () => {
+    // macOS ghostty: on PATH → spawned directly, so a launch error doesn't
+    // mention a bundle id and the PATH hint applies (also Linux, where there
+    // is no bundle path at all).
+    vi.mocked(invoke).mockRejectedValueOnce(
+      "failed to launch ghostty: No such file",
+    );
+    await openTerminal(wt, "ghostty", "Ghostty");
+    expect(useStore.getState().toasts[0]).toMatchObject({
+      detail: "Make sure `ghostty` is on your PATH.",
+    });
+
+    // Not on PATH → backend tried `open -b com.mitchellh.ghostty`, which
+    // failed naming the bundle: no PATH entry can fix a missing app.
+    vi.mocked(invoke).mockRejectedValueOnce(
+      "ghostty exited with exit status: 1: LSCopyApplicationURLsForBundleIdentifier() failed while trying to determine the application with bundle identifier com.mitchellh.ghostty.",
+    );
+    await openTerminal(wt, "ghostty", "Ghostty");
+    expect(useStore.getState().toasts[1]).toMatchObject({
+      title: "Ghostty didn't open",
+    });
+    expect(useStore.getState().toasts[1].detail).toBeUndefined();
+  });
+
+  it("drops the hint for Warp's URL-scheme failure", async () => {
+    vi.mocked(invoke).mockRejectedValueOnce(
+      "No application knows how to open URL warp://action/new_window?path=/path",
+    );
+    await openTerminal(wt, "Warp", "Warp");
+    expect(useStore.getState().toasts[0].detail).toBeUndefined();
   });
 });
 

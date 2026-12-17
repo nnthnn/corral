@@ -30,6 +30,14 @@ export async function bootstrap(): Promise<void> {
   );
   await loadSettings();
   initNotifications();
+  // Compile-time platform facts (the macOS CLI link support and the
+  // co-author trailer string) — Settings also asks for them on mount, and
+  // the store copy lets other callers read them once at startup. Fire-and-forget
+  // like `home_dir` below: a slow call must not hold up the watcher/listener
+  // setup or the first worktree load.
+  invoke("platform_defaults")
+    .then((platform) => useStore.setState({ platform }))
+    .catch(() => {});
   invoke("home_dir")
     .then((homeDir) => useStore.setState({ homeDir: homeDir ?? undefined }))
     .catch(() => {

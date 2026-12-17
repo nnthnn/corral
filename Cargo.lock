@@ -766,6 +766,7 @@ dependencies = [
  "corral-core",
  "serde",
  "serde_json",
+ "shell-words",
  "tempfile",
  "tracing",
  "tracing-subscriber",

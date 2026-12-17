@@ -20,8 +20,7 @@ export interface OpenChoice {
   /** Stable id, stored as the remembered pick. */
   key: string;
   label: string;
-  /** The `editor_command`/`terminal_command` value the launcher commands
-   * take. */
+  /** The command the launcher commands run (e.g. `zed`, `ghostty`). */
   command: string;
 }
 

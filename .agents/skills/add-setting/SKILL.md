@@ -32,8 +32,8 @@ writing UI or copy. Settings follows both strictly.
   `#[serde(default)]`, so an older `settings.json` without the field loads
   with this value. Pick the **conservative** default: anything that ends a
   process, spends money, or bypasses a safety prompt is off by default.
-- Platform-specific defaults use `#[cfg(target_os = "macos")]` constants (see
-  `DEFAULT_TERMINAL_COMMAND`).
+- Platform-specific defaults go behind `#[cfg(target_os = "macos")]` (see
+  `harness.rs`/`diagnostics.rs`'s `inhibitor_binary` for the pattern).
 - The field must exist here **even if only the frontend reads it**
   (`sound_choice` is like this). `save_settings` deserializes the webview's
   payload into this struct, and serde drops unknown keys without an error, so
@@ -78,7 +78,7 @@ the first open of Settings shows an unsaved change.
 
 Pick the section by **subject**, not by how often it's used. The sections are
 `SETTINGS_SECTIONS` in `src/lib/settings-search.ts`:
-Editor & Terminal, Agent, Notifications, Workflow, Power, Integrations,
+General, Agent, Notifications, Workflow, Power, Integrations,
 Diagnostics. Add a new section only if none fits; it then needs an entry in
 `SETTINGS_SECTIONS`, a `<section id="settings-section-<id>">` with an `<h3>`
 above its card, and a test that the nav link points at it.

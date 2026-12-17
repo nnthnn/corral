@@ -321,8 +321,6 @@ export function CommandPalette() {
     (s) => !!selectedId && !!s.run.get(selectedId)?.running,
   );
   const pinned = !!selectedId && pinnedOrder.includes(selectedId);
-  const editorCommand = useStore((s) => s.settings.editor_command);
-  const terminalCommand = useStore((s) => s.settings.terminal_command);
   const openWithEditor = useStore((s) => s.settings.open_with_editor);
   const openWithTerminal = useStore((s) => s.settings.open_with_terminal);
   // `Ctrl+1–9` follows the sidebar's *visible* rows (its filter included),
@@ -366,8 +364,6 @@ export function CommandPalette() {
     }
     const matches = (a: Action) => a.label.toLowerCase().includes(q);
     const openTargets = openWithTargets({
-      editor_command: editorCommand,
-      terminal_command: terminalCommand,
       open_with_editor: openWithEditor,
       open_with_terminal: openWithTerminal,
     });
@@ -410,8 +406,6 @@ export function CommandPalette() {
     agentStarting,
     runRunning,
     pinned,
-    editorCommand,
-    terminalCommand,
     openWithEditor,
     openWithTerminal,
   ]);

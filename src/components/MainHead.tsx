@@ -179,16 +179,12 @@ function GithubWarning({ wt }: { wt: Worktree }) {
  * wired to a single Settings command — so trying another editor is a menu
  * pick rather than a trip to Settings. */
 function OpenWith({ wt }: { wt: Worktree }) {
-  // Subscribe to the four strings, not to `openWithTargets`'s result: that
+  // Subscribe to the three strings, not to `openWithTargets`'s result: that
   // returns a fresh object every call, and zustand would re-render forever.
   const editorKey = useStore((s) => s.settings.open_with_editor);
   const terminalKey = useStore((s) => s.settings.open_with_terminal);
-  const editorCommand = useStore((s) => s.settings.editor_command);
-  const terminalCommand = useStore((s) => s.settings.terminal_command);
   const lastKind = useStore((s) => s.settings.open_with_kind);
   const targets = openWithTargets({
-    editor_command: editorCommand,
-    terminal_command: terminalCommand,
     open_with_editor: editorKey,
     open_with_terminal: terminalKey,
   });

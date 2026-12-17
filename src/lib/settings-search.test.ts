@@ -3,11 +3,11 @@ import { matchSetting } from "./settings-search";
 
 describe("matchSetting", () => {
   it("shows everything while the query is blank", () => {
-    expect(matchSetting("Editor command", "")).toEqual({
+    expect(matchSetting("Worktrees root", "")).toEqual({
       shown: true,
       matched: null,
     });
-    expect(matchSetting("Editor command", "   ")).toEqual({
+    expect(matchSetting("Worktrees root", "   ")).toEqual({
       shown: true,
       matched: null,
     });

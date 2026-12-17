@@ -58,7 +58,7 @@ export function CliLinkSection({
   group,
   supported,
 }: {
-  /** The Settings section this row sits in (`"editor-terminal"`), tagged on
+  /** The Settings section this row sits in (`"general"`), tagged on
    * the row as `data-settings-field` so the form can hide that section's
    * heading when a search leaves nothing under it. */
   group?: string;

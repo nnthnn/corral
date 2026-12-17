@@ -65,7 +65,7 @@ export function matchSetting(
  * everything about the agent is in one place, and the sidebar makes the whole
  * set visible at once. */
 export type SettingsSection =
-  | "editor-terminal"
+  | "general"
   | "agent"
   | "notifications"
   | "workflow"
@@ -76,7 +76,7 @@ export type SettingsSection =
 /** The sections, in sidebar order. Paired with their labels so the nav and
  * the body can't disagree about what exists. */
 export const SETTINGS_SECTIONS: { id: SettingsSection; label: string }[] = [
-  { id: "editor-terminal", label: "Editor & Terminal" },
+  { id: "general", label: "General" },
   { id: "agent", label: "Agent" },
   { id: "notifications", label: "Notifications" },
   { id: "workflow", label: "Workflow" },

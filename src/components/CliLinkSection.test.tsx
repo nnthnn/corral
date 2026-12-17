@@ -420,9 +420,7 @@ describe("CliLinkSection", () => {
 
   it("filters by its search keywords", async () => {
     answer(status());
-    const { container } = render(
-      <CliLinkSection group="editor-terminal" supported />,
-    );
+    const { container } = render(<CliLinkSection group="general" supported />);
     const section = container.querySelector("section") as HTMLElement;
     expect(await screen.findByText("Not on PATH")).toBeInTheDocument();
     expect(matchSetting(CLI_KEYWORDS, "symlink").shown).toBe(true);

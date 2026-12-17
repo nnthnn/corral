@@ -78,8 +78,8 @@ you can confirm each one is `x86_64 arm64`.
 
 The `.dmg` ships the `corral` CLI inside the app at
 `Corral.app/Contents/MacOS/corral`. Agents launched by corral get it on their
-PATH automatically; to use it from your own shell, open **Settings → Editor &
-Terminal → Command-line tool** and click **Install CLI**. That links
+PATH automatically; to use it from your own shell, open **Settings → General →
+Command-line tool** and click **Install CLI**. That links
 `/usr/local/bin/corral` to the bundled binary — the same shape Zed uses for
 `/usr/local/bin/zed` — when `/usr/local/bin` exists and is writable, and
 otherwise shows the one-line `sudo mkdir -p /usr/local/bin && sudo ln -sf …`
@@ -119,7 +119,7 @@ corral/
 Requirements: Rust, Node + pnpm, and — on Linux — the WebKitGTK stack
 (`webkit2gtk-4.1`, `libsoup-3.0`). macOS needs only Xcode's command-line tools.
 `git`, your agent CLI (`claude` and/or `opencode`), and your editor's CLI
-(`zeditor` on Linux, `zed` on macOS) should be on PATH. `gh` is optional — it's
+(`zed`) should be on PATH. `gh` is optional — it's
 only needed for the GitHub features described at the top of this README.
 
 ```fish
@@ -139,7 +139,7 @@ cargo run -p corral-cli -- list           # or build & use `corral` directly
 corral new <project>                      # create worktree + launch the agent (auto-picked placeholder)
 corral new <project> --no-agent           # create worktree only
 corral list                               # show all worktrees + git status
-corral open <feature>                     # open the worktree in Zed
+corral open <feature>                     # open the worktree in $VISUAL/$EDITOR (or Zed)
 corral rename "<title>"                   # rename the current worktree (slugified from the title)
 corral done <feature>                     # remove worktree + delete branch
 corral done <feature> --keep-branch       # remove worktree, keep the branch
