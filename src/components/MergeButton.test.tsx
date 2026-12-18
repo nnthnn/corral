@@ -34,10 +34,14 @@ beforeEach(() => {
   vi.mocked(invoke).mockReset();
   // Default fallback so background calls this suite doesn't care about
   // (e.g. usePrChecksPolling's fetchPrChecks, fired whenever a rendered
-  // worktree has an open PR) resolve instead of throwing on a bare
-  // `undefined` return — individual tests still override via
-  // mockResolvedValueOnce/mockResolvedValue for the calls they assert on.
-  vi.mocked(invoke).mockResolvedValue(undefined);
+  // worktree has an open PR, and MergePrButton's merge_methods) resolve with
+  // a sensible shape instead of throwing on a bare `undefined` return —
+  // individual tests still override for the calls they assert on.
+  vi.mocked(invoke).mockImplementation((cmd) =>
+    cmd === "merge_methods"
+      ? Promise.resolve(["merge", "squash", "rebase"])
+      : Promise.resolve(undefined),
+  );
 });
 
 const dirtyStatus: GitStatus = {
@@ -739,6 +743,119 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
     expect(useStore.getState().settings.pr_merge_method).toBe("rebase");
   });
 
+  it("lists only the merge methods the repo allows", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
+      ]),
+    });
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "merge_methods"
+        ? Promise.resolve(["squash", "rebase"])
+        : Promise.resolve(undefined),
+    );
+    render(<MergeButton wt={openRemoteWt} />);
+    // Wait for the allowed-set lookup to land: the menu now offers Squash.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose merge method" }),
+    );
+    await screen.findByRole("menuitem", { name: /Squash/ });
+    expect(
+      screen.getByRole("menuitem", { name: /Rebase/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("menuitem", { name: /Merge commit/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("uses the first allowed method when the remembered one isn't allowed", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
+      ]),
+      settings: { ...useStore.getState().settings, pr_merge_method: "merge" },
+    });
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "merge_methods"
+        ? Promise.resolve(["squash", "rebase"])
+        : cmd === "merge_pr"
+          ? Promise.resolve({ outcome: "merged" })
+          : Promise.resolve(undefined),
+    );
+    render(<MergeButton wt={openRemoteWt} />);
+    // Wait for the allowed-set lookup to land (by opening the menu, where the
+    // remembered-but-forbidden "Merge commit" is gone).
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose merge method" }),
+    );
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByRole("menuitem", { name: /Merge commit/ }),
+      ).not.toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByText("Merge PR"));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("merge_pr", {
+        project: "corral",
+        feature: "hulling",
+        method: "squash",
+      }),
+    );
+    // The remembered setting is left alone.
+    expect(useStore.getState().settings.pr_merge_method).toBe("merge");
+  });
+
+  it("renders a plain Merge PR button when only one method is allowed", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
+      ]),
+      settings: { ...useStore.getState().settings, pr_merge_method: "merge" },
+    });
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "merge_methods"
+        ? Promise.resolve(["rebase"])
+        : cmd === "merge_pr"
+          ? Promise.resolve({ outcome: "merged" })
+          : Promise.resolve(undefined),
+    );
+    render(<MergeButton wt={openRemoteWt} />);
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Choose merge method" }),
+      ).not.toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByText("Merge PR"));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("merge_pr", {
+        project: "corral",
+        feature: "hulling",
+        method: "rebase",
+      }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Choose merge method" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("falls back to all three methods when the lookup fails", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
+      ]),
+    });
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "merge_methods"
+        ? Promise.reject(new Error("gh failed"))
+        : Promise.resolve(undefined),
+    );
+    render(<MergeButton wt={openRemoteWt} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Choose merge method" }),
+    );
+    expect(screen.getAllByRole("menuitem")).toHaveLength(3);
+  });
+
   it("closes the menu when the caret is clicked again", () => {
     useStore.setState({
       prByWtId: new Map([
@@ -764,5 +881,14 @@ describe("mergeMethodFromSetting", () => {
     expect(mergeMethodFromSetting("")).toBe("merge");
     expect(mergeMethodFromSetting(undefined)).toBe("merge");
     expect(mergeMethodFromSetting("fast-forward")).toBe("merge");
+  });
+
+  it("falls back to the first allowed method when the setting isn't allowed", () => {
+    expect(mergeMethodFromSetting("merge", ["squash", "rebase"])).toBe(
+      "squash",
+    );
+    expect(mergeMethodFromSetting("rebase", ["merge", "squash"])).toBe("merge");
+    expect(mergeMethodFromSetting("squash", ["squash"])).toBe("squash");
+    expect(mergeMethodFromSetting("", ["rebase", "squash"])).toBe("squash");
   });
 });

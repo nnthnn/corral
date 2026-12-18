@@ -190,6 +190,26 @@ export function checksBlockedNote(checks: CheckRun[] | undefined): string {
   return "Waiting on checks…";
 }
 
+/** The merge methods `wt`'s PR base repo allows (see
+ * `corral_core::checks::merge_methods`). Resolves all three on any failure
+ * (the command itself already falls back; this catches the invoke rejection
+ * too), so callers never need a `.catch`. No cache: the allowed set changes
+ * rarely, and the button asks once per open PR. */
+export async function fetchMergeMethods(
+  wt: Worktree,
+): Promise<MergeMethodName[]> {
+  try {
+    const methods = await invoke("merge_methods", {
+      project: wt.project,
+      feature: wt.feature,
+    });
+    return methods.length > 0 ? methods : ["merge", "squash", "rebase"];
+  } catch (err) {
+    console.error("fetchMergeMethods failed:", err);
+    return ["merge", "squash", "rebase"];
+  }
+}
+
 /** Merges `wt`'s open PR on GitHub with `method` (see
  * `corral_core::checks::merge_pr`). Mirrors `mergeWorktree`
  * in `lib/worktrees.ts`: guards against a double-click re-entering while a

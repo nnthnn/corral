@@ -131,6 +131,10 @@ interface CommandMap {
     args: { project: string; feature: string; checkUrl: string };
     result: string;
   };
+  merge_methods: {
+    args: { project: string; feature: string };
+    result: MergeMethodName[];
+  };
   merge_pr: {
     args: { project: string; feature: string; method: MergeMethodName };
     result: MergePrResult;

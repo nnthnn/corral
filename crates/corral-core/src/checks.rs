@@ -891,6 +891,99 @@ impl MergeMethod {
     }
 }
 
+/// Parses the bits of `gh api repos/<owner>/<repo>` that say which merge
+/// methods the repo allows, in [`MergeMethod`] order. A missing flag counts as
+/// not allowed; if the payload names no method at all (a shape corral doesn't
+/// recognize, or a parse failure) all three are returned, so the UI keeps
+/// offering every method and GitHub stays the authority.
+pub fn merge_methods_from_repo_json(json: &str) -> Vec<MergeMethod> {
+    #[derive(Deserialize)]
+    struct RepoFlags {
+        #[serde(default)]
+        allow_merge_commit: bool,
+        #[serde(default)]
+        allow_squash_merge: bool,
+        #[serde(default)]
+        allow_rebase_merge: bool,
+    }
+    let Ok(flags) = serde_json::from_str::<RepoFlags>(json) else {
+        return vec![MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase];
+    };
+    let allowed: Vec<MergeMethod> = [
+        (MergeMethod::Merge, flags.allow_merge_commit),
+        (MergeMethod::Squash, flags.allow_squash_merge),
+        (MergeMethod::Rebase, flags.allow_rebase_merge),
+    ]
+    .into_iter()
+    .filter_map(|(method, allowed)| allowed.then_some(method))
+    .collect();
+    if allowed.is_empty() {
+        vec![MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase]
+    } else {
+        allowed
+    }
+}
+
+/// Parses `baseRepository.nameWithOwner` ("owner/repo") out of
+/// `gh pr view --json baseRepository`'s output. `None` when the field is
+/// missing or blank, so the caller falls back to all methods.
+pub fn base_repo_slug_from_pr_json(json: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct BaseRepo {
+        #[serde(rename = "nameWithOwner", default)]
+        name_with_owner: String,
+    }
+    #[derive(Deserialize)]
+    struct PrView {
+        #[serde(rename = "baseRepository", default)]
+        base_repository: Option<BaseRepo>,
+    }
+    let view: PrView = serde_json::from_str(json).ok()?;
+    let slug = view.base_repository?.name_with_owner;
+    let slug = slug.trim();
+    if slug.is_empty() || !slug.contains('/') {
+        None
+    } else {
+        Some(slug.to_string())
+    }
+}
+
+/// The merge methods the PR's *base* repo allows (the repo `gh pr merge`
+/// targets, which for a fork PR isn't necessarily origin). Reads the base
+/// repo slug from `gh pr view --json baseRepository`, then asks
+/// `gh api repos/<slug>` for its allowed methods. Any failure — either `gh`
+/// call, a missing slug, an unexpected payload — returns all three methods,
+/// today's behavior: the menu shows everything and GitHub rejects a method the
+/// repo forbids with its own message.
+pub fn merge_methods(dir: &Path) -> Vec<MergeMethod> {
+    const ALL: [MergeMethod; 3] = [MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase];
+    let view = match crate::github::run_bounded(dir, &["pr", "view", "--json", "baseRepository"]) {
+        Ok((stdout, _)) => stdout,
+        Err(err) => {
+            tracing::warn!(
+                "merge_methods: gh pr view failed: {}",
+                err.into_error("gh pr view")
+            );
+            return ALL.to_vec();
+        }
+    };
+    let Some(slug) = base_repo_slug_from_pr_json(&view) else {
+        tracing::warn!("merge_methods: no base repository in gh pr view output");
+        return ALL.to_vec();
+    };
+    let endpoint = format!("repos/{slug}");
+    match crate::github::run_bounded(dir, &["api", &endpoint]) {
+        Ok((stdout, _)) => merge_methods_from_repo_json(&stdout),
+        Err(err) => {
+            tracing::warn!(
+                "merge_methods: gh api {endpoint} failed: {}",
+                err.into_error("gh api")
+            );
+            ALL.to_vec()
+        }
+    }
+}
+
 /// Merges the current branch's open PR with `method` — `gh pr merge
 /// --merge|--squash|--rebase`.
 /// GitHub enforces branch-protection required checks server-side regardless
@@ -1120,6 +1213,49 @@ mod tests {
             let parsed: MergeMethod = serde_json::from_str(json).unwrap();
             assert_eq!(parsed, method);
         }
+    }
+
+    #[test]
+    fn merge_methods_from_repo_json_keeps_only_allowed_flags_in_order() {
+        let json =
+            r#"{"allow_merge_commit":false,"allow_squash_merge":true,"allow_rebase_merge":true}"#;
+        assert_eq!(
+            merge_methods_from_repo_json(json),
+            vec![MergeMethod::Squash, MergeMethod::Rebase]
+        );
+        let only_squash =
+            r#"{"allow_merge_commit":false,"allow_squash_merge":true,"allow_rebase_merge":false}"#;
+        assert_eq!(
+            merge_methods_from_repo_json(only_squash),
+            vec![MergeMethod::Squash]
+        );
+    }
+
+    #[test]
+    fn merge_methods_from_repo_json_falls_back_to_all_when_empty_or_unparseable() {
+        let all = vec![MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase];
+        assert_eq!(merge_methods_from_repo_json("not json"), all);
+        assert_eq!(merge_methods_from_repo_json("{}"), all);
+        assert_eq!(
+            merge_methods_from_repo_json(
+                r#"{"allow_merge_commit":false,"allow_squash_merge":false,"allow_rebase_merge":false}"#
+            ),
+            all
+        );
+    }
+
+    #[test]
+    fn base_repo_slug_from_pr_json_reads_name_with_owner() {
+        let json = r#"{"baseRepository":{"nameWithOwner":"octo/repo"}}"#;
+        assert_eq!(
+            base_repo_slug_from_pr_json(json).as_deref(),
+            Some("octo/repo")
+        );
+        assert_eq!(base_repo_slug_from_pr_json("{}"), None);
+        assert_eq!(
+            base_repo_slug_from_pr_json(r#"{"baseRepository":{"nameWithOwner":""}}"#),
+            None
+        );
     }
 
     #[test]

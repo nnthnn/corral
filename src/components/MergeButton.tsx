@@ -12,7 +12,12 @@ import {
 import clsx from "clsx";
 import { ChevronDown, Loader2 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { checksAreBlocking, checksBlockedNote, mergePr } from "../lib/checks";
+import {
+  checksAreBlocking,
+  checksBlockedNote,
+  fetchMergeMethods,
+  mergePr,
+} from "../lib/checks";
 import { prRecordKnown, resolvePr, settledPrInfo } from "../lib/pr";
 import { setSettings } from "../lib/settings";
 import {
@@ -34,25 +39,56 @@ const MERGE_METHODS: { name: MergeMethodName; label: string }[] = [
   { name: "rebase", label: "Rebase" },
 ];
 
-/** The method the button's main half uses: the last pick from the menu
- * (`Settings.pr_merge_method`), or "merge" when none has been picked yet (or
- * the stored value is unrecognized). */
+const ALL_MERGE_METHODS: MergeMethodName[] = MERGE_METHODS.map((m) => m.name);
+
+/** The method the button's main half uses: the remembered pick
+ * (`Settings.pr_merge_method`) when the repo allows it, else the first allowed
+ * method in `MERGE_METHODS` order. With no allowed list, or the stored value
+ * unrecognized, this is the plain setting fallback ("merge" when unset). The
+ * stored setting is never rewritten. */
 export function mergeMethodFromSetting(
   setting: string | undefined,
+  allowed: MergeMethodName[] = ALL_MERGE_METHODS,
 ): MergeMethodName {
-  return MERGE_METHODS.some((m) => m.name === setting)
+  const methods = allowed.length > 0 ? allowed : ALL_MERGE_METHODS;
+  const remembered = methods.includes(setting as MergeMethodName)
     ? (setting as MergeMethodName)
-    : "merge";
+    : null;
+  if (remembered) return remembered;
+  return MERGE_METHODS.find((m) => methods.includes(m.name))?.name ?? "merge";
 }
 
 /** "Merge PR" split button: the main half merges with the remembered method,
  * the caret opens a menu to pick another one. Picking a method remembers it
  * (so the next merge uses it) and merges with it right away — a pick is a
- * merge, not just a preference toggle. Mirrors `OpenWithMenu`'s floating-menu
- * plumbing and `CopyPathMenu`'s split-button shape. */
+ * merge, not just a preference toggle. The menu offers only the methods the
+ * PR's base repo allows (fetched once per open PR); when the repo allows just
+ * one, this renders a plain "Merge PR" button with no caret or menu. Mirrors
+ * `OpenWithMenu`'s floating-menu plumbing and `CopyPathMenu`'s split-button
+ * shape. */
 function MergePrButton({ wt }: { wt: Worktree }) {
   const setting = useStore((s) => s.settings.pr_merge_method);
-  const current = mergeMethodFromSetting(setting);
+  // The allowed set starts as all three so the button is usable before the
+  // lookup lands; it changes rarely, so fetch once when the PR is shown.
+  const [allowed, setAllowed] = useState<MergeMethodName[]>(ALL_MERGE_METHODS);
+  const prNumber = useStore(
+    (s) => resolvePr(wt, s.prByWtId).info?.number ?? null,
+  );
+  const id = wtId(wt);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: fetch on mount and PR number change only
+  useEffect(() => {
+    let cancelled = false;
+    setAllowed(ALL_MERGE_METHODS);
+    void fetchMergeMethods(wt).then((methods) => {
+      if (!cancelled) setAllowed(methods);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [id, prNumber]);
+  const current = mergeMethodFromSetting(setting, allowed);
+  const menuMethods = MERGE_METHODS.filter((m) => allowed.includes(m.name));
+  const onlyMethod = menuMethods.length === 1 ? menuMethods[0] : null;
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -82,7 +118,7 @@ function MergePrButton({ wt }: { wt: Worktree }) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: initial highlight only
   useEffect(() => {
     if (!open) return;
-    const index = MERGE_METHODS.findIndex((m) => m.name === current);
+    const index = menuMethods.findIndex((m) => m.name === current);
     setActive(index >= 0 ? index : 0);
     const id = requestAnimationFrame(() => menuRef.current?.focus());
     return () => cancelAnimationFrame(id);
@@ -92,6 +128,14 @@ function MergePrButton({ wt }: { wt: Worktree }) {
     setSettings({ pr_merge_method: method });
     void mergePr(wt, method);
     setOpen(false);
+  }
+
+  if (onlyMethod) {
+    return (
+      <Button variant="primary" onClick={() => mergePr(wt, onlyMethod.name)}>
+        Merge PR
+      </Button>
+    );
   }
 
   return (
@@ -141,32 +185,31 @@ function MergePrButton({ wt }: { wt: Worktree }) {
                   setOpen(false);
                 } else if (e.key === "ArrowDown") {
                   e.preventDefault();
-                  setActive((i) => (i + 1) % MERGE_METHODS.length);
+                  setActive((i) => (i + 1) % menuMethods.length);
                 } else if (e.key === "ArrowUp") {
                   e.preventDefault();
                   setActive(
-                    (i) =>
-                      (i - 1 + MERGE_METHODS.length) % MERGE_METHODS.length,
+                    (i) => (i - 1 + menuMethods.length) % menuMethods.length,
                   );
                 } else if (e.key === "Home") {
                   e.preventDefault();
                   setActive(0);
                 } else if (e.key === "End") {
                   e.preventDefault();
-                  setActive(MERGE_METHODS.length - 1);
+                  setActive(menuMethods.length - 1);
                 } else if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
-                  const method = MERGE_METHODS[active];
+                  const method = menuMethods[active];
                   if (method) choose(method.name);
                 }
               },
             })}
             style={floatingStyles}
             tabIndex={-1}
-            aria-activedescendant={`merge-method-${MERGE_METHODS[active]?.name}`}
+            aria-activedescendant={`merge-method-${menuMethods[active]?.name}`}
             className="z-[100] min-w-40 rounded-md border border-border bg-surface-2 p-1 shadow-[0_4px_16px_rgba(0,0,0,0.45)]"
           >
-            {MERGE_METHODS.map((method, index) => (
+            {menuMethods.map((method, index) => (
               <button
                 key={method.name}
                 type="button"
