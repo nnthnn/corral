@@ -1,8 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useGlobalShortcuts } from "../hooks/useGlobalShortcuts";
 import { useStore } from "../store";
 import type { Settings } from "../types";
+import { scrollTopToReveal } from "./SettingsForm";
 import styles from "./SettingsForm.module.css";
 import { SettingsPanel } from "./SettingsPanel";
 
@@ -278,7 +280,7 @@ describe("SettingsPanel", () => {
     expect(useStore.getState().settingsOpen).toBe(true);
   });
 
-  it("offers the system's installed monospaced fonts as suggestions", async () => {
+  it("offers the system's installed monospaced fonts in its own list", async () => {
     useStore.setState({ settingsOpen: true });
     mockInvoke({
       list_monospace_fonts: async () => [
@@ -288,11 +290,17 @@ describe("SettingsPanel", () => {
     });
     render(<SettingsPanel />);
 
-    const datalist = document.getElementById("terminal-font-family-list");
-    expect(datalist).not.toBeNull();
+    const input = screen.getByRole("combobox", { name: "Terminal font" });
+    // The list opens on focus/click (not only after a keystroke).
+    fireEvent.click(input);
+    const listbox = screen.getByRole("listbox", {
+      name: "Installed monospaced fonts",
+    });
     await vi.waitFor(() =>
       expect(
-        [...(datalist?.querySelectorAll("option") ?? [])].map((o) => o.value),
+        [...listbox.querySelectorAll('[role="option"]')].map(
+          (o) => o.textContent,
+        ),
       ).toEqual([
         "CaskaydiaCove Nerd Font Mono",
         "JetBrains Mono",
@@ -301,6 +309,244 @@ describe("SettingsPanel", () => {
         "monospace",
       ]),
     );
+  });
+
+  it("previews each font in the list as the highlight moves, before picking", async () => {
+    useStore.setState({ settingsOpen: true });
+    mockInvoke({
+      list_monospace_fonts: async () => ["Hack", "JetBrains Mono"],
+    });
+    render(<SettingsPanel />);
+    // Wait for the installed list to land before opening it — the fallback
+    // list is what renders in the first frame.
+    await act(async () => {});
+
+    const input = screen.getByRole("combobox", { name: "Terminal font" });
+    // Blank field: the preview falls back to the built-in stack.
+    expect(
+      screen.getByLabelText(/Terminal font preview/).style.fontFamily,
+    ).toContain("ui-monospace");
+    expect(screen.getByText("Preview · Default")).toBeTruthy();
+
+    fireEvent.click(input);
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+
+    // Arrow into the list: the preview shows the highlighted family without
+    // the field's value changing (nothing chosen yet).
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    const preview = () => screen.getByLabelText(/Terminal font preview/);
+    expect(preview().style.fontFamily).toMatch(/^"?Hack/);
+    expect(input).toHaveValue("");
+    expect(screen.getByText("Preview · Hack · not chosen yet")).toBeTruthy();
+    // The combobox points at the highlighted option via aria-activedescendant.
+    expect(input.getAttribute("aria-activedescendant")).toMatch(/-0$/);
+    expect(
+      document.getElementById(
+        input.getAttribute("aria-activedescendant") ?? "",
+      ),
+    ).toHaveAttribute("aria-selected", "true");
+
+    // Next option previews the next face, still without committing.
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(preview().style.fontFamily).toContain('"JetBrains Mono"');
+    expect(input).toHaveValue("");
+
+    // Enter picks the highlighted font and closes the list; the preview keeps
+    // showing it as the chosen value.
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input).toHaveValue("JetBrains Mono");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(preview().style.fontFamily).toContain('"JetBrains Mono"');
+    expect(screen.getByText("Preview · JetBrains Mono")).toBeTruthy();
+  });
+
+  it("scrolls the list so the highlighted option stays visible", async () => {
+    const many = Array.from({ length: 30 }, (_, i) => `Font ${i}`);
+    useStore.setState({ settingsOpen: true });
+    mockInvoke({ list_monospace_fonts: async () => many });
+    render(<SettingsPanel />);
+    await act(async () => {});
+
+    const input = screen.getByRole("combobox", { name: "Terminal font" });
+    fireEvent.click(input);
+    const listbox = screen.getByRole("listbox");
+    // jsdom's layout is all zeros, so the real scroll math is pinned by the
+    // `scrollTopToReveal` cases at the end of this file; here we pin the
+    // wiring: the list's own `scrollTop` is moved as the highlight walks past
+    // the visible rows, and the active row stays fully inside the list's
+    // viewport.
+    // Simulate a 100px-tall viewport with 20px rows: each row's rect follows
+    // the list's live scrollTop (jsdom really stores the assignment).
+    const listTop = 100;
+    const listBottom = 200;
+    const rowY = (i: number) => listTop + i * 20 - listbox.scrollTop;
+    // `getBoundingClientRect` on the listbox is fixed; on rows it follows
+    // `rowY`. Install the mocks after `scrollTop` is set (the jsdom accessor
+    // is real and works).
+    vi.spyOn(listbox, "getBoundingClientRect").mockReturnValue({
+      top: listTop,
+      bottom: listBottom,
+      left: 0,
+      right: 200,
+      width: 200,
+      height: 100,
+    } as DOMRect);
+    const rows = [...listbox.querySelectorAll('[role="option"]')];
+    for (const row of rows) {
+      // Resolve the row's index from the live DOM at call time: the component
+      // re-queries rows on every highlight move.
+      vi.spyOn(row, "getBoundingClientRect").mockImplementation(() => {
+        const i = rows.indexOf(row);
+        return {
+          top: rowY(i),
+          bottom: rowY(i) + 20,
+          left: 0,
+          right: 200,
+          width: 200,
+          height: 20,
+        } as DOMRect;
+      });
+    }
+    // Arrowing down past the 5 visible rows: the list scrolls just enough to
+    // keep the highlighted row fully inside its viewport at every step.
+    for (let n = 0; n < 8; n++) {
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      const r = rows[n].getBoundingClientRect();
+      expect(r.top).toBeGreaterThanOrEqual(listTop);
+      expect(r.bottom).toBeLessThanOrEqual(listBottom);
+    }
+    expect(listbox.scrollTop).toBe(60);
+    // Arrowing back up brings the scroll back to the top.
+    for (let n = 0; n < 8; n++) fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(rows[0]).toHaveAttribute("aria-selected", "true");
+    expect(listbox.scrollTop).toBe(0);
+    expect(rowY(0)).toBe(listTop);
+  });
+
+  it("Escape with the real global shortcuts mounted closes only the list", async () => {
+    // The bug this guards: `useGlobalShortcuts` binds Escape on `document`,
+    // which fires *before* React's synthetic `onKeyDown` — so the picker has
+    // to claim Escape rather than rely on `stopPropagation`, or Escape would
+    // also close Settings and discard the draft. Mounting the real hook is
+    // what makes this assertion able to fail (tests without it can't).
+    function Harness() {
+      useGlobalShortcuts();
+      return <SettingsPanel />;
+    }
+    useStore.setState({ settingsOpen: true });
+    render(<Harness />);
+    const input = screen.getByRole("combobox", { name: "Terminal font" });
+    fireEvent.click(input);
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(useStore.getState().settingsOpen).toBe(true);
+
+    // Once the list is closed, Escape closes Settings again — the claim is
+    // released, not stuck on.
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(useStore.getState().settingsOpen).toBe(false);
+  });
+
+  it("Enter with the list open and nothing highlighted submits the form", async () => {
+    useStore.setState({ settingsOpen: true });
+    render(<SettingsPanel />);
+    fireEvent.change(screen.getByLabelText("Terminal font size"), {
+      target: { value: "20" },
+    });
+    const input = screen.getByRole("combobox", { name: "Terminal font" });
+    // Clicking opens the list with no option highlighted, so Enter must close
+    // it without preventing the default — the keydown is left to the form,
+    // which saves (same path as pressing Enter in any other Settings field).
+    fireEvent.click(input);
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+    const notPrevented = fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    // fireEvent.keyDown returns false when the handler called preventDefault.
+    expect(notPrevented).toBe(true);
+  });
+
+  it("reverts the hover preview when the list closes without a pick", async () => {
+    useStore.setState((s) => ({
+      settingsOpen: true,
+      settings: { ...s.settings, terminal_font_family: "Hack" },
+    }));
+    mockInvoke({
+      list_monospace_fonts: async () => ["Hack", "JetBrains Mono"],
+    });
+    render(<SettingsPanel />);
+    await act(async () => {});
+    const input = screen.getByRole("combobox", { name: "Terminal font" });
+    // Hovering an option previews it.
+    fireEvent.click(input);
+    await screen.findByRole("option", { name: "JetBrains Mono" });
+    fireEvent.mouseEnter(
+      screen.getByRole("option", { name: "JetBrains Mono" }),
+    );
+    const preview = () => screen.getByLabelText(/Terminal font preview/);
+    expect(preview().style.fontFamily).toContain('"JetBrains Mono"');
+    // Escape closes the list and restores the chosen font in the preview.
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(preview().style.fontFamily).toContain("Hack");
+    expect(screen.getByText("Preview · Hack")).toBeTruthy();
+    // The chosen value wasn't changed.
+    expect(input).toHaveValue("Hack");
+  });
+
+  it("previews the terminal font live as the family is typed", async () => {
+    useStore.setState({ settingsOpen: true });
+    mockInvoke({
+      list_monospace_fonts: async () => ["Hack", "JetBrains Mono"],
+    });
+    render(<SettingsPanel />);
+
+    const preview = screen.getByLabelText(/Terminal font preview/);
+    const familyInput = screen.getByRole("combobox", {
+      name: "Terminal font",
+    });
+    // Blank means the built-in stack; the sample still renders.
+    expect(preview.style.fontFamily).toContain("ui-monospace");
+    expect(preview.textContent).toContain("corral new checkout-flow");
+    expect(preview.textContent).toContain("The quick brown fox");
+    expect(screen.getByText("Preview · Default")).toBeTruthy();
+
+    // Typing a family updates the sample immediately, before Save.
+    fireEvent.change(familyInput, { target: { value: "JetBrains Mono" } });
+    expect(preview.style.fontFamily).toBe(
+      '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace',
+    );
+    expect(screen.getByText("Preview · JetBrains Mono")).toBeTruthy();
+
+    // The preview sits inside the same (now single-column) field row as the
+    // input, above it — not beside it in the control column.
+    expect(preview.closest("[data-settings-field]")).toBe(
+      familyInput.closest("[data-settings-field]"),
+    );
+    expect(
+      preview.compareDocumentPosition(familyInput) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("scales the font preview with the terminal font size field", () => {
+    useStore.setState({ settingsOpen: true });
+    mockInvoke({ list_monospace_fonts: async () => [] });
+    render(<SettingsPanel />);
+
+    const preview = screen.getByLabelText(/Terminal font preview/);
+    fireEvent.change(screen.getByLabelText("Terminal font size"), {
+      target: { value: "20" },
+    });
+    expect(preview.style.fontSize).toBe("20px");
+
+    // An incomplete value mid-typing falls back to the built-in size rather
+    // than rendering at 0px or NaN.
+    fireEvent.change(screen.getByLabelText("Terminal font size"), {
+      target: { value: "" },
+    });
+    expect(preview.style.fontSize).toBe("");
   });
 
   it("warns when the configured font isn't installed on this machine", async () => {
@@ -1330,5 +1576,27 @@ describe("SettingsPanel", () => {
       "aria-current",
       "location",
     );
+  });
+});
+
+describe("scrollTopToReveal", () => {
+  const box = { top: 100, bottom: 200 };
+
+  it("leaves the scroll alone when the row is already visible", () => {
+    expect(scrollTopToReveal(box, { top: 150, bottom: 170 }, 40)).toBe(40);
+  });
+
+  it("scrolls down by how far the row's bottom pokes past the box", () => {
+    // Row 220..240 under a box ending at 200: 40px past, so 40 more scroll.
+    expect(scrollTopToReveal(box, { top: 220, bottom: 240 }, 0)).toBe(40);
+  });
+
+  it("scrolls up by how far the row's top sits above the box", () => {
+    // Row at 60..80 above a box starting at 100: 40px up, from scroll 90.
+    expect(scrollTopToReveal(box, { top: 60, bottom: 80 }, 90)).toBe(50);
+  });
+
+  it("clamps at zero rather than going negative", () => {
+    expect(scrollTopToReveal(box, { top: 10, bottom: 30 }, 5)).toBe(0);
   });
 });

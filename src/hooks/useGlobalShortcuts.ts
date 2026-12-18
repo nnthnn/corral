@@ -126,8 +126,10 @@ function handleShortcut(e: KeyboardEvent): void {
 /** Escape closes Settings if it's open, else closes the active non-Agent tab. */
 function handleEscape(e: KeyboardEvent): void {
   if (e.key !== "Escape") return;
-  // The File tab's find bar owns Escape while it's open — it closes itself
-  // (see `claimFindEscape`), so this must not also close the tab behind it.
+  // A surface that handles Escape itself (the File tab's find bar, the
+  // Settings font picker's open list) owns it while open — it closes itself
+  // (see `claimFindEscape`), so this must not also close the tab/settings
+  // behind it.
   if (findOwnsEscape()) return;
   const s = useStore.getState();
   // Native <dialog> modals close themselves via their own `cancel` handler;
