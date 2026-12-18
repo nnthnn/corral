@@ -16,6 +16,7 @@ import {
   checksAreBlocking,
   checksBlockedNote,
   fetchMergeMethods,
+  mergeMethodsOrAll,
   mergePr,
 } from "../lib/checks";
 import { prRecordKnown, resolvePr, settledPrInfo } from "../lib/pr";
@@ -65,30 +66,39 @@ export function mergeMethodFromSetting(
  * the caret opens a menu to pick another one. Picking a method remembers it
  * (so the next merge uses it) and merges with it right away — a pick is a
  * merge, not just a preference toggle. The menu offers only the methods the
- * PR's base repo allows (fetched once per worktree); when the repo allows just
- * one method (or none), this renders a plain "Merge PR" button with no caret
- * or menu. Mirrors
+ * PR's base repo allows (one cached lookup per worktree, shared with the hover
+ * card); when the repo allows just one method (or none), this renders a plain
+ * "Merge PR" button with no caret or menu. Mirrors
  * `OpenWithMenu`'s floating-menu plumbing and `CopyPathMenu`'s split-button
  * shape. */
 function MergePrButton({ wt }: { wt: Worktree }) {
   const setting = useStore((s) => s.settings.pr_merge_method);
-  // The allowed set starts as all three so the button is usable before the
-  // lookup lands; it changes rarely, so fetch once when the worktree's PR is
-  // shown (keyed on the worktree only, so a PR number change doesn't flash the
-  // full menu back).
-  const [allowed, setAllowed] = useState<MergeMethodName[]>(ALL_MERGE_METHODS);
   const id = wtId(wt);
+  // The allowed set is cached per worktree (`mergeMethodsByWtId`) and shared
+  // by every surface showing this worktree's Merge button (Changes pane,
+  // hover card). An absent entry means "unknown": the caret is held back
+  // until the lookup answers, so the user can't pick a method the repo
+  // forbids before the filtered menu lands (the main half stays usable with
+  // the remembered method). A failed lookup also leaves it absent, and an
+  // unknown set falls back to all three — GitHub rejects a forbidden method.
+  const cached = useStore((s) => s.mergeMethodsByWtId.get(id));
+  // Hold the caret until the lookup settles either way (success = filtered
+  // menu, failure = all three) so a fast click can't pick a method before the
+  // filtered set arrives; a failed lookup still unblocks the menu.
+  const [settled, setSettled] = useState(cached !== undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: fetch on worktree change only
   useEffect(() => {
-    setAllowed(ALL_MERGE_METHODS);
     let cancelled = false;
-    void fetchMergeMethods(wt).then((methods) => {
-      if (!cancelled) setAllowed(methods);
+    setSettled(!!useStore.getState().mergeMethodsByWtId.has(id));
+    void fetchMergeMethods(wt).then(() => {
+      if (!cancelled) setSettled(true);
     });
     return () => {
       cancelled = true;
     };
   }, [id]);
+  const allowed = mergeMethodsOrAll(cached);
+  const menuReady = settled || cached !== undefined;
   const current = mergeMethodFromSetting(setting, allowed);
   const menuMethods = MERGE_METHODS.filter((m) => allowed.includes(m.name));
   // One allowed method (or none: GitHub will reject the remembered pick, so
@@ -148,6 +158,10 @@ function MergePrButton({ wt }: { wt: Worktree }) {
     );
   }
 
+  // A repo with one method renders the plain button above; the caret/menu
+  // only exists for the multi-method case (or while the allowed set is
+  // still unknown).
+
   return (
     <>
       <span
@@ -174,6 +188,7 @@ function MergePrButton({ wt }: { wt: Worktree }) {
             aria-label="Choose merge method"
             aria-haspopup="menu"
             aria-expanded={open}
+            disabled={!menuReady}
             onClick={() => setOpen((v) => !v)}
           >
             <ChevronDown size={12} />

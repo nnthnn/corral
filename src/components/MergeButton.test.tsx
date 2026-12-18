@@ -731,9 +731,9 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
     await vi.waitFor(() =>
       expect(screen.getByText("Merge PR")).toBeInTheDocument(),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Choose merge method" }),
-    );
+    const caret = screen.getByRole("button", { name: "Choose merge method" });
+    await vi.waitFor(() => expect(caret).not.toBeDisabled());
+    fireEvent.click(caret);
     fireEvent.click(screen.getByRole("menuitem", { name: /Rebase/ }));
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("merge_pr", {
@@ -757,11 +757,15 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
         : Promise.resolve(undefined),
     );
     render(<MergeButton wt={openRemoteWt} />);
-    // Wait for the allowed-set lookup to land: the menu now offers Squash.
-    fireEvent.click(
-      screen.getByRole("button", { name: "Choose merge method" }),
-    );
-    await screen.findByRole("menuitem", { name: /Squash/ });
+    // The caret stays disabled until the allowed set lands, then the menu
+    // offers only Squash/Rebase.
+    const caret = screen.getByRole("button", { name: "Choose merge method" });
+    expect(caret).toBeDisabled();
+    await vi.waitFor(() => expect(caret).not.toBeDisabled());
+    fireEvent.click(caret);
+    expect(
+      screen.getByRole("menuitem", { name: /Squash/ }),
+    ).toBeInTheDocument();
     expect(
       screen.getByRole("menuitem", { name: /Rebase/ }),
     ).toBeInTheDocument();
@@ -785,15 +789,11 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
           : Promise.resolve(undefined),
     );
     render(<MergeButton wt={openRemoteWt} />);
-    // Wait for the allowed-set lookup to land (by opening the menu, where the
-    // remembered-but-forbidden "Merge commit" is gone).
-    fireEvent.click(
-      screen.getByRole("button", { name: "Choose merge method" }),
-    );
+    // Wait for the allowed-set lookup to land before clicking the main half.
     await vi.waitFor(() =>
       expect(
-        screen.queryByRole("menuitem", { name: /Merge commit/ }),
-      ).not.toBeInTheDocument(),
+        screen.getByRole("button", { name: "Choose merge method" }),
+      ).not.toBeDisabled(),
     );
     fireEvent.click(screen.getByText("Merge PR"));
     await vi.waitFor(() =>
@@ -879,16 +879,49 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
     vi.mocked(invoke).mockImplementation((cmd) =>
       cmd === "merge_methods"
         ? Promise.reject(new Error("gh failed"))
-        : Promise.resolve(undefined),
+        : Promise.resolve([]),
     );
     render(<MergeButton wt={openRemoteWt} />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Choose merge method" }),
-    );
+    // A failed lookup leaves the set unknown: all three methods are offered
+    // and the caret becomes usable again.
+    const caret = screen.getByRole("button", { name: "Choose merge method" });
+    await vi.waitFor(() => expect(caret).not.toBeDisabled());
+    fireEvent.click(caret);
     expect(screen.getAllByRole("menuitem")).toHaveLength(3);
   });
 
-  it("closes the menu when the caret is clicked again", () => {
+  it("shares one lookup between the Changes pane and the hover card", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
+      ]),
+    });
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "merge_methods"
+        ? Promise.resolve(["squash"])
+        : Promise.resolve([]),
+    );
+    // Two mounted buttons for the same worktree (the hover card and the
+    // Changes pane) share the in-flight call and its cached answer.
+    render(<MergeButton wt={openRemoteWt} />);
+    render(<MergeButton wt={openRemoteWt} />);
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Choose merge method" }),
+      ).not.toBeInTheDocument(),
+    );
+    const mergeMethodsCalls = () =>
+      vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "merge_methods")
+        .length;
+    expect(mergeMethodsCalls()).toBe(1);
+    // Mounting a fresh button for the same worktree reuses the cached answer
+    // without another gh call.
+    render(<MergeButton wt={openRemoteWt} />);
+    expect(mergeMethodsCalls()).toBe(1);
+    expect(screen.getAllByRole("button", { name: "Merge PR" })).toHaveLength(3);
+  });
+
+  it("closes the menu when the caret is clicked again", async () => {
     useStore.setState({
       prByWtId: new Map([
         ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
@@ -896,6 +929,7 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
     });
     render(<MergeButton wt={openRemoteWt} />);
     const caret = screen.getByRole("button", { name: "Choose merge method" });
+    await vi.waitFor(() => expect(caret).not.toBeDisabled());
     fireEvent.pointerDown(caret);
     fireEvent.click(caret);
     expect(screen.getByRole("menu")).toBeInTheDocument();

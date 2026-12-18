@@ -8,11 +8,16 @@ import {
   checksAreBlocking,
   checksArePending,
   checksBlockedNote,
+  fetchMergeMethods,
   fetchPrChecks,
   fetchPrDetails,
   forgetChecksState,
+  forgetMergeMethods,
+  getMergeMethods,
+  mergeMethodsOrAll,
   mergePr,
   moveChecksState,
+  moveMergeMethods,
   summarizeChecks,
 } from "./checks";
 import * as data from "./data";
@@ -337,6 +342,69 @@ describe("fetchPrDetails", () => {
     // tell the fetch failed off the resolved value.
     expect(await result).toBe(false);
     expect(showErrorSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("fetchMergeMethods", () => {
+  it("returns the allowed set and caches it per worktree", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(["squash", "rebase"]);
+    await expect(fetchMergeMethods(wt)).resolves.toEqual(["squash", "rebase"]);
+    expect(invoke).toHaveBeenCalledWith("merge_methods", {
+      project: "corral",
+      feature: "hulling",
+    });
+    expect(getMergeMethods("corral/hulling")).toEqual(["squash", "rebase"]);
+    // Second call is served from the cache with no new invoke.
+    await expect(fetchMergeMethods(wt)).resolves.toEqual(["squash", "rebase"]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an empty allowed list as a real answer", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce([]);
+    await expect(fetchMergeMethods(wt)).resolves.toEqual([]);
+    expect(getMergeMethods("corral/hulling")).toEqual([]);
+    // Cached as known-empty (not absent), so callers don't re-fetch.
+    await fetchMergeMethods(wt);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolves undefined on rejection and doesn't cache it", async () => {
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("gh failed"));
+    await expect(fetchMergeMethods(wt)).resolves.toBeUndefined();
+    expect(getMergeMethods("corral/hulling")).toBeUndefined();
+    vi.mocked(invoke).mockResolvedValueOnce(["merge"]);
+    await expect(fetchMergeMethods(wt)).resolves.toEqual(["merge"]);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("falls back to all three methods via mergeMethodsOrAll", async () => {
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("gh failed"));
+    await fetchMergeMethods(wt);
+    expect(mergeMethodsOrAll(undefined)).toEqual(["merge", "squash", "rebase"]);
+    expect(mergeMethodsOrAll([])).toEqual([]);
+    expect(mergeMethodsOrAll(["rebase"])).toEqual(["rebase"]);
+  });
+
+  it("doesn't cache a lookup that resolves after forgetMergeMethods", async () => {
+    let resolve: (v: string[]) => void = () => {};
+    vi.mocked(invoke).mockReturnValueOnce(
+      new Promise<string[]>((r) => {
+        resolve = r;
+      }),
+    );
+    const pending = fetchMergeMethods(wt);
+    forgetMergeMethods("corral/hulling");
+    resolve(["squash"]);
+    await pending;
+    expect(getMergeMethods("corral/hulling")).toBeUndefined();
+  });
+
+  it("moves the cached set across a rename", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(["squash"]);
+    await fetchMergeMethods(wt);
+    moveMergeMethods("corral/hulling", "corral/hoeing");
+    expect(getMergeMethods("corral/hulling")).toBeUndefined();
+    expect(getMergeMethods("corral/hoeing")).toEqual(["squash"]);
   });
 });
 

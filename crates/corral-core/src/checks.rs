@@ -996,16 +996,20 @@ pub fn merge_methods(dir: &Path) -> Vec<MergeMethod> {
 /// GraphQL mode) and the host is a separate `--hostname` flag — embedding the
 /// host in the endpoint path makes `gh api` treat it as a REST endpoint.
 fn merge_methods_graphql_args(host: &str, owner: &str, repo: &str) -> Vec<String> {
-    let query = format!(
-        r#"query {{ repository(owner: "{owner}", name: "{repo}") {{ mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed }} }}"#
-    );
+    // owner/name go over as typed `-F` variables, never spliced into the query
+    // text, so they can't change the query's shape.
+    const QUERY: &str = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed } }";
     vec![
         "api".into(),
         "graphql".into(),
         "--hostname".into(),
         host.into(),
         "-f".into(),
-        format!("query={query}"),
+        format!("query={QUERY}"),
+        "-F".into(),
+        format!("owner={owner}"),
+        "-F".into(),
+        format!("name={repo}"),
     ]
 }
 
@@ -1352,9 +1356,10 @@ mod tests {
         );
         assert_eq!(
             args[5],
-            r#"query=query { repository(owner: "cli", name: "cli") { mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed } }"#
+            r#"query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed } }"#
         );
-        assert_eq!(args.len(), 6);
+        // owner/name travel as typed variables, not spliced into the query.
+        assert_eq!(&args[6..], ["-F", "owner=cli", "-F", "name=cli"]);
     }
 
     /// A `gh` shell shim on PATH that records its argv and answers the two
@@ -1445,16 +1450,16 @@ fi
         let lines: Vec<&str> = logged.lines().collect();
         assert_eq!(lines.len(), 2, "{logged}");
         assert_eq!(lines[0], "pr view --json url");
-        // Literal `graphql` endpoint (not `/<host>/graphql`) + `--hostname` —
-        // the exact shape this review found broken.
+        // Literal `graphql` endpoint (not `/<host>/graphql`) + `--hostname`,
+        // with owner/name as typed variables rather than spliced into the
+        // query text.
         assert!(
-            lines[1].starts_with("api graphql --hostname github.com -f query=query {"),
+            lines[1].starts_with(
+                "api graphql --hostname github.com -f query=query($owner: String!, $name: String!)"
+            ),
             "{logged}"
         );
-        assert!(
-            lines[1].contains(r#"repository(owner: "cli", name: "cli")"#),
-            "{logged}"
-        );
+        assert!(lines[1].ends_with("-F owner=cli -F name=cli"), "{logged}");
     }
 
     #[cfg(unix)]
