@@ -711,7 +711,9 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
     vi.mocked(invoke).mockImplementation((cmd) =>
       cmd === "merge_pr"
         ? Promise.resolve({ outcome: "rejected", reason: "not now" })
-        : Promise.resolve([]),
+        : cmd === "merge_methods"
+          ? Promise.resolve(["merge", "squash", "rebase"])
+          : Promise.resolve([]),
     );
     render(<MergeButton wt={openRemoteWt} />);
     // Main half uses the remembered pick.
@@ -838,6 +840,36 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("renders a plain button with the remembered method when none is allowed", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
+      ]),
+      settings: { ...useStore.getState().settings, pr_merge_method: "squash" },
+    });
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "merge_methods"
+        ? Promise.resolve([])
+        : cmd === "merge_pr"
+          ? Promise.resolve({ outcome: "merged" })
+          : Promise.resolve(undefined),
+    );
+    render(<MergeButton wt={openRemoteWt} />);
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Choose merge method" }),
+      ).not.toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByText("Merge PR"));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("merge_pr", {
+        project: "corral",
+        feature: "hulling",
+        method: "squash",
+      }),
+    );
+  });
+
   it("falls back to all three methods when the lookup fails", async () => {
     useStore.setState({
       prByWtId: new Map([
@@ -890,5 +922,10 @@ describe("mergeMethodFromSetting", () => {
     expect(mergeMethodFromSetting("rebase", ["merge", "squash"])).toBe("merge");
     expect(mergeMethodFromSetting("squash", ["squash"])).toBe("squash");
     expect(mergeMethodFromSetting("", ["rebase", "squash"])).toBe("squash");
+  });
+
+  it("keeps the remembered pick when the repo allows no method", () => {
+    expect(mergeMethodFromSetting("squash", [])).toBe("squash");
+    expect(mergeMethodFromSetting("", [])).toBe("merge");
   });
 });

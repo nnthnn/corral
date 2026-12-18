@@ -43,52 +43,62 @@ const ALL_MERGE_METHODS: MergeMethodName[] = MERGE_METHODS.map((m) => m.name);
 
 /** The method the button's main half uses: the remembered pick
  * (`Settings.pr_merge_method`) when the repo allows it, else the first allowed
- * method in `MERGE_METHODS` order. With no allowed list, or the stored value
- * unrecognized, this is the plain setting fallback ("merge" when unset). The
- * stored setting is never rewritten. */
+ * method in `MERGE_METHODS` order. When the repo allows none, the remembered
+ * pick (or "merge" when unset) is still used — GitHub rejects it — rather
+ * than offering a method the UI knows is forbidden. The stored setting is
+ * never rewritten. */
 export function mergeMethodFromSetting(
   setting: string | undefined,
   allowed: MergeMethodName[] = ALL_MERGE_METHODS,
 ): MergeMethodName {
-  const methods = allowed.length > 0 ? allowed : ALL_MERGE_METHODS;
-  const remembered = methods.includes(setting as MergeMethodName)
+  const remembered = MERGE_METHODS.some((m) => m.name === setting)
     ? (setting as MergeMethodName)
-    : null;
-  if (remembered) return remembered;
-  return MERGE_METHODS.find((m) => methods.includes(m.name))?.name ?? "merge";
+    : "merge";
+  if (allowed.length === 0) return remembered;
+  if (allowed.includes(remembered)) return remembered;
+  return (
+    MERGE_METHODS.find((m) => allowed.includes(m.name))?.name ?? remembered
+  );
 }
 
 /** "Merge PR" split button: the main half merges with the remembered method,
  * the caret opens a menu to pick another one. Picking a method remembers it
  * (so the next merge uses it) and merges with it right away — a pick is a
  * merge, not just a preference toggle. The menu offers only the methods the
- * PR's base repo allows (fetched once per open PR); when the repo allows just
- * one, this renders a plain "Merge PR" button with no caret or menu. Mirrors
+ * PR's base repo allows (fetched once per worktree); when the repo allows just
+ * one method (or none), this renders a plain "Merge PR" button with no caret
+ * or menu. Mirrors
  * `OpenWithMenu`'s floating-menu plumbing and `CopyPathMenu`'s split-button
  * shape. */
 function MergePrButton({ wt }: { wt: Worktree }) {
   const setting = useStore((s) => s.settings.pr_merge_method);
   // The allowed set starts as all three so the button is usable before the
-  // lookup lands; it changes rarely, so fetch once when the PR is shown.
+  // lookup lands; it changes rarely, so fetch once when the worktree's PR is
+  // shown (keyed on the worktree only, so a PR number change doesn't flash the
+  // full menu back).
   const [allowed, setAllowed] = useState<MergeMethodName[]>(ALL_MERGE_METHODS);
-  const prNumber = useStore(
-    (s) => resolvePr(wt, s.prByWtId).info?.number ?? null,
-  );
   const id = wtId(wt);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: fetch on mount and PR number change only
+  // biome-ignore lint/correctness/useExhaustiveDependencies: fetch on worktree change only
   useEffect(() => {
-    let cancelled = false;
     setAllowed(ALL_MERGE_METHODS);
+    let cancelled = false;
     void fetchMergeMethods(wt).then((methods) => {
       if (!cancelled) setAllowed(methods);
     });
     return () => {
       cancelled = true;
     };
-  }, [id, prNumber]);
+  }, [id]);
   const current = mergeMethodFromSetting(setting, allowed);
   const menuMethods = MERGE_METHODS.filter((m) => allowed.includes(m.name));
-  const onlyMethod = menuMethods.length === 1 ? menuMethods[0] : null;
+  // One allowed method (or none: GitHub will reject the remembered pick, so
+  // there's nothing to choose) renders a plain button with no menu.
+  const onlyMethod =
+    menuMethods.length === 1
+      ? menuMethods[0].name
+      : menuMethods.length === 0
+        ? current
+        : null;
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -132,7 +142,7 @@ function MergePrButton({ wt }: { wt: Worktree }) {
 
   if (onlyMethod) {
     return (
-      <Button variant="primary" onClick={() => mergePr(wt, onlyMethod.name)}>
+      <Button variant="primary" onClick={() => mergePr(wt, onlyMethod)}>
         Merge PR
       </Button>
     );

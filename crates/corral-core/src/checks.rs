@@ -891,97 +891,177 @@ impl MergeMethod {
     }
 }
 
-/// Parses the bits of `gh api repos/<owner>/<repo>` that say which merge
-/// methods the repo allows, in [`MergeMethod`] order. A missing flag counts as
-/// not allowed; if the payload names no method at all (a shape corral doesn't
-/// recognize, or a parse failure) all three are returned, so the UI keeps
-/// offering every method and GitHub stays the authority.
-pub fn merge_methods_from_repo_json(json: &str) -> Vec<MergeMethod> {
+/// The three merge methods, in menu order — the fallback for every lookup
+/// failure, so the UI keeps offering everything and GitHub stays the
+/// authority.
+const ALL_MERGE_METHODS: [MergeMethod; 3] =
+    [MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase];
+
+/// Parses `gh api graphql`'s `repository { mergeCommitAllowed squashMergeAllowed
+/// rebaseMergeAllowed }` answer into the allowed methods, in [`MergeMethod`]
+/// order. Each flag is `Option<bool>`: `null` (the token can't see the repo's
+/// settings) is treated like a lookup failure and returns all three; an
+/// explicit all-false set returns an empty list (no method is allowed —
+/// the caller must not re-offer ones GitHub would reject).
+pub fn merge_methods_from_graphql_json(json: &str) -> Vec<MergeMethod> {
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct RepoFlags {
         #[serde(default)]
-        allow_merge_commit: bool,
+        merge_commit_allowed: Option<bool>,
         #[serde(default)]
-        allow_squash_merge: bool,
+        squash_merge_allowed: Option<bool>,
         #[serde(default)]
-        allow_rebase_merge: bool,
+        rebase_merge_allowed: Option<bool>,
     }
-    let Ok(flags) = serde_json::from_str::<RepoFlags>(json) else {
-        return vec![MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase];
+    #[derive(Deserialize)]
+    struct Data {
+        repository: Option<RepoFlags>,
+    }
+    #[derive(Deserialize)]
+    struct Envelope {
+        #[serde(default)]
+        data: Option<Data>,
+    }
+    let Ok(envelope) = serde_json::from_str::<Envelope>(json) else {
+        return ALL_MERGE_METHODS.to_vec();
     };
-    let allowed: Vec<MergeMethod> = [
-        (MergeMethod::Merge, flags.allow_merge_commit),
-        (MergeMethod::Squash, flags.allow_squash_merge),
-        (MergeMethod::Rebase, flags.allow_rebase_merge),
+    let Some(flags) = envelope.data.and_then(|d| d.repository) else {
+        return ALL_MERGE_METHODS.to_vec();
+    };
+    let (Some(merge), Some(squash), Some(rebase)) = (
+        flags.merge_commit_allowed,
+        flags.squash_merge_allowed,
+        flags.rebase_merge_allowed,
+    ) else {
+        return ALL_MERGE_METHODS.to_vec();
+    };
+    [
+        (MergeMethod::Merge, merge),
+        (MergeMethod::Squash, squash),
+        (MergeMethod::Rebase, rebase),
     ]
     .into_iter()
     .filter_map(|(method, allowed)| allowed.then_some(method))
-    .collect();
-    if allowed.is_empty() {
-        vec![MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase]
-    } else {
-        allowed
-    }
+    .collect()
 }
 
-/// Parses `baseRepository.nameWithOwner` ("owner/repo") out of
-/// `gh pr view --json baseRepository`'s output. `None` when the field is
-/// missing or blank, so the caller falls back to all methods.
-pub fn base_repo_slug_from_pr_json(json: &str) -> Option<String> {
-    #[derive(Deserialize)]
-    struct BaseRepo {
-        #[serde(rename = "nameWithOwner", default)]
-        name_with_owner: String,
-    }
-    #[derive(Deserialize)]
-    struct PrView {
-        #[serde(rename = "baseRepository", default)]
-        base_repository: Option<BaseRepo>,
-    }
-    let view: PrView = serde_json::from_str(json).ok()?;
-    let slug = view.base_repository?.name_with_owner;
-    let slug = slug.trim();
-    if slug.is_empty() || !slug.contains('/') {
-        None
-    } else {
-        Some(slug.to_string())
-    }
-}
-
-/// The merge methods the PR's *base* repo allows (the repo `gh pr merge`
-/// targets, which for a fork PR isn't necessarily origin). Reads the base
-/// repo slug from `gh pr view --json baseRepository`, then asks
-/// `gh api repos/<slug>` for its allowed methods. Any failure — either `gh`
-/// call, a missing slug, an unexpected payload — returns all three methods,
-/// today's behavior: the menu shows everything and GitHub rejects a method the
-/// repo forbids with its own message.
+/// The merge methods the PR's *base* repo allows — the repo `gh pr merge`
+/// targets, which for a fork PR isn't necessarily origin.
+///
+/// Finds the base repo from `gh pr view --json url,isCrossRepository`. For a
+/// same-repo PR (`isCrossRepository: false`) the PR URL already names the
+/// base repo; for a cross-repo PR the PR URL is the *head* repo, and origin's
+/// remote is the base (corral's worktrees are clones of the base repo). Then
+/// asks `gh api graphql` for that repo's three merge flags
+/// (the REST repo payload returns `null` for these on repos the token can't
+/// administer, while the GraphQL booleans are readable with plain repo
+/// access). GitHub Enterprise hosts are passed through via `--hostname`.
+///
+/// Any failure — either `gh` call, a missing slug, a `null` flag, an
+/// unparseable answer — returns all three methods, today's behavior: the menu
+/// shows everything and GitHub rejects a method the repo forbids with its own
+/// message.
 pub fn merge_methods(dir: &Path) -> Vec<MergeMethod> {
-    const ALL: [MergeMethod; 3] = [MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase];
-    let view = match crate::github::run_bounded(dir, &["pr", "view", "--json", "baseRepository"]) {
-        Ok((stdout, _)) => stdout,
-        Err(err) => {
-            tracing::warn!(
-                "merge_methods: gh pr view failed: {}",
-                err.into_error("gh pr view")
-            );
-            return ALL.to_vec();
-        }
+    let view =
+        match crate::github::run_bounded(dir, &["pr", "view", "--json", "url,isCrossRepository"]) {
+            Ok((stdout, _)) => stdout,
+            Err(err) => {
+                tracing::warn!(
+                    "merge_methods: gh pr view failed: {}",
+                    err.into_error("gh pr view")
+                );
+                return ALL_MERGE_METHODS.to_vec();
+            }
+        };
+    let Some((host, owner, repo)) = base_repo_from_pr_view(dir, &view) else {
+        tracing::warn!("merge_methods: could not determine the PR's base repository");
+        return ALL_MERGE_METHODS.to_vec();
     };
-    let Some(slug) = base_repo_slug_from_pr_json(&view) else {
-        tracing::warn!("merge_methods: no base repository in gh pr view output");
-        return ALL.to_vec();
-    };
-    let endpoint = format!("repos/{slug}");
-    match crate::github::run_bounded(dir, &["api", &endpoint]) {
-        Ok((stdout, _)) => merge_methods_from_repo_json(&stdout),
+    let query = format!(
+        r#"query {{ repository(owner: "{owner}", name: "{repo}") {{ mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed }} }}"#
+    );
+    let endpoint = format!("/{host}/graphql");
+    match crate::github::run_bounded(
+        dir,
+        &["api", endpoint.as_str(), "-f", &format!("query={query}")],
+    ) {
+        Ok((stdout, _)) => merge_methods_from_graphql_json(&stdout),
         Err(err) => {
             tracing::warn!(
                 "merge_methods: gh api {endpoint} failed: {}",
                 err.into_error("gh api")
             );
-            ALL.to_vec()
+            ALL_MERGE_METHODS.to_vec()
         }
     }
+}
+
+/// `(host, owner, repo)` of the PR's base repository from `gh pr view --json
+/// url,isCrossRepository`'s output. A same-repo PR's URL is the base repo; a
+/// cross-repo PR's URL is the head repo, so origin's remote is used as the
+/// base instead.
+fn base_repo_from_pr_view(dir: &Path, json: &str) -> Option<(String, String, String)> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PrView {
+        #[serde(default)]
+        url: String,
+        #[serde(default)]
+        is_cross_repository: bool,
+    }
+    let view: PrView = serde_json::from_str(json).ok()?;
+    let url = url::Url::parse(&view.url).ok()?;
+    if !view.is_cross_repository {
+        return base_repo_from_pr_url(&url);
+    }
+    // Cross-repo PR: origin is the base repo, in `<host>/<owner>/<repo>` form
+    // when the host is a GitHub Enterprise host (required by `gh api
+    // /<host>/graphql`; the default github.com endpoint works without it, and
+    // `gh` rejects an explicit `github.com` prefix there).
+    let remote = crate::git::git(dir, &["remote", "get-url", "origin"]).ok()?;
+    let (host, owner, repo) = repo_from_git_remote(&remote)?;
+    if host == "github.com" {
+        Some((String::new(), owner, repo))
+    } else {
+        Some((host, owner, repo))
+    }
+}
+
+/// `(host, owner, repo)` for a PR URL `https://<host>/<owner>/<repo>/pull/<n>`.
+fn base_repo_from_pr_url(url: &url::Url) -> Option<(String, String, String)> {
+    let host = url.host_str()?.to_string();
+    let path = url.path().trim_start_matches('/');
+    let (repo_path, _) = path.rsplit_once("/pull/")?;
+    let (owner, repo) = repo_path.split_once('/')?;
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some((host, owner.to_string(), repo.to_string()))
+}
+
+/// `(host, owner, repo)` for a git remote URL — `https://host/o/r.git`,
+/// `git@host:o/r.git`, or `ssh://git@host/o/r.git`.
+fn repo_from_git_remote(remote: &str) -> Option<(String, String, String)> {
+    let trimmed = remote.trim();
+    if let Ok(url) = url::Url::parse(trimmed) {
+        let host = url.host_str()?.to_string();
+        let path = url.path().trim_start_matches('/').trim_end_matches(".git");
+        let (owner, repo) = path.split_once('/')?;
+        if owner.is_empty() || repo.is_empty() {
+            return None;
+        }
+        return Some((host, owner.to_string(), repo.to_string()));
+    }
+    // scp-like `git@host:owner/repo.git`.
+    let (user_host, path) = trimmed.split_once(':')?;
+    let host = user_host.rsplit_once('@').map_or(user_host, |(_, h)| h);
+    let path = path.trim_start_matches('/').trim_end_matches(".git");
+    let (owner, repo) = path.split_once('/')?;
+    if host.is_empty() || owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some((host.to_string(), owner.to_string(), repo.to_string()))
 }
 
 /// Merges the current branch's open PR with `method` — `gh pr merge
@@ -1216,46 +1296,111 @@ mod tests {
     }
 
     #[test]
-    fn merge_methods_from_repo_json_keeps_only_allowed_flags_in_order() {
-        let json =
-            r#"{"allow_merge_commit":false,"allow_squash_merge":true,"allow_rebase_merge":true}"#;
+    fn merge_methods_from_graphql_json_keeps_only_allowed_flags_in_order() {
+        // Shape recorded from `gh api graphql` (query in `merge_methods`).
+        let json = r#"{"data":{"repository":{"mergeCommitAllowed":false,"squashMergeAllowed":true,"rebaseMergeAllowed":true}}}"#;
         assert_eq!(
-            merge_methods_from_repo_json(json),
+            merge_methods_from_graphql_json(json),
             vec![MergeMethod::Squash, MergeMethod::Rebase]
         );
-        let only_squash =
-            r#"{"allow_merge_commit":false,"allow_squash_merge":true,"allow_rebase_merge":false}"#;
+        let only_squash = r#"{"data":{"repository":{"mergeCommitAllowed":false,"squashMergeAllowed":true,"rebaseMergeAllowed":false}}}"#;
         assert_eq!(
-            merge_methods_from_repo_json(only_squash),
+            merge_methods_from_graphql_json(only_squash),
             vec![MergeMethod::Squash]
         );
     }
 
     #[test]
-    fn merge_methods_from_repo_json_falls_back_to_all_when_empty_or_unparseable() {
+    fn merge_methods_from_graphql_json_keeps_an_explicit_all_false_empty() {
+        // A repo that allows nothing comes back empty: the UI shows neither
+        // method nor menu (falls back to the remembered setting only).
+        let json = r#"{"data":{"repository":{"mergeCommitAllowed":false,"squashMergeAllowed":false,"rebaseMergeAllowed":false}}}"#;
+        assert!(merge_methods_from_graphql_json(json).is_empty());
+    }
+
+    #[test]
+    fn merge_methods_from_graphql_json_falls_back_to_all_when_null_or_unparseable() {
         let all = vec![MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase];
-        assert_eq!(merge_methods_from_repo_json("not json"), all);
-        assert_eq!(merge_methods_from_repo_json("{}"), all);
+        assert_eq!(merge_methods_from_graphql_json("not json"), all);
+        assert_eq!(merge_methods_from_graphql_json("{}"), all);
+        // `null` flags (the token can't see the repo's settings) are a lookup
+        // failure, not "nothing allowed".
         assert_eq!(
-            merge_methods_from_repo_json(
-                r#"{"allow_merge_commit":false,"allow_squash_merge":false,"allow_rebase_merge":false}"#
+            merge_methods_from_graphql_json(
+                r#"{"data":{"repository":{"mergeCommitAllowed":null,"squashMergeAllowed":null,"rebaseMergeAllowed":null}}}"#
             ),
             all
+        );
+        assert_eq!(merge_methods_from_graphql_json(r#"{"data":{}}"#), all);
+    }
+
+    #[test]
+    fn base_repo_from_pr_view_uses_the_pr_url_for_a_same_repo_pr() {
+        // Real `gh pr view --json url,isCrossRepository -R cli/cli 15389` output.
+        let json = r#"{"isCrossRepository":false,"url":"https://github.com/cli/cli/pull/15389"}"#;
+        assert_eq!(
+            base_repo_from_pr_view(Path::new("/nonexistent"), json),
+            Some((
+                "github.com".to_string(),
+                "cli".to_string(),
+                "cli".to_string()
+            ))
         );
     }
 
     #[test]
-    fn base_repo_slug_from_pr_json_reads_name_with_owner() {
-        let json = r#"{"baseRepository":{"nameWithOwner":"octo/repo"}}"#;
+    fn base_repo_from_pr_view_uses_origin_for_a_cross_repo_pr() {
+        // Real `gh pr view --json url,isCrossRepository -R cli/cli 15381`
+        // output (fork PR — the URL names the fork; origin is the base).
+        let repo = tempfile::tempdir().unwrap();
+        crate::git::git(repo.path(), &["init", "-q"]).unwrap();
+        crate::git::git(
+            repo.path(),
+            &["remote", "add", "origin", "git@github.com:cli/cli.git"],
+        )
+        .unwrap();
+        let json =
+            r#"{"isCrossRepository":true,"url":"https://github.com/JFWooten4/gh-ci/pull/15381"}"#;
+        // github.com is `gh`'s default endpoint, so the host comes back empty
+        // (`gh api /graphql`); an enterprise host is passed through.
         assert_eq!(
-            base_repo_slug_from_pr_json(json).as_deref(),
-            Some("octo/repo")
+            base_repo_from_pr_view(repo.path(), json),
+            Some((String::new(), "cli".to_string(), "cli".to_string()))
         );
-        assert_eq!(base_repo_slug_from_pr_json("{}"), None);
+    }
+
+    #[test]
+    fn base_repo_from_pr_view_keeps_the_hostname_for_enterprise_hosts() {
+        let json = r#"{"isCrossRepository":false,"url":"https://ghe.example.com/o/r/pull/1"}"#;
         assert_eq!(
-            base_repo_slug_from_pr_json(r#"{"baseRepository":{"nameWithOwner":""}}"#),
-            None
+            base_repo_from_pr_view(Path::new("/nonexistent"), json),
+            Some((
+                "ghe.example.com".to_string(),
+                "o".to_string(),
+                "r".to_string()
+            ))
         );
+    }
+
+    #[test]
+    fn repo_from_git_remote_handles_https_and_ssh_forms() {
+        for remote in [
+            "https://github.com/cli/cli.git",
+            "https://github.com/cli/cli",
+            "git@github.com:cli/cli.git",
+            "ssh://git@github.com/cli/cli.git",
+        ] {
+            assert_eq!(
+                repo_from_git_remote(remote),
+                Some((
+                    "github.com".to_string(),
+                    "cli".to_string(),
+                    "cli".to_string()
+                )),
+                "{remote}"
+            );
+        }
+        assert_eq!(repo_from_git_remote("not a remote"), None);
     }
 
     #[test]

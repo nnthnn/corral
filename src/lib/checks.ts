@@ -203,7 +203,9 @@ export async function fetchMergeMethods(
       project: wt.project,
       feature: wt.feature,
     });
-    return methods.length > 0 ? methods : ["merge", "squash", "rebase"];
+    // An empty list is a real answer ("no method is allowed") and is kept as
+    // is; only a rejection falls back to all three.
+    return methods;
   } catch (err) {
     console.error("fetchMergeMethods failed:", err);
     return ["merge", "squash", "rebase"];
