@@ -575,9 +575,9 @@ pub async fn merge_pr(
 }
 
 /// The merge methods the PR's base repo allows — see
-/// `corral_core::checks::merge_methods`. Never errors: any lookup failure
-/// falls back to all three methods, so this is async + spawn_blocking only for
-/// the network calls, not for error plumbing.
+/// `corral_core::checks::merge_methods`. Any `gh` lookup failure falls back to
+/// all three methods; this only errors if the worktree path can't be resolved.
+/// Async + spawn_blocking because the lookup is a network call.
 #[tauri::command]
 pub async fn merge_methods(
     project: String,
