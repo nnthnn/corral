@@ -56,6 +56,11 @@ function MergePrButton({ wt }: { wt: Worktree }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const menuRef = useRef<HTMLDivElement>(null);
+  // The caret is the menu's reference element. `useDismiss`'s outside-press
+  // listener would otherwise close the menu on the caret's own pointerdown,
+  // and the button's onClick then sees `open` already false and re-opens it —
+  // so clicking the caret could never close the menu.
+  const caretRef = useRef<HTMLButtonElement>(null);
 
   const { refs, floatingStyles, context } = useFloating({
     open,
@@ -64,7 +69,11 @@ function MergePrButton({ wt }: { wt: Worktree }) {
     middleware: [offset(4), flip({ padding: 8 }), shift({ padding: 8 })],
     whileElementsMounted: autoUpdate,
   });
-  const dismiss = useDismiss(context);
+  const dismiss = useDismiss(context, {
+    outsidePress: (event) =>
+      !(event.target instanceof Node) ||
+      !caretRef.current?.contains(event.target),
+  });
   const role = useRole(context, { role: "menu" });
   const { getFloatingProps } = useInteractions([dismiss, role]);
 
@@ -102,7 +111,10 @@ function MergePrButton({ wt }: { wt: Worktree }) {
         </Button>
         <Tooltip label="Choose merge method">
           <Button
-            ref={refs.setReference}
+            ref={(node) => {
+              refs.setReference(node);
+              caretRef.current = node;
+            }}
             variant="primary"
             className="rounded-l-none border-l border-bg/40 px-1.5"
             aria-label="Choose merge method"

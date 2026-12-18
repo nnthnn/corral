@@ -5,7 +5,7 @@ import { statusOnlyRead } from "../lib/pr";
 import { askAgentToPreparePullRequest } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { GitStatus, Worktree } from "../types";
-import { MergeButton } from "./MergeButton";
+import { MergeButton, mergeMethodFromSetting } from "./MergeButton";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 // The button is only responsible for choosing which preparation kind it asks
@@ -737,5 +737,32 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
       }),
     );
     expect(useStore.getState().settings.pr_merge_method).toBe("rebase");
+  });
+
+  it("closes the menu when the caret is clicked again", () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
+      ]),
+    });
+    render(<MergeButton wt={openRemoteWt} />);
+    const caret = screen.getByRole("button", { name: "Choose merge method" });
+    fireEvent.pointerDown(caret);
+    fireEvent.click(caret);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    // Second click: the dismiss listener must not eat the caret's own click.
+    fireEvent.pointerDown(caret);
+    fireEvent.click(caret);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+});
+
+describe("mergeMethodFromSetting", () => {
+  it("falls back to merge for empty or unrecognized values", () => {
+    expect(mergeMethodFromSetting("squash")).toBe("squash");
+    expect(mergeMethodFromSetting("rebase")).toBe("rebase");
+    expect(mergeMethodFromSetting("")).toBe("merge");
+    expect(mergeMethodFromSetting(undefined)).toBe("merge");
+    expect(mergeMethodFromSetting("fast-forward")).toBe("merge");
   });
 });
