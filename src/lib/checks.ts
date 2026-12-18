@@ -2,6 +2,7 @@ import { useStore } from "../store";
 import type {
   CheckRun,
   ChecksSummary,
+  MergeMethodName,
   MergePrResult,
   PrComment,
   PrReviewThread,
@@ -189,7 +190,7 @@ export function checksBlockedNote(checks: CheckRun[] | undefined): string {
   return "Waiting on checks…";
 }
 
-/** Merges `wt`'s open PR on GitHub (a merge commit — see
+/** Merges `wt`'s open PR on GitHub with `method` (see
  * `corral_core::checks::merge_pr`). Mirrors `mergeWorktree`
  * in `lib/worktrees.ts`: guards against a double-click re-entering while a
  * call is already in flight, and reloads worktree state afterward either
@@ -199,7 +200,10 @@ export function checksBlockedNote(checks: CheckRun[] | undefined): string {
  * "open", which is exactly what's now out of date. Forcing it also takes a
  * new generation, so a poll that started before the merge can't land its
  * pre-merge answer afterwards and flip the UI back to "open". */
-export async function mergePr(wt: Worktree): Promise<void> {
+export async function mergePr(
+  wt: Worktree,
+  method: MergeMethodName,
+): Promise<void> {
   const id = wtId(wt);
   if (useStore.getState().mergingPrIds.has(id)) return;
   const mergingPrIds = new Set(useStore.getState().mergingPrIds);
@@ -209,6 +213,7 @@ export async function mergePr(wt: Worktree): Promise<void> {
     const result: MergePrResult = await invoke("merge_pr", {
       project: wt.project,
       feature: wt.feature,
+      method,
     });
     if (result.outcome === "merged") {
       showSuccess({ title: "Merged the PR on GitHub", subject: id });

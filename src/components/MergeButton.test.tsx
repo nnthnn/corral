@@ -5,7 +5,7 @@ import { statusOnlyRead } from "../lib/pr";
 import { askAgentToPreparePullRequest } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { GitStatus, Worktree } from "../types";
-import { MergeButton } from "./MergeButton";
+import { MergeButton, mergeMethodFromSetting } from "./MergeButton";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 // The button is only responsible for choosing which preparation kind it asks
@@ -690,7 +690,79 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
       expect(invoke).toHaveBeenCalledWith("merge_pr", {
         project: "corral",
         feature: "hulling",
+        method: "merge",
       }),
     );
+  });
+
+  it("merges with the last chosen method and remembers a new pick from the menu", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
+      ]),
+      settings: { ...useStore.getState().settings, pr_merge_method: "squash" },
+    });
+    // "rejected" keeps the PR open so the button is still there for the menu
+    // pick; all this test cares about is the `method` argument and the setting.
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "merge_pr"
+        ? Promise.resolve({ outcome: "rejected", reason: "not now" })
+        : Promise.resolve([]),
+    );
+    render(<MergeButton wt={openRemoteWt} />);
+    // Main half uses the remembered pick.
+    fireEvent.click(screen.getByText("Merge PR"));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("merge_pr", {
+        project: "corral",
+        feature: "hulling",
+        method: "squash",
+      }),
+    );
+    // Open the menu and pick Rebase: merges with it and remembers it. Wait
+    // for the first merge's post-call sync to finish (button back from
+    // "Merging…").
+    await vi.waitFor(() =>
+      expect(screen.getByText("Merge PR")).toBeInTheDocument(),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose merge method" }),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: /Rebase/ }));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("merge_pr", {
+        project: "corral",
+        feature: "hulling",
+        method: "rebase",
+      }),
+    );
+    expect(useStore.getState().settings.pr_merge_method).toBe("rebase");
+  });
+
+  it("closes the menu when the caret is clicked again", () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
+      ]),
+    });
+    render(<MergeButton wt={openRemoteWt} />);
+    const caret = screen.getByRole("button", { name: "Choose merge method" });
+    fireEvent.pointerDown(caret);
+    fireEvent.click(caret);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    // Second click: the dismiss listener must not eat the caret's own click.
+    fireEvent.pointerDown(caret);
+    fireEvent.click(caret);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+});
+
+describe("mergeMethodFromSetting", () => {
+  it("falls back to merge for empty or unrecognized values", () => {
+    expect(mergeMethodFromSetting("squash")).toBe("squash");
+    expect(mergeMethodFromSetting("rebase")).toBe("rebase");
+    expect(mergeMethodFromSetting("")).toBe("merge");
+    expect(mergeMethodFromSetting(undefined)).toBe("merge");
+    expect(mergeMethodFromSetting("fast-forward")).toBe("merge");
   });
 });

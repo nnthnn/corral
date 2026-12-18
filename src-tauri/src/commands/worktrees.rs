@@ -563,10 +563,11 @@ pub async fn check_log(
 pub async fn merge_pr(
     project: String,
     feature: String,
+    method: corral_core::checks::MergeMethod,
 ) -> Result<corral_core::checks::MergePrResult, String> {
     let joined = tauri::async_runtime::spawn_blocking(move || {
         let path = corral_core::config::worktree_path(&project, &feature)?;
-        corral_core::checks::merge_pr(&path)
+        corral_core::checks::merge_pr(&path, method)
     })
     .await
     .map_err(|e| e.to_string())?;

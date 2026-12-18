@@ -343,7 +343,7 @@ describe("fetchPrDetails", () => {
 describe("mergePr", () => {
   it("guards against a double-invoke while already merging", async () => {
     useStore.setState({ mergingPrIds: new Set(["corral/hulling"]) });
-    await mergePr(wt);
+    await mergePr(wt, "merge");
     expect(invoke).not.toHaveBeenCalled();
   });
 
@@ -353,10 +353,11 @@ describe("mergePr", () => {
     // The forced post-merge sync answers "no PR" — all this test cares about
     // is the merge call itself.
     vi.mocked(invoke).mockResolvedValue(null);
-    await mergePr(wt);
+    await mergePr(wt, "squash");
     expect(invoke).toHaveBeenCalledWith("merge_pr", {
       project: "corral",
       feature: "hulling",
+      method: "squash",
     });
     expect(useStore.getState().mergingPrIds.has("corral/hulling")).toBe(false);
     expect(data.loadAll).toHaveBeenCalled();
@@ -395,7 +396,7 @@ describe("mergePr", () => {
         info: { ...open, state: "merged" },
         details,
       });
-    await mergePr(wt);
+    await mergePr(wt, "merge");
     // `merge_pr`, then the forced `pr_read` — status and details in one call,
     // where this used to cost `pr_status` plus `pr_details`.
     expect(invoke).toHaveBeenCalledTimes(2);
@@ -411,7 +412,7 @@ describe("mergePr", () => {
     };
     vi.mocked(invoke).mockResolvedValueOnce(rejected);
     vi.mocked(invoke).mockResolvedValue(null);
-    await expect(mergePr(wt)).resolves.toBeUndefined();
+    await expect(mergePr(wt, "merge")).resolves.toBeUndefined();
     expect(useStore.getState().mergingPrIds.has("corral/hulling")).toBe(false);
   });
 });

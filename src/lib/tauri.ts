@@ -13,6 +13,7 @@ import type {
   InstallCliLinkOutcome,
   LinearIssue,
   LinearIssueSummary,
+  MergeMethodName,
   MergePrResult,
   MergeResult,
   PlatformDefaults,
@@ -131,7 +132,7 @@ interface CommandMap {
     result: string;
   };
   merge_pr: {
-    args: { project: string; feature: string };
+    args: { project: string; feature: string; method: MergeMethodName };
     result: MergePrResult;
   };
   mark_pr_ready: {

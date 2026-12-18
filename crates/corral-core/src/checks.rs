@@ -866,20 +866,38 @@ pub fn check_log(dir: &Path, check_url: &str) -> Result<String> {
     Ok(tail_lines(&stdout, LOG_TAIL_LINES))
 }
 
-/// Merges the current branch's open PR — `gh pr merge --merge` (a merge
-/// commit).
+/// How `gh pr merge` merges the PR. The UI's merge button lets the user pick
+/// one (and remembers the last pick); GitHub rejects a method the repo doesn't
+/// allow with its own message, which comes back as `MergePrResult::Rejected`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeMethod {
+    Merge,
+    Squash,
+    Rebase,
+}
+
+impl MergeMethod {
+    /// The `gh pr merge` flag for this method. There is no default to fall
+    /// back on: `--squash`/`--merge`/`--rebase` each set GitHub's
+    /// `mergeMethod`, and omitting all three leaves `gh` with nothing to send
+    /// from a captured subprocess.
+    pub fn flag(self) -> &'static str {
+        match self {
+            MergeMethod::Merge => "--merge",
+            MergeMethod::Squash => "--squash",
+            MergeMethod::Rebase => "--rebase",
+        }
+    }
+}
+
+/// Merges the current branch's open PR with `method` — `gh pr merge
+/// --merge|--squash|--rebase`.
 /// GitHub enforces branch-protection required checks server-side regardless
 /// of what corral's UI shows, so a rejection here is always authoritative
 /// (see `MergePrResult::Rejected`).
-///
-/// The method is explicit because there is no default to fall back on:
-/// `--squash`/`--merge`/`--rebase` each set GitHub's `mergeMethod`, and
-/// omitting all three leaves `gh` with nothing to send from a captured
-/// subprocess. `nnthnn/corral` currently allows merge commits only, so
-/// `--squash` used to be rejected outright. Following the repo's allowed
-/// methods instead of hardcoding one is tracked in Linear.
-pub fn merge_pr(dir: &Path) -> Result<MergePrResult> {
-    match crate::github::run_bounded(dir, &["pr", "merge", "--merge"]) {
+pub fn merge_pr(dir: &Path, method: MergeMethod) -> Result<MergePrResult> {
+    match crate::github::run_bounded(dir, &["pr", "merge", method.flag()]) {
         Ok((_, stderr)) => Ok(merge_pr_result_from_output(true, &stderr)),
         // `gh` ran and said no: GitHub rejected the merge with a message,
         // the authoritative outcome. A failure to *run* it (missing `gh`, an
@@ -1085,6 +1103,23 @@ mod tests {
             merge_pr_result_from_output(true, ""),
             MergePrResult::Merged
         ));
+    }
+
+    #[test]
+    fn merge_method_serializes_as_its_name_and_maps_to_the_gh_flag() {
+        // The wire name the frontend sends (`"merge"`/`"squash"`/`"rebase"`),
+        // and the `gh pr merge` flag each maps to.
+        let pairs = [
+            (MergeMethod::Merge, "\"merge\"", "--merge"),
+            (MergeMethod::Squash, "\"squash\"", "--squash"),
+            (MergeMethod::Rebase, "\"rebase\"", "--rebase"),
+        ];
+        for (method, json, flag) in pairs {
+            assert_eq!(serde_json::to_string(&method).unwrap(), json);
+            assert_eq!(method.flag(), flag);
+            let parsed: MergeMethod = serde_json::from_str(json).unwrap();
+            assert_eq!(parsed, method);
+        }
     }
 
     #[test]

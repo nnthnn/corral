@@ -1,0 +1,22 @@
+@reference "../styles.css";
+
+/* The outcome card's merge-commit SHA, riding the metadata sentence's
+ * baseline like inline code. The global `code` rule (`styles.css`) is a
+ * bordered inline-block nudged down `-1px` — a floating button whose border
+ * and padding push it off the line of text it sits in. Drop the box, size it
+ * down to the surrounding `text-sub`, and let it sit on the baseline with a
+ * faint tint instead. `display: inline` is load-bearing: with the global
+ * inline-block, `vertical-align: baseline` still aligns the *bottom margin
+ * edge* of the box, which reads a couple of pixels high against the prose. */
+.sha {
+  display: inline;
+  padding: 0 0.2em;
+  border: 0;
+  border-radius: 0.2em;
+  background: color-mix(in srgb, var(--color-surface-2) 60%, transparent);
+  font-size: 0.95em;
+  line-height: inherit;
+  vertical-align: baseline;
+  overflow-x: visible;
+  white-space: nowrap;
+}

@@ -1,16 +1,200 @@
-import { Loader2 } from "lucide-react";
-import type { ReactNode } from "react";
+import {
+  autoUpdate,
+  FloatingPortal,
+  flip,
+  offset,
+  shift,
+  useDismiss,
+  useFloating,
+  useInteractions,
+  useRole,
+} from "@floating-ui/react";
+import clsx from "clsx";
+import { ChevronDown, Loader2 } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { checksAreBlocking, checksBlockedNote, mergePr } from "../lib/checks";
 import { prRecordKnown, resolvePr, settledPrInfo } from "../lib/pr";
+import { setSettings } from "../lib/settings";
 import {
   askAgentToPreparePullRequest,
   mergeWorktree,
   openDeleteDialog,
 } from "../lib/worktrees";
 import { useStore } from "../store";
-import type { CheckRun, PrInfo, Worktree } from "../types";
+import type { CheckRun, MergeMethodName, PrInfo, Worktree } from "../types";
 import { isFullyMerged, isMergeComplete, wtId } from "../utils";
 import { Button } from "./Button";
+import { Tooltip } from "./Tooltip";
+
+/** The merge methods the "Merge PR" split button offers, in the order the
+ * menu lists them. */
+const MERGE_METHODS: { name: MergeMethodName; label: string }[] = [
+  { name: "merge", label: "Merge commit" },
+  { name: "squash", label: "Squash" },
+  { name: "rebase", label: "Rebase" },
+];
+
+/** The method the button's main half uses: the last pick from the menu
+ * (`Settings.pr_merge_method`), or "merge" when none has been picked yet (or
+ * the stored value is unrecognized). */
+export function mergeMethodFromSetting(
+  setting: string | undefined,
+): MergeMethodName {
+  return MERGE_METHODS.some((m) => m.name === setting)
+    ? (setting as MergeMethodName)
+    : "merge";
+}
+
+/** "Merge PR" split button: the main half merges with the remembered method,
+ * the caret opens a menu to pick another one. Picking a method remembers it
+ * (so the next merge uses it) and merges with it right away — a pick is a
+ * merge, not just a preference toggle. Mirrors `OpenWithMenu`'s floating-menu
+ * plumbing and `CopyPathMenu`'s split-button shape. */
+function MergePrButton({ wt }: { wt: Worktree }) {
+  const setting = useStore((s) => s.settings.pr_merge_method);
+  const current = mergeMethodFromSetting(setting);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const menuRef = useRef<HTMLDivElement>(null);
+  // The caret is the menu's reference element. `useDismiss`'s outside-press
+  // listener would otherwise close the menu on the caret's own pointerdown,
+  // and the button's onClick then sees `open` already false and re-opens it —
+  // so clicking the caret could never close the menu.
+  const caretRef = useRef<HTMLButtonElement>(null);
+
+  const { refs, floatingStyles, context } = useFloating({
+    open,
+    onOpenChange: setOpen,
+    placement: "bottom-end",
+    middleware: [offset(4), flip({ padding: 8 }), shift({ padding: 8 })],
+    whileElementsMounted: autoUpdate,
+  });
+  const dismiss = useDismiss(context, {
+    outsidePress: (event) =>
+      !(event.target instanceof Node) ||
+      !caretRef.current?.contains(event.target),
+  });
+  const role = useRole(context, { role: "menu" });
+  const { getFloatingProps } = useInteractions([dismiss, role]);
+
+  // Highlight the current method, so opening the menu and pressing Enter does
+  // what clicking the main half does.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: initial highlight only
+  useEffect(() => {
+    if (!open) return;
+    const index = MERGE_METHODS.findIndex((m) => m.name === current);
+    setActive(index >= 0 ? index : 0);
+    const id = requestAnimationFrame(() => menuRef.current?.focus());
+    return () => cancelAnimationFrame(id);
+  }, [open]);
+
+  function choose(method: MergeMethodName): void {
+    setSettings({ pr_merge_method: method });
+    void mergePr(wt, method);
+    setOpen(false);
+  }
+
+  return (
+    <>
+      <span
+        className={clsx(
+          "inline-flex items-stretch overflow-hidden rounded-md",
+          open && "bg-surface-2",
+        )}
+      >
+        <Button
+          variant="primary"
+          className="rounded-r-none"
+          onClick={() => mergePr(wt, current)}
+        >
+          Merge PR
+        </Button>
+        <Tooltip label="Choose merge method">
+          <Button
+            ref={(node) => {
+              refs.setReference(node);
+              caretRef.current = node;
+            }}
+            variant="primary"
+            className="rounded-l-none border-l border-bg/40 px-1.5"
+            aria-label="Choose merge method"
+            aria-haspopup="menu"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+          >
+            <ChevronDown size={12} />
+          </Button>
+        </Tooltip>
+      </span>
+      {open && (
+        <FloatingPortal>
+          <div
+            role="menu"
+            ref={(node) => {
+              refs.setFloating(node);
+              menuRef.current = node;
+            }}
+            {...getFloatingProps({
+              onKeyDown: (e) => {
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  setOpen(false);
+                } else if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setActive((i) => (i + 1) % MERGE_METHODS.length);
+                } else if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setActive(
+                    (i) =>
+                      (i - 1 + MERGE_METHODS.length) % MERGE_METHODS.length,
+                  );
+                } else if (e.key === "Home") {
+                  e.preventDefault();
+                  setActive(0);
+                } else if (e.key === "End") {
+                  e.preventDefault();
+                  setActive(MERGE_METHODS.length - 1);
+                } else if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  const method = MERGE_METHODS[active];
+                  if (method) choose(method.name);
+                }
+              },
+            })}
+            style={floatingStyles}
+            tabIndex={-1}
+            aria-activedescendant={`merge-method-${MERGE_METHODS[active]?.name}`}
+            className="z-[100] min-w-40 rounded-md border border-border bg-surface-2 p-1 shadow-[0_4px_16px_rgba(0,0,0,0.45)]"
+          >
+            {MERGE_METHODS.map((method, index) => (
+              <button
+                key={method.name}
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                id={`merge-method-${method.name}`}
+                aria-current={method.name === current ? "true" : undefined}
+                onMouseEnter={() => setActive(index)}
+                onClick={() => choose(method.name)}
+                className={clsx(
+                  "flex w-full items-center justify-between gap-3 rounded-sm px-2 py-1 text-left text-label",
+                  index === active ? "bg-text/10 text-text" : "text-muted",
+                )}
+              >
+                <span className="whitespace-nowrap">{method.label}</span>
+                {method.name === current && (
+                  <span className="font-mono text-[10px] text-muted/70">
+                    current
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        </FloatingPortal>
+      )}
+    </>
+  );
+}
 
 export type MergeButtonState =
   | { kind: "hidden" }
@@ -211,11 +395,7 @@ export function useMergeButtonContent(
         </Button>
       );
     } else if (!state.blocked) {
-      action = (
-        <Button variant="primary" onClick={() => mergePr(wt)}>
-          Merge PR
-        </Button>
-      );
+      action = <MergePrButton wt={wt} />;
     }
   } else if (state.kind === "merge") {
     action = merging ? (
