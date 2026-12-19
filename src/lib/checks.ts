@@ -190,6 +190,127 @@ export function checksBlockedNote(checks: CheckRun[] | undefined): string {
   return "Waiting on checks…";
 }
 
+const ALL_MERGE_METHODS: readonly MergeMethodName[] = [
+  "merge",
+  "squash",
+  "rebase",
+];
+
+/** Per-worktree generation, bumped by `forgetMergeMethods` and carried by
+ * `moveMergeMethods` — mirrors `checksGenerations`, so a lookup that resolves
+ * after its worktree was removed or renamed can't land under the wrong id. */
+const mergeMethodsGenerations = new Map<string, number>();
+
+/** In-flight `merge_methods` lookup per worktree: the Changes pane and the
+ * hover card can mount the merge button for the same worktree at once, and
+ * they ask the same question — share the call like `inFlightChecks`. */
+const inFlightMergeMethods = new Map<
+  string,
+  Promise<MergeMethodName[] | undefined>
+>();
+
+/** The merge methods the PR's base repo allows, keyed by worktree id; only a
+ * *successful* lookup is stored (absent = never looked up or failed, so the
+ * button offers all three and retries next mount). The allowed set changes
+ * rarely, so this is a once-per-worktree cache, not a poll. */
+export function getMergeMethods(id: string): MergeMethodName[] | undefined {
+  return useStore.getState().mergeMethodsByWtId.get(id);
+}
+
+/** Stores `methods` for `id` unless a newer lookup for `id` (a bump from
+ * `forgetMergeMethods`/`moveMergeMethods`) is current. */
+function storeMergeMethods(
+  id: string,
+  methods: MergeMethodName[] | undefined,
+): void {
+  if (methods === undefined) return;
+  const mergeMethodsByWtId = new Map(useStore.getState().mergeMethodsByWtId);
+  mergeMethodsByWtId.set(id, methods);
+  useStore.setState({ mergeMethodsByWtId });
+}
+
+/** The merge methods `wt`'s PR base repo allows (see
+ * `corral_core::checks::merge_methods`), cached in `mergeMethodsByWtId`.
+ * Resolves the cached list when there is one; otherwise invokes `merge_methods`
+ * once (sharing an in-flight call for the same worktree) and stores the
+ * result. Resolves `undefined` on failure so callers fall back to all three —
+ * an empty list is a real answer ("no method is allowed") and is stored as
+ * is. */
+export function fetchMergeMethods(
+  wt: Worktree,
+): Promise<MergeMethodName[] | undefined> {
+  const id = wtId(wt);
+  const cached = getMergeMethods(id);
+  if (cached) return Promise.resolve(cached);
+  const shared = inFlightMergeMethods.get(id);
+  if (shared) return shared;
+  const generation = mergeMethodsGenerations.get(id) ?? 0;
+  const pending = invoke("merge_methods", {
+    project: wt.project,
+    feature: wt.feature,
+  })
+    .then((methods: MergeMethodName[] | undefined) => {
+      if ((mergeMethodsGenerations.get(id) ?? 0) !== generation) {
+        return undefined;
+      }
+      // An empty list is a real answer ("no method is allowed") and is stored
+      // as is; only a failed/absent answer is treated as unknown.
+      if (methods === undefined || methods === null) return undefined;
+      storeMergeMethods(id, methods);
+      return methods;
+    })
+    .catch((err) => {
+      console.error("fetchMergeMethods failed:", err);
+      return undefined;
+    })
+    .finally(() => {
+      if (inFlightMergeMethods.get(id) === pending) {
+        inFlightMergeMethods.delete(id);
+      }
+    });
+  inFlightMergeMethods.set(id, pending);
+  return pending;
+}
+
+/** Forgets `id`'s cached merge methods — called when a worktree is removed so
+ * a lookup still in flight for the removed one can't write under a reused id
+ * and a recreated worktree doesn't inherit the old repo's flags. */
+export function forgetMergeMethods(id: string): void {
+  inFlightMergeMethods.delete(id);
+  mergeMethodsGenerations.set(id, (mergeMethodsGenerations.get(id) ?? 0) + 1);
+  const mergeMethodsByWtId = new Map(useStore.getState().mergeMethodsByWtId);
+  if (mergeMethodsByWtId.delete(id)) {
+    useStore.setState({ mergeMethodsByWtId });
+  }
+}
+
+/** Carries `from`'s cached merge methods across a rename to `to` and bumps
+ * both generations, mirroring `moveChecksState`. */
+export function moveMergeMethods(from: string, to: string): void {
+  inFlightMergeMethods.delete(from);
+  inFlightMergeMethods.delete(to);
+  const fromGen = mergeMethodsGenerations.get(from) ?? 0;
+  const toGen = mergeMethodsGenerations.get(to) ?? 0;
+  mergeMethodsGenerations.set(from, fromGen + 1);
+  mergeMethodsGenerations.set(to, Math.max(fromGen, toGen) + 1);
+  useStore.setState((s) => {
+    const mergeMethodsByWtId = new Map(s.mergeMethodsByWtId);
+    const methods = mergeMethodsByWtId.get(from);
+    mergeMethodsByWtId.delete(from);
+    if (methods !== undefined) mergeMethodsByWtId.set(to, methods);
+    return { mergeMethodsByWtId };
+  });
+}
+
+/** The allowed methods for the UI, given a lookup result: `undefined` (no
+ * lookup yet, or it failed) means "unknown — offer all three", today's
+ * behavior, so GitHub stays the authority and nothing is hidden on error. */
+export function mergeMethodsOrAll(
+  allowed: MergeMethodName[] | undefined,
+): MergeMethodName[] {
+  return allowed ?? [...ALL_MERGE_METHODS];
+}
+
 /** Merges `wt`'s open PR on GitHub with `method` (see
  * `corral_core::checks::merge_pr`). Mirrors `mergeWorktree`
  * in `lib/worktrees.ts`: guards against a double-click re-entering while a

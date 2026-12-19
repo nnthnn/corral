@@ -5,6 +5,23 @@
 
 use std::path::{Path, PathBuf};
 
+/// Process-wide lock serializing tests that mutate `$PATH`.
+///
+/// `PATH` is process-global, and several modules' tests set it to put a fake
+/// binary first (this module's resolver tests, checks' fake-`gh` merge-method
+/// tests). They share one lock so a PATH set by one test can't be seen by a
+/// concurrently running test in another module that resolves an executable
+/// through it (e.g. diagnostics' report walk, which resolves `gh`).
+#[cfg(test)]
+static PATH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Hold the shared `$PATH` test lock; returns the guard. Test-only — exposed
+/// to the crate's other test modules so they serialize with the ones here.
+#[cfg(test)]
+pub(crate) fn path_lock() -> std::sync::MutexGuard<'static, ()> {
+    PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Resolve `bin` (a command name like `opencode` or an explicit path like
 /// `/opt/opencode/bin/opencode`) to the executable corral would actually
 /// spawn, or `None` if it can't be found.
@@ -238,9 +255,32 @@ pub fn missing_executable_error(harness: crate::harness::Harness, bin: &str) -> 
 mod tests {
     use super::*;
 
-    /// The tests below mutate `$PATH`, which is process-global — serialize
-    /// them so two parallel tests can't see each other's half-set value.
-    static PATH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// Run `f` with `dir` prepended to `$PATH` and restore the old value
+    /// afterwards — a test must not leave its temp dir on the process PATH
+    /// for later tests (diagnostics' report walk resolves `gh`/`git` via it).
+    fn with_path_prepended<T>(dir: &Path, f: impl FnOnce() -> T) -> T {
+        let old = std::env::var_os("PATH");
+        let path_var = format!(
+            "{}:{}",
+            dir.display(),
+            old.as_deref().unwrap_or_default().to_string_lossy()
+        );
+        // SAFETY: `set_var` is process-global and only sound when no other
+        // thread is reading the environment concurrently. The shared path
+        // lock is held by the caller for this whole window.
+        unsafe { std::env::set_var("PATH", path_var) };
+        let out = f();
+        // Drop any probe cached while `dir` was on PATH before releasing it.
+        crate::github::forget_cache();
+        // SAFETY: same lock as above; restoring the process PATH.
+        unsafe {
+            match old {
+                Some(p) => std::env::set_var("PATH", p),
+                None => std::env::remove_var("PATH"),
+            }
+        }
+        out
+    }
 
     /// A temp dir with one executable (`run-me`) and one non-executable
     /// (`lazy`), used to seed a synthetic `$PATH` for the tests below.
@@ -259,35 +299,23 @@ mod tests {
 
     #[test]
     fn resolves_a_bare_name_from_path() {
-        let _guard = PATH_LOCK.lock().unwrap();
+        let _guard = crate::bin::path_lock();
         let (dir, exec) = bin_dir();
-        let path_var = format!(
-            "{}:{}",
-            dir.path().display(),
-            std::env::var("PATH").unwrap()
+        assert_eq!(
+            with_path_prepended(dir.path(), || resolve_executable("run-me")),
+            Some(exec)
         );
-        // SAFETY: `set_var` is process-global and only sound when no other
-        // thread is reading the environment concurrently. PATH_LOCK serializes
-        // these tests, so no other test thread is touching `$PATH`.
-        unsafe { std::env::set_var("PATH", path_var) };
-        assert_eq!(resolve_executable("run-me"), Some(exec));
         dir.close().unwrap();
     }
 
     #[test]
     fn skips_non_executable_files_in_path() {
-        let _guard = PATH_LOCK.lock().unwrap();
+        let _guard = crate::bin::path_lock();
         let (dir, _) = bin_dir();
-        let path_var = format!(
-            "{}:{}",
-            dir.path().display(),
-            std::env::var("PATH").unwrap()
+        assert_eq!(
+            with_path_prepended(dir.path(), || resolve_executable("lazy")),
+            None
         );
-        // SAFETY: `set_var` is process-global and only sound when no other
-        // thread is reading the environment concurrently. PATH_LOCK serializes
-        // these tests, so no other test thread is touching `$PATH`.
-        unsafe { std::env::set_var("PATH", path_var) };
-        assert_eq!(resolve_executable("lazy"), None);
         dir.close().unwrap();
     }
 
@@ -354,7 +382,7 @@ mod tests {
 
     #[test]
     fn cli_for_app_prefers_a_sibling_over_path() {
-        let _guard = PATH_LOCK.lock().unwrap();
+        let _guard = crate::bin::path_lock();
         // The app's own directory holds a `corral` (the `just build` layout);
         // a different `corral` comes first on `$PATH`. The sibling must win,
         // so a dev instance stays on its own CLI.
@@ -364,42 +392,24 @@ mod tests {
 
         let path_dir = tempfile::tempdir().unwrap();
         make_executable(path_dir.path(), CLI_BINARY_NAME);
-        // SAFETY: process-global, serialized by PATH_LOCK (see above).
-        unsafe {
-            std::env::set_var(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    path_dir.path().display(),
-                    std::env::var("PATH").unwrap()
-                ),
-            )
-        };
-
-        assert_eq!(cli_for_app(&app), Some(sibling));
+        assert_eq!(
+            with_path_prepended(path_dir.path(), || cli_for_app(&app)),
+            Some(sibling)
+        );
     }
 
     #[test]
     fn cli_for_app_falls_back_to_path_without_a_sibling() {
-        let _guard = PATH_LOCK.lock().unwrap();
+        let _guard = crate::bin::path_lock();
         let app_dir = tempfile::tempdir().unwrap();
         let app = make_executable(app_dir.path(), "corral-app");
 
         let path_dir = tempfile::tempdir().unwrap();
         let on_path = make_executable(path_dir.path(), CLI_BINARY_NAME);
-        // SAFETY: process-global, serialized by PATH_LOCK (see above).
-        unsafe {
-            std::env::set_var(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    path_dir.path().display(),
-                    std::env::var("PATH").unwrap()
-                ),
-            )
-        };
-
-        assert_eq!(cli_for_app(&app), Some(on_path));
+        assert_eq!(
+            with_path_prepended(path_dir.path(), || cli_for_app(&app)),
+            Some(on_path)
+        );
     }
 
     #[test]
@@ -437,21 +447,10 @@ mod tests {
         // `$PATH` the bundled lookup must not pick it up: linking a PATH
         // `corral` into /usr/local/bin would be a pointer to some other
         // checkout, not to this app.
-        let _guard = PATH_LOCK.lock().unwrap();
+        let _guard = crate::bin::path_lock();
         let path_dir = tempfile::tempdir().unwrap();
         make_executable(path_dir.path(), CLI_BINARY_NAME);
-        // SAFETY: process-global, serialized by PATH_LOCK (see above).
-        unsafe {
-            std::env::set_var(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    path_dir.path().display(),
-                    std::env::var("PATH").unwrap()
-                ),
-            )
-        };
-        assert_eq!(bundled_cli(), None);
+        assert_eq!(with_path_prepended(path_dir.path(), bundled_cli), None);
     }
 
     #[test]

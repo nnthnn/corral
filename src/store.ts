@@ -8,6 +8,7 @@ import type {
   FileContent,
   FileEntry,
   GithubCapability,
+  MergeMethodName,
   PlatformDefaults,
   ProvisionState,
   ReviewFinding,
@@ -329,6 +330,11 @@ export interface AppState {
    * workspace — see that hook's doc comment). Absent means "not fetched
    * yet"; an empty array means "no checks configured". */
   checksByWtId: Map<string, CheckRun[]>;
+  /** Merge methods the PR's base repo allows, keyed by worktree id — filled by
+   * `fetchMergeMethods` (`lib/checks.ts`) only on a successful lookup, so an
+   * absent key means "unknown, offer all three". `undefined` from the backend
+   * (lookup failed) is never stored. */
+  mergeMethodsByWtId: Map<string, MergeMethodName[]>;
   /** Worktree ids whose `pr_checks` fetch has succeeded at least once this
    * app-run. Absent-but-cached (from the background poll's `summarizeChecks`)
    * and absent-because-never-fetched are indistinguishable in `checksByWtId`,
@@ -458,6 +464,7 @@ export const useStore = create<AppState>(() => ({
   preparingPr: new Map(),
   reviewingIds: new Set(),
   checksByWtId: new Map(),
+  mergeMethodsByWtId: new Map(),
   fetchedChecksIds: new Set(),
   checksErrors: new Map(),
   mergingPrIds: new Set(),

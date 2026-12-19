@@ -50,6 +50,7 @@
   "allow-github-capability",
     "allow-pr-checks",
     "allow-check-log",
+    "allow-merge-methods",
     "allow-merge-pr",
     "allow-mark-pr-ready",
     "allow-watch-worktree",
