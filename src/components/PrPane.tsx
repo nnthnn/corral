@@ -29,6 +29,7 @@ import {
   reviewThreadComments,
 } from "../lib/checks";
 import { githubFor, githubPrHint } from "../lib/github";
+import { clearPaneError, usePaneError } from "../lib/pane-errors";
 import {
   isLivePr,
   prDetailsFetching,
@@ -38,7 +39,7 @@ import {
   syncPrTracked,
 } from "../lib/pr";
 import { buildPrTimeline, type TimelineItem } from "../lib/pr-timeline";
-import { useStore } from "../store";
+import { type PaneError, useStore } from "../store";
 import type {
   CheckRun,
   ChecksSummary,
@@ -54,6 +55,7 @@ import { Button } from "./Button";
 import { GithubUnavailable } from "./GithubUnavailable";
 import { LassoSpinner } from "./LassoSpinner";
 import { MarkdownPreview } from "./MarkdownPreview";
+import { PaneErrorBanner } from "./PaneError";
 import styles from "./PrPane.module.css";
 import { PrStatusBadge } from "./PrStatusBadge";
 import { Tooltip } from "./Tooltip";
@@ -817,6 +819,18 @@ export function PrPane({
   const { info: prInfo, details, known: prKnown } = resolvePr(wt, prByWtId);
   const checkList = useStore((s) => s.checksByWtId.get(id)) ?? [];
   const markingReady = useStore((s) => s.markingPrReadyIds.has(id));
+  const paneError = usePaneError("pr", id);
+  /** The banner's retry, matched to what failed and resolved at render: a
+   * failed log fetch retries the same check by URL, or offers nothing once
+   * that check has left the list (re-run, renamed). */
+  function retryFor(error: PaneError): (() => void) | undefined {
+    if (error.retry === "ready") return () => void markPrReady(wt);
+    if (error.retry === "checkLog") {
+      const check = checkList.find((c) => c.url === error.target);
+      return check ? () => void addCheckToChat(wt, check) : undefined;
+    }
+    return undefined;
+  }
   const [checksOpen, setChecksOpen] = useState(false);
   const [approvalsOpen, setApprovalsOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -1548,6 +1562,17 @@ export function PrPane({
 
   return (
     <div className="pr-pane h-full min-h-0 overflow-y-auto">
+      {paneError && (
+        // Sticky, so a failure stays in sight however far down the timeline
+        // you've scrolled (the failing check is usually near the bottom).
+        <div className="sticky top-0 z-10">
+          <PaneErrorBanner
+            error={paneError}
+            onRetry={retryFor(paneError)}
+            onDismiss={() => clearPaneError("pr", id)}
+          />
+        </div>
+      )}
       <div className="mx-auto flex w-full max-w-4xl flex-col gap-5 px-6 py-6">
         {/* The title column wraps on its own, so a long title takes a second
             line beside the actions instead of pushing them onto a row of

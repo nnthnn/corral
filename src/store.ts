@@ -72,12 +72,21 @@ export interface GithubSlot {
 
 export type TabId = "agent" | "run" | "setup" | "pr" | "file";
 
-/** A pane that shows its own failures rather than toasting them. */
-export type ErrorPane = "run" | "setup";
+/** A pane that shows its own failures rather than toasting them. `pr` is the
+ * PR tab; `changes` is the Changes pane on the right, whose header holds
+ * Merge. */
+export type ErrorPane = "run" | "setup" | "pr" | "changes";
 
 /** What a pane error's retry button does again. The pane maps it to its own
  * handler at render time, so the button never runs a stale closure. */
-export type PaneRetry = "start" | "stop" | "restart" | "reload";
+export type PaneRetry =
+  | "start"
+  | "stop"
+  | "restart"
+  | "reload"
+  | "merge"
+  | "ready"
+  | "checkLog";
 
 export interface PaneError {
   kind: "error" | "warning";
@@ -88,6 +97,9 @@ export interface PaneError {
   retry?: PaneRetry;
   /** The command a failed start ran, so retrying runs the same one. */
   command?: string;
+  /** What else the retry needs: the merge method for `merge`, the check's
+   * URL for `checkLog`. */
+  target?: string;
 }
 
 export type PaneErrors = Partial<Record<ErrorPane, PaneError>>;

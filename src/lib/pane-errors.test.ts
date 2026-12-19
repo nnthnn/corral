@@ -34,6 +34,38 @@ describe("reportPaneError", () => {
   });
 });
 
+describe("reportPaneError, Changes pane", () => {
+  it("counts the Changes pane in view whatever the tab, unless collapsed", () => {
+    useStore.setState({ selectedId: "corral/a", activeTab: "agent" });
+    reportPaneError("changes", "corral/a", { title: "x" });
+    expect(useStore.getState().toasts).toEqual([]);
+  });
+
+  it("toasts while collapsed, and Show Changes opens it", () => {
+    useStore.setState({
+      selectedId: "corral/a",
+      worktrees: [
+        {
+          project: "corral",
+          feature: "a",
+          slug: "a",
+          branch: "feat/a",
+          path: "/p",
+          status: null,
+          has_resumable_session: false,
+          note: "",
+        },
+      ],
+      settings: { ...useStore.getState().settings, changes_collapsed: true },
+    });
+    reportPaneError("changes", "corral/a", { title: "Couldn't merge the PR" });
+    const [toast] = useStore.getState().toasts;
+    expect(toast.action?.label).toBe("Show Changes");
+    toast.action?.run();
+    expect(useStore.getState().settings.changes_collapsed).toBe(false);
+  });
+});
+
 describe("clearPaneError", () => {
   it("drops one pane's error, and the worktree's entry once empty", () => {
     useStore.setState({ selectedId: "corral/a", activeTab: "run" });
