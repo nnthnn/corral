@@ -485,6 +485,16 @@ pub struct PlatformDefaults {
     /// trailer setting is on — `corral_core::onboarding::CO_AUTHOR_TRAILER`,
     /// so Settings' hint can't drift from the prompt that actually emits it.
     co_author_trailer: &'static str,
+    /// Whether the agent terminal should pull PTY output with
+    /// `read_session_output` instead of receiving `session-output` events:
+    /// true on macOS, where WKWebView's per-event `evaluateJavaScript` calls
+    /// get dropped while the main thread is busy (see
+    /// `commands::session::Inner::pending_pulls`). A compile-time fact, like
+    /// `window_chrome`'s macOS case, so the frontend never guesses it from
+    /// the user agent. (The commands themselves stay registered on every
+    /// platform — the build's command-registration check wants one list —
+    /// and on non-macOS the flag is simply false and nothing calls them.)
+    session_output_pull: bool,
 }
 
 #[tauri::command]
@@ -492,6 +502,7 @@ pub fn platform_defaults() -> PlatformDefaults {
     PlatformDefaults {
         cli_link_supported: corral_core::cli_install::supported(),
         co_author_trailer: corral_core::onboarding::CO_AUTHOR_TRAILER,
+        session_output_pull: cfg!(target_os = "macos"),
     }
 }
 

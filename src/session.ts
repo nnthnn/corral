@@ -10,7 +10,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import type { Terminal } from "@xterm/xterm";
 import { decodeBase64 } from "./lib/base64";
 import { detectOpencode2Hint } from "./lib/opencode2-hint";
-import { invoke } from "./lib/tauri";
+import { invoke, type SessionOutputChunk } from "./lib/tauri";
 import {
   createLinkedTerminal,
   resolveTerminalFontFamily,
@@ -78,6 +78,51 @@ interface OutputEvent {
   /** Base64-encoded PTY bytes (see `base64_bytes` in the backend) — decoded
    * via [`decodeBase64`] before writing to the terminal. */
   data: string;
+}
+
+/** Whether this build should use the pull transport for agent output instead
+ * of `session-output` events: true only once the backend's compile-time
+ * platform facts say so (`platform_defaults.session_output_pull`, macOS).
+ * WKWebView's `evaluateJavaScript` calls (one per `app.emit`) are dropped or
+ * coalesced while the main thread is busy, which showed up as random missing
+ * letters in the agent terminal on macOS; `read_session_output` replies are
+ * ordinary IPC calls, queued and delivered in order. Unknown (null) means
+ * "not yet answered" and keeps the event transport — never guess it from a
+ * UA string (WebKit's Darwin UA is unreliable; see AGENTS.md). */
+function envUsesPullTransport(): boolean {
+  return useStore.getState().platform?.session_output_pull ?? false;
+}
+
+/** A running pull loop polls at least this often even with no wake-up — a
+ * safety net in case a push event (or the initial loop kick) was missed.
+ * While the window is hidden (`document.hidden`) the safety net stretches:
+ * pushes still wake the loop immediately, and output can wait until the
+ * window is shown again. */
+const PULL_IDLE_MS = 250;
+const PULL_IDLE_HIDDEN_MS = 2000;
+
+/** Per-session state for the pull transport (macOS). Each session entry
+ * runs one sequential loop that asks the backend for everything after
+ * `offset` and, when it receives a batch, feeds it through the same path as a
+ * `session-output` event (skip overlap, UTF-8 carry, debug log, write). */
+interface PullState {
+  /** The backend spawn the loop is reading (`session_seq`). */
+  seq?: number;
+  /** Absolute byte offset the loop has consumed up to; `null` until the
+   * first attach reply (or the first pull) establishes it. */
+  offset: number | null;
+  /** True while the loop is sleeping (so wake-ups don't accumulate timers). */
+  sleeping: boolean;
+  /** Set once the entry's terminal is closed. */
+  closed: boolean;
+  /** Set when the session exited: the loop keeps pulling until the backend
+   * has nothing left (the PTY's last bytes were pushed just before the exit
+   * event, with no `session-output` wake-up) and then stops itself. */
+  draining: boolean;
+  /** Bumped every time the baseline is repinned (`finishPullAttach`,
+   * `resyncPull`): a reply to a pull issued before the bump was computed from
+   * a different baseline and is discarded (see `runPullLoop`). */
+  generation: number;
 }
 
 interface ExitEvent {
@@ -332,6 +377,11 @@ interface TermEntry {
    * scrollback hasn't been replayed, so live output must be deferred rather
    * than written, or it would be followed by a duplicate from the scrollback. */
   attaching?: boolean;
+  /** Pull transport only: set by `trackSession` when an existing terminal
+   * entry must re-attach for a replacement spawn, cleared when `attachInto`
+   * pins the new baseline. The pull loop parks while it's set so a pull for
+   * the new spawn can't race the scrollback replay (see `runPullLoop`). */
+  reattaching?: boolean;
   /** Set when the attach scrollback was a trimmed suffix of the stream; the
    * TUI is nudged to repaint the full screen once the terminal is fitted (see
    * `nudgeRepaint`). */
@@ -344,6 +394,26 @@ interface TermEntry {
   cursorInert?: boolean;
 }
 
+/** The backend's `read_session_output`/`attach_session` reject with this
+ * message (`.str_err()` in `commands/session.rs`) once the session has left
+ * the registry: it must stop the pull loop instead of retrying forever. A
+ * transient rejection while a session is being replaced says something
+ * else (the session is still registered). */
+function isGoneSessionError(err: unknown): boolean {
+  const text = err instanceof Error ? err.message : String(err ?? "");
+  return text.includes("session not found");
+}
+
+/** Per-session pull state for the pull transport (macOS), whether or not a
+ * terminal entry exists yet. One sequential loop reads a session's backend
+ * output with `read_session_output` from `offset` onward and feeds each batch
+ * through `deliverOutput` (identical to the `session-output` event path). */
+interface SessionPullState extends PullState {
+  /** Pending resolve of the loop's current wakeable sleep, so a wake-up
+   * starts the next iteration immediately. */
+  wake?: () => void;
+}
+
 /**
  * Holds one live xterm.js terminal per attached session inside `#terminals`.
  * Which one is visible is driven by the sidebar selection via [`show`]; hidden
@@ -352,6 +422,17 @@ interface TermEntry {
 export class SessionManager {
   private entries = new Map<string, TermEntry>();
   private activeId: string | null = null;
+  /** Whether agent output arrives via `read_session_output` pulls instead of
+   * `session-output` events (set from the backend's compile-time platform
+   * facts, see `applyPullTransport`). */
+  private usePullTransport = false;
+  /** Pull loops for sessions that are being read but have no terminal entry
+   * (not shown yet, e.g. the user is on another tab or another worktree).
+   * Started by `trackSession` for every running session so unread-output
+   * state and notifications don't wait on the Agent tab; when `show()` creates
+   * a terminal for the id, the entry's terminal write path takes over the
+   * same `PullState` (see `createTerminal`). */
+  private pullLoops = new Map<string, SessionPullState>();
   private fontSize: number;
   private onFontSizeChange?: (size: number) => void;
   private fontFamily: string;
@@ -445,6 +526,10 @@ export class SessionManager {
     this.onResumeFailed = opts.onResumeFailed;
     this.onTerminalsChanged = opts.onTerminalsChanged;
     this.termsEl = opts.container;
+    // The compile-time platform facts may already be in the store
+    // (`bootstrap()` asks for them at startup); otherwise the subscription
+    // below applies them the moment they arrive.
+    this.applyPullTransport(envUsesPullTransport());
 
     // Refit the visible terminal whenever the pane's box actually changes, not
     // just on `window.resize`. Toggling the sidebar or Changes pane (and the
@@ -457,85 +542,36 @@ export class SessionManager {
     new ResizeObserver(() => this.fitActive()).observe(this.termsEl);
     window.addEventListener("resize", () => this.fitActive());
 
+    // Wait for `platform_defaults` when the store doesn't have it yet, then
+    // switch to the pull transport if that's what the backend is. A new
+    // session subscribes to the store, and the subscription runs `apply` on
+    // `platform` itself (see `envUsesPullTransport`).
+    if (useStore.getState().platform == null) {
+      const unsubscribe = useStore.subscribe((state) => {
+        if (state.platform == null) return;
+        unsubscribe();
+        this.applyPullTransport(envUsesPullTransport());
+      });
+    }
+
     listen<OutputEvent>("session-output", (e) => {
+      if (this.usePullTransport) {
+        // The push carries no bytes here, just a wake-up for the pull loop
+        // (a new session's first output, or an exit edge, shouldn't wait for
+        // the idle poll).
+        this.wakePull(e.payload.id);
+        return;
+      }
       // Bytes from a spawn that has been replaced (or not yet seen, when
       // this webview attached to a newer one) are dropped whole: they are
       // not part of the stream on screen, and counting them would break the
       // attach overlap arithmetic.
       if (!this.acceptsEvent(e.payload.id, e.payload.session_seq)) return;
-      this.clearRestartOverlay(e.payload.id);
-      const entry = this.entries.get(e.payload.id);
-      const stream = this.live.get(e.payload.id) ?? freshStream();
-      this.live.set(e.payload.id, stream);
-      let rawBytes = decodeBase64(e.payload.data);
-      stream.received += rawBytes.length;
-      if (stream.skip > 0) {
-        const drop = Math.min(stream.skip, rawBytes.length);
-        rawBytes = rawBytes.subarray(drop);
-        stream.skip -= drop;
-      }
-      let bytes = rawBytes;
-      const carry = stream.carry;
-      if (carry) {
-        const joined = new Uint8Array(carry.length + bytes.length);
-        joined.set(carry, 0);
-        joined.set(bytes, carry.length);
-        bytes = joined;
-      }
-      const split = splitUtf8Tail(bytes);
-      stream.carry = split.tail.length > 0 ? split.tail : null;
-      bytes = split.complete;
-      const seq = ++this.debugSeq;
-      this.debugEvent(
-        "output",
-        {
-          seq,
-          id: e.payload.id,
-          bytes: rawBytes.length,
-          carried: carry?.length ?? 0,
-          active: this.activeId === e.payload.id,
-          attaching: entry?.attaching,
-          hasEntry: !!entry,
-          head: this.debugText(rawBytes),
-        },
+      this.deliverOutput(
+        e.payload.id,
+        decodeBase64(e.payload.data),
         e.payload.data,
       );
-      // Every byte goes to the terminal, hidden or not. A TUI paints the
-      // screen with diffs against what it believes is on the terminal, so
-      // xterm has to see the whole stream in order to render later frames
-      // correctly — parking hidden output and replaying it (or rebuilding
-      // from a scrollback suffix) leaves holes in the screen because the
-      // frames' absolute cursor addressing only paints what changed. The
-      // only window without a terminal to write to is the brief
-      // `attach_session` await in `createTerminal`; those chunks are parked
-      // and flushed right after the attach scrollback.
-      if (entry && !entry.attaching) {
-        this.writeTerm(entry, bytes, `live:${seq}`);
-      } else if (entry) {
-        this.deferOutput(e.payload.id, stream.seq, bytes);
-      }
-      // Output means a (new) session is live again — restore the cursor to
-      // its normal blinking state after a previous session made it inert.
-      if (entry?.cursorInert) {
-        entry.cursorInert = false;
-        entry.term.options.cursorBlink = true;
-        entry.term.options.cursorInactiveStyle = "outline";
-      }
-      this.checkOpencode2Hint(e.payload.id, bytes);
-      // First output also means the agent's own input loop is live, so a
-      // queued scaffold brief can be pasted now without landing in a tty
-      // that's still in canonical mode (see `prefillWhenReady`).
-      this.flushPrefill(e.payload.id);
-      // See `TermEntry.resizeReannounced`'s doc comment: re-send the size
-      // once real output proves the child's own event loop is alive, to
-      // close the race where its very first size read landed before our
-      // post-spawn resize did. Only for the visible terminal — `fit()` on a
-      // hidden (`display:none`) container would measure zero.
-      if (entry && !entry.resizeReannounced && this.activeId === e.payload.id) {
-        entry.resizeReannounced = true;
-        this.reannounceSize(e.payload.id, entry);
-      }
-      this.onOutput?.(e.payload.id);
     });
 
     this.setupDragDrop();
@@ -548,7 +584,27 @@ export class SessionManager {
       // or write "[agent exited]" into the replacement's terminal. Drop it
       // whole. Its byte bookkeeping is reset by `trackSession` when the
       // replacement is attached or started.
-      if (!this.isCurrentSpawn(e.payload.id, e.payload.session_seq)) return;
+      //
+      // Pull transport: `live.seq` is only adopted from pull replies, which
+      // a not-yet-shown session's exit can beat — there the exit may be the
+      // only word of the end, so stop its loop by id as long as no *newer*
+      // spawn is tracked, and let the rest of the handler run if no spawn
+      // identity was recorded at all.
+      if (this.usePullTransport) {
+        const tracked = this.live.get(e.payload.id)?.seq;
+        const exitedSeq = e.payload.session_seq;
+        if (tracked != null && exitedSeq != null && exitedSeq !== tracked) {
+          // A stale exit from a replaced spawn: ignore it, and leave the
+          // replacement's loop alone.
+          return;
+        }
+        // Matching (or no identity to compare: the exit may be the only word
+        // of an unshown session's end): let the loop drain the final bytes
+        // the backend pushed before this event, then stop (`endPullLoop`).
+        this.endPullLoop(e.payload.id);
+      } else if (!this.isCurrentSpawn(e.payload.id, e.payload.session_seq)) {
+        return;
+      }
 
       // Update store state (marks the session not-running) before any
       // restart callback below, since restartFresh/restartAgent read that
@@ -621,6 +677,330 @@ export class SessionManager {
 
     listen<StatusEvent>("session-status", (e) => {
       this.onStatus?.(e.payload.id, e.payload.waiting, e.payload.last_summary);
+    });
+  }
+
+  /** Apply the backend's transport choice and tell it what the frontend is
+   * doing: switch `session-output` events off (or keep them) and hand over
+   * the stream positions a previous terminal had already drawn (a webview
+   * reload resets the backend's switch along with the frontend state), so
+   * its backlog prefix up to those positions is discarded rather than
+   * replayed. Idempotent: called at construction and again when
+   * `platform_defaults` arrives. */
+  private applyPullTransport(pull: boolean) {
+    const changed = this.usePullTransport !== pull;
+    this.usePullTransport = pull;
+    void this.sendTransport(pull);
+    if (changed && pull) {
+      // Sessions started before `platform_defaults` landed (or tracked from
+      // the store after a reload) need their pull loops started now; an
+      // existing entry also re-attaches, since it only holds the event path's
+      // bookkeeping (`live` received count, skip overlap) which the pull
+      // baseline replaces.
+      const store = useStore.getState().sessions;
+      const ids = new Set(this.entries.keys());
+      for (const [id, s] of store) if (s.running) ids.add(id);
+      for (const id of ids) {
+        this.trackSession(
+          id,
+          store.get(id)?.session_seq ?? this.live.get(id)?.seq,
+        );
+      }
+    }
+  }
+
+  /** Tell the backend which transport the frontend is using. */
+  private async sendTransport(pull: boolean) {
+    await invoke("set_output_transport", { macos: pull }).catch(() => {});
+  }
+
+  /** The shared output-delivery path — used by the `session-output` event
+   * (non-macOS) and by the pull loop's `read_session_output` batches.
+   * `rawInput` is the raw stream bytes (overlap-skipping happens here), and
+   * `base64` is the same bytes encoded, for the debug log. */
+  private deliverOutput(id: string, rawInput: Uint8Array, base64: string) {
+    this.clearRestartOverlay(id);
+    const entry = this.entries.get(id);
+    const stream = this.live.get(id) ?? freshStream();
+    this.live.set(id, stream);
+    let rawBytes = rawInput;
+    stream.received += rawBytes.length;
+    if (stream.skip > 0) {
+      const drop = Math.min(stream.skip, rawBytes.length);
+      rawBytes = rawBytes.subarray(drop);
+      stream.skip -= drop;
+    }
+    let bytes = rawBytes;
+    const carry = stream.carry;
+    if (carry) {
+      const joined = new Uint8Array(carry.length + bytes.length);
+      joined.set(carry, 0);
+      joined.set(bytes, carry.length);
+      bytes = joined;
+    }
+    const split = splitUtf8Tail(bytes);
+    stream.carry = split.tail.length > 0 ? split.tail : null;
+    bytes = split.complete;
+    const seq = ++this.debugSeq;
+    this.debugEvent(
+      "output",
+      {
+        seq,
+        id,
+        bytes: rawBytes.length,
+        carried: carry?.length ?? 0,
+        active: this.activeId === id,
+        attaching: entry?.attaching,
+        hasEntry: !!entry,
+        head: this.debugText(rawBytes),
+      },
+      base64,
+    );
+    // Every byte goes to the terminal, hidden or not. A TUI paints the
+    // screen with diffs against what it believes is on the terminal, so
+    // xterm has to see the whole stream in order to render later frames
+    // correctly — parking hidden output and replaying it (or rebuilding
+    // from a scrollback suffix) leaves holes in the screen because the
+    // frames' absolute cursor addressing only paints what changed. The
+    // only window without a terminal to write to is the brief
+    // `attach_session` await in `createTerminal`; those chunks are parked
+    // and flushed right after the attach scrollback.
+    if (entry && !entry.attaching) {
+      this.writeTerm(entry, bytes, `live:${seq}`);
+    } else if (entry) {
+      this.deferOutput(id, stream.seq, bytes);
+    }
+    // Output means a (new) session is live again — restore the cursor to
+    // its normal blinking state after a previous session made it inert.
+    if (entry?.cursorInert) {
+      entry.cursorInert = false;
+      entry.term.options.cursorBlink = true;
+      entry.term.options.cursorInactiveStyle = "outline";
+    }
+    this.checkOpencode2Hint(id, bytes);
+    // First output also means the agent's own input loop is live, so a
+    // queued scaffold brief can be pasted now without landing in a tty
+    // that's still in canonical mode (see `prefillWhenReady`).
+    this.flushPrefill(id);
+    // See `TermEntry.resizeReannounced`'s doc comment: re-send the size
+    // once real output proves the child's own event loop is alive, to
+    // close the race where its very first size read landed before our
+    // post-spawn resize did. Only for the visible terminal — `fit()` on a
+    // hidden (`display:none`) container would measure zero.
+    if (entry && !entry.resizeReannounced && this.activeId === id) {
+      entry.resizeReannounced = true;
+      this.reannounceSize(id, entry);
+    }
+    this.onOutput?.(id);
+  }
+
+  /** Wake the pull loop for `id` (if one exists and is sleeping) so it polls
+   * the backend now rather than waiting for its idle timer. */
+  private wakePull(id: string) {
+    const state = this.pullLoops.get(id);
+    if (state?.sleeping) state.wake?.();
+  }
+
+  /** Start a pull loop for `id` if there isn't one. Called by `trackSession`
+   * in pull mode for every session — with or without a terminal entry — so a
+   * session that isn't on screen still drives `onOutput` (unread state,
+   * notifications). One sequential loop per session, so batches always apply
+   * in stream order; the loop's `deliverOutput` writes straight to the
+   * terminal when one exists, and otherwise only runs the shared bookkeeping
+   * and callbacks. (The backend keeps its own scrollback for whenever a
+   * terminal is shown.) */
+  private ensurePullLoop(id: string, seq?: number) {
+    if (this.pullLoops.has(id)) return;
+    const state: SessionPullState = {
+      seq: seq ?? this.live.get(id)?.seq,
+      offset: 0,
+      sleeping: false,
+      closed: false,
+      draining: false,
+      generation: 0,
+    };
+    this.pullLoops.set(id, state);
+    void this.runPullLoop(id, state);
+  }
+
+  /** Run `id`'s pull loop until `state.closed`. Pull mode only. */
+  private async runPullLoop(id: string, state: SessionPullState) {
+    while (!state.closed) {
+      const entry = this.entries.get(id);
+      // A pull is never issued for a given (spawn, offset) baseline while a
+      // re-attach is pending: `trackSession` with a terminal entry flags the
+      // entry `reattaching` until `attachInto` pins the baseline. Wait out
+      // those replies instead of racing the scrollback replay with a pull
+      // computed from the old offset (which could write the same bytes).
+      if (entry?.reattaching) {
+        await this.waitPull(state);
+        continue;
+      }
+      // A failing attach keeps the entry `attaching` with `offset == null`;
+      // retry it before pulling so the terminal gets its scrollback baseline
+      // before any live byte is written to it. With no entry (session not
+      // shown yet) there is nothing to attach — the backend's own scrollback
+      // covers a later `show()`.
+      if (entry?.attaching) {
+        if (state.offset == null) await this.attachInto(id, entry);
+        else await this.waitPull(state);
+        continue;
+      }
+      // A loop always has a numeric `offset` while running here: `trackSession`
+      // already set it (0 for a fresh spawn; unchanged while an entry
+      // re-attaches, since `finishPullAttach` pins it to the attach's
+      // `total_output`, which also discards any reply computed from the old
+      // offset via the `cursor < offset` check below).
+      if (state.offset == null) {
+        // Only reached after a failed resync without a terminal: retry from
+        // the start of the stream rather than sleeping on a null baseline.
+        state.offset = 0;
+      }
+      const generation = state.generation;
+      const requestedAt = state.offset;
+      let reply: SessionOutputChunk;
+      try {
+        reply = await invoke("read_session_output", {
+          id,
+          after: requestedAt,
+          sessionSeq: state.seq ?? null,
+        });
+      } catch (err) {
+        if (isGoneSessionError(err)) {
+          // The session is no longer in the backend's registry (closed,
+          // pruned, or its worktree removed): nothing will ever answer for
+          // it again, so stop polling.
+          this.stopPullLoop(id);
+          return;
+        }
+        // Transient backend/IPC rejection (e.g. the session is being
+        // replaced). Back off rather than spin; a push wake-up retries.
+        await this.sleepPull(state);
+        continue;
+      }
+      if (state.closed) return;
+      if (!reply) {
+        await this.sleepPull(state);
+        continue;
+      }
+      if (state.generation !== generation || state.offset !== requestedAt) {
+        // The pull left from a baseline the attach has since repinned. If
+        // the pin moved forward (requestedAt < state.offset) the reply
+        // holds unread bytes ahead of the requested offset; keep it when
+        // it's the current spawn's and contiguous (fall through), else drop
+        // it and pull again from the new offset.
+        if (state.offset == null || requestedAt >= state.offset) continue;
+        if (reply.session_seq !== state.seq || !reply.contiguous) continue;
+      }
+      if (
+        state.seq == null ||
+        reply.session_seq !== state.seq ||
+        reply.cursor < state.offset ||
+        !reply.contiguous
+      ) {
+        // The spawn changed, or our offset fell outside the backend's
+        // retained backlog (trimmed): resync from `attach_session`. Without a
+        // terminal the offset simply jumps to the attach's `total_output`;
+        // with one the scrollback is replayed and the TUI asked to repaint.
+        await this.resyncPull(id, state);
+        if (state.offset == null) await this.sleepPull(state);
+        continue;
+      }
+      if (reply.data.length > 0) {
+        this.deliverOutput(id, decodeBase64(reply.data), reply.data);
+      }
+      state.offset = reply.cursor;
+      if (reply.data.length === 0) {
+        if (state.draining) {
+          // The exit's last bytes are all out: end the loop.
+          this.stopPullLoop(id);
+          return;
+        }
+        // Caught up.
+        await this.sleepPull(state);
+      }
+      // Else loop immediately for the next batch.
+    }
+  }
+
+  /** The pull loop found its offset no longer aligns (gap, or another
+   * spawn): reset the baseline from `attach_session`. With a terminal entry
+   * that means replaying the scrollback into it (same as `createTerminal`)
+   * and asking the TUI to repaint; without one, the offset simply jumps to
+   * the attach's `total_output` (its `session_seq` is the current spawn). */
+  private async resyncPull(id: string, state: SessionPullState) {
+    const entry = this.entries.get(id);
+    if (!entry) {
+      try {
+        const attach = await invoke("attach_session", { id });
+        if (state.closed) return;
+        const seq = attach.info?.session_seq;
+        const total = attach.total_output ?? attach.buffer.length;
+        if (state.seq != null && seq != null && seq !== state.seq) {
+          // Another spawn: start its stream (and UTF-8 carry) over.
+          this.resetStream(id, seq);
+        }
+        // The backend's scrollback is what a later `show()` would replay; a
+        // terminal-less loop that skipped bytes across the gap has no screen
+        // to catch up, but an unread-output signal still belongs to them.
+        if (total > (state.offset ?? 0)) this.onOutput?.(id);
+        state.seq = seq;
+        state.offset = total;
+        state.generation += 1;
+      } catch (err) {
+        if (isGoneSessionError(err)) {
+          this.stopPullLoop(id);
+          return;
+        }
+        // Retry on the next tick.
+        state.offset = null;
+      }
+      return;
+    }
+    state.offset = null;
+    entry.attaching = true;
+    await this.attachInto(id, entry);
+    if (state.offset != null && this.entries.get(id) === entry) {
+      // A replay onto an already-drawn screen may leave holes (diff-painted
+      // frames against the old screen): ask the TUI for a full repaint, the
+      // way `show()` does for a trimmed scrollback.
+      entry.needsRepaint = false;
+      this.nudgeRepaint(id, entry);
+    }
+  }
+
+  /** Sleep until `state.wake` fires or the idle poll deadline elapses. */
+  private sleepPull(state: SessionPullState) {
+    const hidden =
+      typeof document !== "undefined" && document.visibilityState === "hidden";
+    return this.sleepPullFor(
+      state,
+      hidden ? PULL_IDLE_HIDDEN_MS : PULL_IDLE_MS,
+    );
+  }
+
+  /** Wait for an external wake-up only — used while an attach is pending
+   * (`reattaching` / `attaching`), which calls `state.wake()` the moment it
+   * settles; no fixed poll tick. */
+  private waitPull(state: SessionPullState) {
+    return this.sleepPullFor(state, 0);
+  }
+
+  /** Resolve when `state.wake()` fires (and, if `timeoutMs > 0`, after
+   * `timeoutMs` at the latest; `0` = wake only). */
+  private sleepPullFor(state: SessionPullState, timeoutMs: number) {
+    if (state.closed) return Promise.resolve();
+    state.sleeping = true;
+    return new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = () => {
+        if (timer !== undefined) clearTimeout(timer);
+        state.wake = undefined;
+        state.sleeping = false;
+        resolve();
+      };
+      if (timeoutMs > 0) timer = setTimeout(done, timeoutMs);
+      state.wake = done;
     });
   }
 
@@ -819,6 +1199,34 @@ export class SessionManager {
    * `createTerminal` when its reply names the old spawn. */
   trackSession(id: string, seq?: number) {
     this.resetStream(id, seq);
+    if (this.usePullTransport) {
+      // A fresh spawn's stream starts at offset 0 with its own seq. The
+      // session's pull loop (re)starts from there, whether or not a terminal
+      // exists yet; an existing entry re-attaches for its scrollback/baseline
+      // (and an entry that has never been shown gets one on `show()`).
+      const existing = this.pullLoops.get(id);
+      if (existing) {
+        existing.seq = seq;
+        if (!this.entries.has(id)) {
+          // No terminal to re-attach: the replacement spawn's stream starts
+          // at byte 0 with its new seq.
+          existing.offset = 0;
+          existing.wake?.();
+        }
+        // With a terminal entry the re-attach below replays the new spawn's
+        // scrollback and pins the baseline to its `total_output`
+        // (`finishPullAttach`): keep `offset` as is until then, so a pull
+        // issued meanwhile (for the new seq) either answers for the new
+        // stream and then gets discarded by that pin, or is refused as a
+        // stale seq. Either way it can't write bytes the scrollback replays.
+      }
+      this.ensurePullLoop(id, seq);
+      const entry = this.entries.get(id);
+      if (entry) {
+        entry.reattaching = true;
+        void this.attachInto(id, entry);
+      }
+    }
     // Parked output belongs to whatever spawn produced it: drop the previous
     // spawn's chunks (including unattributed ones from the old attach) but
     // keep any the new spawn already produced while the old attach was in
@@ -963,13 +1371,64 @@ export class SessionManager {
     this.pendingPrefills.delete(id);
     this.deferredOutput.delete(id);
     this.live.delete(id);
+    this.stopPullLoop(id);
     const entry = this.entries.get(id);
-    if (!entry) return;
-    entry.term.dispose();
-    entry.container.remove();
-    this.entries.delete(id);
-    if (this.activeId === id) this.activeId = null;
-    this.onTerminalsChanged?.();
+    if (entry) {
+      entry.term.dispose();
+      entry.container.remove();
+      this.entries.delete(id);
+      if (this.activeId === id) this.activeId = null;
+      this.onTerminalsChanged?.();
+    }
+  }
+
+  /** Stop `id`'s pull loop — the session is gone (its terminal is being
+   * disposed, or it exited while no terminal existed). */
+  private stopPullLoop(id: string) {
+    const state = this.pullLoops.get(id);
+    if (!state) return;
+    state.closed = true;
+    state.wake?.();
+    this.pullLoops.delete(id);
+  }
+
+  /** The session exited: wake its pull loop (it may be asleep) and let it
+   * drain whatever the backend has left, stopping itself once caught up. A
+   * session with no loop just forgets its bookkeeping. */
+  private endPullLoop(id: string) {
+    const state = this.pullLoops.get(id);
+    if (!state) {
+      if (!this.entries.has(id)) {
+        this.live.delete(id);
+        this.deferredOutput.delete(id);
+      }
+      return;
+    }
+    state.draining = true;
+    state.wake?.();
+  }
+
+  /** End pull bookkeeping for a session that has exited without a terminal
+   * (called from the exit hook). Its loop is not stopped outright: it drains
+   * the backend's last bytes first (`endPullLoop`) and then stops itself. An
+   * entry's own teardown goes through `closeTerminal`. */
+  forgetSession(id: string) {
+    if (this.entries.has(id)) return;
+    if (this.pullLoops.has(id)) {
+      this.endPullLoop(id);
+      return;
+    }
+    this.deferredOutput.delete(id);
+  }
+
+  /** Stop every session's pull loop (used when the manager is going away —
+   * the `#terminals` container unmounting, or tests tearing one down). */
+  stopAllPullLoops() {
+    for (const state of this.pullLoops.values()) {
+      state.closed = true;
+      state.wake?.();
+    }
+    this.pullLoops.clear();
   }
 
   /** Scan a decoded output chunk for known opencode2 upstream errors and, on
@@ -1291,6 +1750,79 @@ export class SessionManager {
     this.entries.set(id, entry);
     this.onTerminalsChanged?.();
 
+    // The attach replays the scrollback (both transports) and, on the pull
+    // transport, pins the pull loop's baseline to `total_output` — a loop
+    // may already be running for a session tracked before its terminal
+    // existed; if not, one starts here (see `finishPullAttach`).
+    await this.attachInto(id, entry);
+  }
+
+  /** Pull transport's attach completion: replay the scrollback (a plain
+   * write — the pull loop starts at `total_output`, so there is no overlap
+   * arithmetic) and set the pull baseline to the attach's byte position. */
+  private finishPullAttach(id: string, entry: TermEntry, attach: Attach) {
+    const attachSeq = attach.info?.session_seq;
+    const total = attach.total_output ?? attach.buffer.length;
+    const trimmed =
+      attach.total_output != null && attach.total_output > attach.buffer.length;
+    // A re-attach onto a terminal that already shows the previous spawn's
+    // screen does not replay the new spawn's whole scrollback on top of it
+    // (the event path has the same rule: only a brand-new entry writes the
+    // scrollback; a replacement's output paints over the old screen). The
+    // loop starts at `total`, so nothing is missed.
+    const reattachOnExisting = entry.reattaching === true;
+    if (attach.buffer.length && !reattachOnExisting) {
+      this.writeTerm(entry, new Uint8Array(attach.buffer), "attach-scrollback");
+    }
+    // The terminal now holds everything up to `total` of `attachSeq`'s
+    // stream: reset the live bookkeeping to it (the loop's UTF-8 carry and
+    // counters start clean from this point) and point the loop at it. No
+    // loop yet (first attach, on the pull transport) starts here with the
+    // baseline; its `seq` is pinned even when the reply carried none (tests),
+    // so the first reply can't look like a spawn change.
+    const live = freshStream(attachSeq);
+    live.received = total;
+    this.live.set(id, live);
+    // A loop that exists was created either by `trackSession` (an unshown
+    // session) or by a previous attach; a brand-new loop created just below
+    // starts with a null baseline, so it pins to this attach's position.
+    const existingLoop = this.pullLoops.has(id);
+    this.ensurePullLoop(id, attachSeq ?? this.pullLoops.get(id)?.seq);
+    const state = this.pullLoops.get(id);
+    if (state) {
+      if (attachSeq != null) state.seq = attachSeq;
+      // Pin the loop to this stream's position. On a re-attach onto an
+      // existing terminal the loop may be behind `total`: the bytes
+      // [offset, total) of the new spawn are unread, and the backend's pull
+      // backlog (trimmed at 4 MiB) is the only copy, so keep the lower
+      // offset and let the loop pull up to `total` rather than skipping the
+      // gap. An offset past `total` belongs to the previous spawn: clamp it.
+      // A brand-new loop (no previous session) starts at `total` too.
+      const freshLoop = !existingLoop;
+      if (freshLoop || state.offset == null || state.offset > total) {
+        state.offset = total;
+      }
+      state.generation += 1;
+    }
+    entry.attaching = false;
+    entry.reattaching = false;
+    if (attach.buffer.length) this.flushPrefill(id);
+    // `needsRepaint` is consumed by `show()` (or `reannounceSize` for a
+    // visible terminal) — set it exactly as the event path's attach would.
+    if (trimmed) entry.needsRepaint = true;
+    this.debugEvent("attach", {
+      bytes: attach.buffer.length,
+      head: this.debugText(new Uint8Array(attach.buffer.slice(0, 120))),
+    });
+    state?.wake?.();
+  }
+
+  /** The attach half of `createTerminal`: fetch the backend scrollback and
+   * (on the legacy event transport) the overlap arithmetic for in-flight
+   * `session-output` events. On the pull transport it replays the scrollback
+   * and pins the pull loop's baseline to `total_output` — the loop never
+   * overlaps the scrollback because it starts reading exactly there. */
+  private async attachInto(id: string, entry: TermEntry) {
     try {
       let attach: Attach;
       let receivedAtCall: number;
@@ -1327,9 +1859,14 @@ export class SessionManager {
           // Still stale after retrying: don't paint another spawn's
           // scrollback; the terminal shows live output only.
           entry.attaching = false;
+          this.pullLoops.get(id)?.wake?.();
           return;
         }
         break;
+      }
+      if (this.usePullTransport) {
+        this.finishPullAttach(id, entry, attach);
+        return;
       }
       const stream = this.live.get(id);
       // Tracking was started provisionally by events that arrived while the
@@ -1440,6 +1977,15 @@ export class SessionManager {
         head: this.debugText(new Uint8Array(attach.buffer.slice(0, 120))),
       });
     } catch (err) {
+      if (this.usePullTransport) {
+        // Pull transport: the scrollback simply isn't available (yet). Clear
+        // `reattaching` so the loop's own retry (`attaching` + `offset ==
+        // null`, see `runPullLoop`) kicks in on its next iteration instead of
+        // sleeping behind a flag nobody clears.
+        entry.reattaching = false;
+        this.pullLoops.get(id)?.wake?.();
+        return;
+      }
       const failed = this.entries.get(id);
       if (failed) failed.attaching = false;
       // No scrollback is coming: flush whatever was parked while attaching

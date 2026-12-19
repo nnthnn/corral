@@ -110,6 +110,8 @@ fn main() {
             "start_session",
             "attach_session",
             "write_session",
+            "set_output_transport",
+            "read_session_output",
             "resize_session",
             "dump_session_terminal",
             "kill_session",

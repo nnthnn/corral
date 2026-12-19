@@ -39,7 +39,7 @@ export function TerminalHost() {
 
   useEffect(() => {
     if (!containerRef.current || useStore.getState().sessionMgr) return;
-    const sessionMgr = new SessionManager({
+    const sessionMgr: SessionManager = new SessionManager({
       container: containerRef.current,
       fontSize: useStore.getState().settings.terminal_font_size,
       onFontSizeChange: (size) => {
@@ -56,7 +56,12 @@ export function TerminalHost() {
         scheduleSettingsSave();
       },
       onOutput: onSessionOutput,
-      onExit: onSessionExit,
+      onExit: (id, code, killed) => {
+        onSessionExit(id, code, killed);
+        // The clean exit edge also stops a session that has no terminal yet
+        // (it was never shown) from being polled by the pull loop.
+        sessionMgr.forgetSession(id);
+      },
       onRestart: restartAgent,
       onResumeFailed: restartFresh,
       onStatus: onSessionStatus,

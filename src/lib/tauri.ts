@@ -28,6 +28,16 @@ import type {
 } from "../types";
 import type { SnapshotWire } from "./output-buffer";
 
+/** Reply from `read_session_output` — the pull transport for agent output on
+ * macOS. `data` is base64; `contiguous` is false when the caller fell behind
+ * the retained backlog or the spawn changed (resync by attaching). */
+export interface SessionOutputChunk {
+  session_seq: number;
+  cursor: number;
+  contiguous: boolean;
+  data: string;
+}
+
 /**
  * One entry per `#[tauri::command]` in src-tauri/src/commands/ — keep in
  * sync with the Rust signatures there. Argument keys are camelCase to match
@@ -206,6 +216,18 @@ interface CommandMap {
   };
   attach_session: { args: { id: string }; result: Attach };
   write_session: { args: { id: string; data: string }; result: undefined };
+  /** macOS only: tell the backend to stop emitting `session-output` events
+   * and let the frontend pull batches with `read_session_output` instead
+   * (WebKit drops event evaluations while the main thread is busy). */
+  set_output_transport: {
+    args: { macos: boolean };
+    result: undefined;
+  };
+  /** Pull everything the session produced since byte offset `after`. */
+  read_session_output: {
+    args: { id: string; after: number; sessionSeq?: number | null };
+    result: SessionOutputChunk;
+  };
   resize_session: {
     args: { id: string; rows: number; cols: number };
     result: undefined;

@@ -34,10 +34,29 @@ struct Inner {
     /// Recent raw PTY output, capped at the session's scrollback size.
     buffer: CappedBuffer,
     /// Total bytes ever pushed into `buffer` (monotonic, never trimmed).
-    /// Lets a reader of the buffer (`attach_session`) tell how many of the
-    /// buffer's trailing bytes may still be in flight to the webview as
-    /// `session-output` events.
+    /// Also the byte position of the next chunk in the pull-offset stream:
+    /// the frontend's `read_session_output` loop asks for everything from its
+    /// last offset up to this value, so `total_output - returned` is exactly
+    /// what is still unread.
     total_output: u64,
+    /// Every chunk pushed into `buffer` since the last frontend pull, with
+    /// its stream offset (`chunk.start` is absolute bytes since session
+    /// start). The frontend drains this with `read_session_output` and drops
+    /// the entries up to its new offset. On macOS this is the *primary*
+    /// transport: `session-output` events' `evaluateJavaScript` calls get
+    /// lost while the main thread is busy (WKWebView coalesces them), which
+    /// showed up as random missing letters in streamed agent output — see
+    /// `spawn_reader`. A pull returns the whole batch in one IPC reply, which
+    /// WebKit queues and delivers in order.
+    ///
+    /// Bounded: if no frontend is pulling (the window is closed, or a
+    /// non-macOS build only relying on events), old chunks are dropped at
+    /// [`PULL_BACKLOG_MAX`] so a long-running session leaks no memory. The
+    /// lowest byte still retained is `pending_pulls[0].start` (or
+    /// `total_output` when empty) — a puller whose offset is below that is
+    /// told `contiguous: false` and re-attaches (which replays `buffer`,
+    /// the scrollback) instead of silently receiving only the tail.
+    pending_pulls: Vec<PendingChunk>,
     running: bool,
     exit_code: Option<i32>,
     /// True if we asked the process to stop (vs. it exiting on its own).
@@ -63,6 +82,39 @@ struct Inner {
     /// whose transcript couldn't be parsed, so it keeps showing the last
     /// known summary rather than flickering to empty.
     last_summary: Option<String>,
+}
+
+impl Inner {
+    /// Keep [`Self::pending_pulls`] under [`PULL_BACKLOG_MAX`] by dropping
+    /// the oldest bytes. A client that pulls sees the retained range's new
+    /// start (`pending_pulls[0].start`) and resyncs when it's below it (see
+    /// [`pull_from_session`]); chunks are never merged, so that start is a
+    /// real boundary: anything below it is gone and reported non-contiguous.
+    fn trim_pending_pulls(&mut self) {
+        // Fast path: counting on every push is O(n) only while over the cap;
+        // a draining client keeps this small.
+        let mut total = 0usize;
+        for c in &self.pending_pulls {
+            total += c.data.len();
+        }
+        let mut excess = total.saturating_sub(PULL_BACKLOG_MAX);
+        if excess == 0 {
+            return;
+        }
+        while excess > 0 {
+            let Some(front) = self.pending_pulls.first_mut() else {
+                break;
+            };
+            if front.data.len() <= excess {
+                excess -= front.data.len();
+                self.pending_pulls.remove(0);
+            } else {
+                front.data.drain(..excess);
+                front.start += excess as u64;
+                excess = 0;
+            }
+        }
+    }
 }
 
 /// A live (or exited) agent session.
@@ -308,6 +360,9 @@ struct RegistryInner {
     /// real `claude` process before the first has been inserted into
     /// `sessions`.
     starting: Mutex<std::collections::HashSet<String>>,
+    /// How the frontend receives agent output — events or pull (see
+    /// [`FrontendTransport`]). One main webview per app, so one slot.
+    transport: Mutex<FrontendTransport>,
 }
 
 /// Releases a [`SessionRegistry`] `starting` reservation when dropped, so it's
@@ -421,6 +476,44 @@ pub struct Attach {
     /// `buffer` is its most recent `min(total_output, scrollback cap)` bytes,
     /// so `total_output - buffer.len()` bytes were trimmed from the front.
     pub total_output: u64,
+}
+
+/// One unread stretch of PTY output, tagged with its absolute stream offset
+/// (`start`, bytes since the session's first byte). See
+/// [`Inner::pending_pulls`].
+struct PendingChunk {
+    start: u64,
+    data: Vec<u8>,
+}
+
+/// Upper bound on [`Inner::pending_pulls`]' retained bytes. A client that
+/// pulls keeps it near empty; this only caps a session nobody is reading.
+const PULL_BACKLOG_MAX: usize = 4 * 1024 * 1024;
+
+/// Reply from [`read_session_output`]: everything from the caller's offset up
+/// to the session's `total_output` at the moment of the call, in stream
+/// order, plus the value the caller should pass as `after` next time.
+#[derive(Clone, Serialize)]
+pub struct SessionOutputChunk {
+    pub session_seq: u64,
+    /// The session's `total_output` when this reply was assembled: the
+    /// caller's next `after`, and how far the pull has caught up.
+    pub cursor: u64,
+    /// True when this reply joins seamlessly onto the offset the caller
+    /// passed; false when the caller was behind the retained backlog (or
+    /// ahead of the session) and must resync (attach scrollback / repaint).
+    pub contiguous: bool,
+    #[serde(with = "super::base64_bytes")]
+    pub data: Vec<u8>,
+}
+
+/// What the frontend cut-off for event-driven delivery reported. `macos`
+/// picks the delivery mode: `false` (the default, tests, older frontends)
+/// keeps `session-output` events; `true` means the frontend ignores those and
+/// pulls with [`read_session_output`] instead.
+#[derive(Default)]
+struct FrontendTransport {
+    macos: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -1342,6 +1435,7 @@ pub async fn start_session(
             inner: Mutex::new(Inner {
                 buffer: CappedBuffer::new(scrollback_bytes(settings.scrollback_kb)),
                 total_output: 0,
+                pending_pulls: Vec::new(),
                 running: true,
                 exit_code: None,
                 killed: false,
@@ -1438,6 +1532,98 @@ const PTY_COALESCE_READY_DEADLINE: Duration = Duration::from_millis(4);
 /// flushes is no different from today's split across two reads (xterm buffers
 /// partial sequences across `write()` calls).
 const PTY_COALESCE_MAX_BATCH: usize = 256 * 1024;
+
+/// Whether `fd` has data to read within `deadline`, i.e. another `read()`
+/// would return immediately. Returns `true` whenever `poll` returns nonzero,
+/// including `-1`: an error there (EINTR from a signal, `EINVAL`, …) is *not*
+/// "the stream is drained", and treating it as `false` would be harmless for a
+/// flush but would make the next `read()`'s outcome depend on `poll` rather than
+/// on the PTY. `poll(2)` leaves `revents` untouched on error (both Linux and
+/// macOS document this), so we can't read it to refine the answer — "ready, let
+/// the read report" is the safe interpretation, and a genuinely closed/hung-up
+/// fd still reads `Ok(0)`/`EIO` next, ending the session normally.
+/// Push one chunk into a session's pull backlog the way `spawn_reader` does
+/// and return whether the caller should also emit `session-output` events
+/// (only when the frontend hasn't switched to pulls). Kept as the single
+/// push path so tests can exercise the backlog arithmetic without a PTY.
+fn record_output(session: &Session, transport: &FrontendTransport, chunk: &[u8]) -> bool {
+    let mut inner = session.inner.lock();
+    let start = inner.total_output;
+    inner.buffer.push(chunk);
+    inner.total_output += chunk.len() as u64;
+    // Only pull-mode frontends read `pending_pulls`: an event-mode build
+    // (Linux, older frontend) never drains it, so don't retain a copy there.
+    if transport.macos {
+        inner.pending_pulls.push(PendingChunk {
+            start,
+            data: chunk.to_vec(),
+        });
+        inner.trim_pending_pulls();
+    }
+    !transport.macos
+}
+
+/// Read a session's pull backlog from `after` (see [`read_session_output`]).
+/// Split out from the Tauri command so it's testable without a managed
+/// `SessionRegistry` state.
+fn pull_from_session(
+    session: &Session,
+    after: u64,
+    session_seq: Option<u64>,
+) -> SessionOutputChunk {
+    let inner = session.inner.lock();
+    let cursor = inner.total_output;
+    let current = session.session_seq;
+    if let Some(want) = session_seq
+        && want != current
+    {
+        return SessionOutputChunk {
+            session_seq: current,
+            cursor,
+            contiguous: false,
+            data: Vec::new(),
+        };
+    }
+    // The retained backlog's span is `[base, cursor)` — a client whose
+    // `after` is below the oldest retained chunk (or above the session's
+    // current end) cannot be served incrementally and must resync by
+    // attaching. An empty backlog is contiguous only at `after == cursor`.
+    let base = inner
+        .pending_pulls
+        .first()
+        .map(|c| c.start)
+        .unwrap_or(cursor);
+    let tail = inner
+        .pending_pulls
+        .last()
+        .map(|c| c.start + c.data.len() as u64)
+        .unwrap_or(cursor);
+    if after < base || after > cursor || tail < cursor {
+        return SessionOutputChunk {
+            session_seq: current,
+            cursor,
+            contiguous: false,
+            data: Vec::new(),
+        };
+    }
+    let mut data = Vec::new();
+    for chunk in &inner.pending_pulls {
+        let start = chunk.start;
+        let end = start + chunk.data.len() as u64;
+        if end <= after || start >= cursor {
+            continue;
+        }
+        let from = after.saturating_sub(start).min(chunk.data.len() as u64) as usize;
+        let to = (cursor - start).min(chunk.data.len() as u64) as usize;
+        data.extend_from_slice(&chunk.data[from..to]);
+    }
+    SessionOutputChunk {
+        session_seq: current,
+        cursor,
+        contiguous: true,
+        data,
+    }
+}
 
 /// Whether `fd` has data to read within `deadline`, i.e. another `read()`
 /// would return immediately. Returns `true` whenever `poll` returns nonzero,
@@ -1563,16 +1749,23 @@ fn spawn_reader(
                 false
             },
             |chunk| {
-                {
-                    let mut inner = session.inner.lock();
-                    inner.buffer.push(chunk);
-                    inner.total_output += chunk.len() as u64;
-                }
+                let push_events = {
+                    let transport = registry.0.transport.lock();
+                    record_output(&session, &transport, chunk)
+                };
                 // A replaced session no longer emits: its PTY was killed at
                 // the swap, and a final chunk it had already read (or reads
                 // before the kill takes effect) must not reach the frontend
                 // once the replacement owns the id.
-                if is_current_session(&registry, &session.id, session.session_seq) {
+                //
+                // On macOS the frontend pulls this from `pending_pulls` with
+                // `read_session_output` instead of consuming these events:
+                // each `app.emit` is a separate `evaluateJavaScript` on the
+                // main thread, and WKWebView drops/coalesces them when the
+                // thread is busy (a remounted page, layout), leaving random
+                // holes in the stream. The pull is a command reply — one
+                // in-order batch — so nothing is lost.
+                if push_events && is_current_session(&registry, &session.id, session.session_seq) {
                     let _ = app.emit(
                         "session-output",
                         OutputEvent {
@@ -1666,6 +1859,47 @@ fn spawn_reader(
             );
         }
     });
+}
+
+/// Tell the backend how the frontend receives agent output. `macos` (true on
+/// a macOS webview, which needs the pull transport — see
+/// [`Inner::pending_pulls`]) switches `session-output` events off in favour of
+/// `read_session_output`.
+#[tauri::command]
+pub fn set_output_transport(registry: State<SessionRegistry>, macos: bool) -> Result<(), String> {
+    let mut transport = registry.0.transport.lock();
+    if transport.macos != macos {
+        transport.macos = macos;
+        // Nothing was read from the backlog while events drove the UI (or
+        // the switch just went on): start the pull backlog clean rather than
+        // keeping bytes nobody will drain.
+        for session in registry.0.sessions.lock().values() {
+            session.inner.lock().pending_pulls.clear();
+        }
+    }
+    Ok(())
+}
+
+/// Pull everything the session has produced since absolute byte offset
+/// `after` (bytes from the first byte of the session's stream). Reply is the
+/// unread bytes from `after` to the session's current `total_output`; the
+/// caller passes the returned `cursor` back as `after` next time. See
+/// [`Inner::pending_pulls`] for why this exists.
+///
+/// `session_seq` filters: if the caller's `after` belonged to a replaced
+/// spawn, the reply is empty with `contiguous: false` and the caller's new
+/// baseline is `total_output` (the session's current position), so the caller
+/// resyncs by attaching.
+#[tauri::command]
+pub fn read_session_output(
+    registry: State<SessionRegistry>,
+    id: String,
+    after: u64,
+    session_seq: Option<u64>,
+) -> Result<SessionOutputChunk, String> {
+    let sessions = registry.0.sessions.lock();
+    let session = sessions.get(&id).ok_or("session not found")?;
+    Ok(pull_from_session(session, after, session_seq))
 }
 
 #[tauri::command]
@@ -1968,6 +2202,7 @@ mod tests {
             inner: Mutex::new(Inner {
                 buffer: CappedBuffer::new(1024),
                 total_output: 0,
+                pending_pulls: Vec::new(),
                 running: true,
                 exit_code: None,
                 killed: false,
@@ -2766,6 +3001,120 @@ mod tests {
             .insert(old.id.clone(), new.clone());
         assert!(!is_current_session(&registry, &old.id, old.session_seq));
         assert!(is_current_session(&registry, &old.id, new.session_seq));
+    }
+
+    #[test]
+    fn pull_returns_exactly_the_bytes_after_the_offset_in_order() {
+        let session = spawn_test_session("sleep 30");
+        let transport = FrontendTransport { macos: true };
+        for chunk in [b"hel".as_slice(), b"lo ", b"world"] {
+            // Pull mode emits no events (the return value is false).
+            assert!(!record_output(&session, &transport, chunk));
+        }
+        // Offset 0 gets everything; offset 4 picks up mid-chunk.
+        let all = pull_from_session(&session, 0, Some(1));
+        assert!(all.contiguous);
+        assert_eq!(all.cursor, 11);
+        assert_eq!(all.data, b"hello world");
+        let part = pull_from_session(&session, 4, Some(1));
+        assert!(part.contiguous);
+        assert_eq!(part.cursor, 11);
+        assert_eq!(part.data, b"o world");
+        // Caught up: empty, still contiguous.
+        let caught = pull_from_session(&session, 11, Some(1));
+        assert!(caught.contiguous);
+        assert!(caught.data.is_empty());
+        assert_eq!(caught.cursor, 11);
+    }
+
+    #[test]
+    fn pull_reports_a_gap_for_an_offset_outside_the_retained_backlog() {
+        let session = spawn_test_session("sleep 30");
+        let transport = FrontendTransport { macos: true };
+        record_output(&session, &transport, b"abc");
+        // An offset ahead of the session is not contiguous.
+        let ahead = pull_from_session(&session, 99, Some(1));
+        assert!(!ahead.contiguous);
+        // An offset behind the oldest retained chunk (after the prefix was
+        // dropped) is not contiguous either.
+        session.inner.lock().pending_pulls.clear();
+        record_output(&session, &transport, b"def");
+        let behind = pull_from_session(&session, 1, Some(1));
+        assert!(!behind.contiguous);
+        assert_eq!(behind.cursor, 6);
+        // Exactly at the retained base works.
+        let ok = pull_from_session(&session, 3, Some(1));
+        assert!(ok.contiguous);
+        assert_eq!(ok.data, b"def");
+    }
+
+    #[test]
+    fn pull_reports_a_trimmed_prefix_as_non_contiguous() {
+        let session = spawn_test_session("sleep 30");
+        let transport = FrontendTransport { macos: true };
+        // Overshoot the cap so the oldest chunks are dropped, then make sure
+        // an offset inside the dropped range is told to resync — not handed
+        // only the retained tail as if it were contiguous.
+        let chunk = vec![b'a'; 1_000_000];
+        for _ in 0..6 {
+            record_output(&session, &transport, &chunk);
+        }
+        let base = session.inner.lock().pending_pulls.first().unwrap().start;
+        assert!(base > 0, "backlog should have been trimmed");
+        let in_dropped_range = pull_from_session(&session, base - 1, Some(1));
+        assert!(!in_dropped_range.contiguous);
+        assert!(in_dropped_range.data.is_empty());
+        // The retained range itself still flows.
+        let at_base = pull_from_session(&session, base, Some(1));
+        assert!(at_base.contiguous);
+        assert_eq!(at_base.data.len() as u64, at_base.cursor - base);
+    }
+
+    #[test]
+    fn pull_rejects_a_replaced_spawns_sequence_number() {
+        let session = spawn_test_session("sleep 30");
+        let transport = FrontendTransport { macos: true };
+        record_output(&session, &transport, b"hi");
+        let stale = pull_from_session(&session, 0, Some(42));
+        assert!(!stale.contiguous);
+        assert!(stale.data.is_empty());
+        assert_eq!(stale.session_seq, 1);
+    }
+
+    #[test]
+    fn pull_backlog_is_bounded_when_nobody_pulls() {
+        let session = spawn_test_session("sleep 30");
+        let transport = FrontendTransport { macos: true };
+        // Push far more than the cap in uniform chunks.
+        let chunk = vec![b'x'; PULL_BACKLOG_MAX / 8];
+        for _ in 0..24 {
+            record_output(&session, &transport, &chunk);
+        }
+        let inner = session.inner.lock();
+        let total: usize = inner.pending_pulls.iter().map(|c| c.data.len()).sum();
+        assert!(total <= PULL_BACKLOG_MAX, "backlog {total} exceeded cap");
+        assert_eq!(inner.total_output, 24 * chunk.len() as u64);
+        // The newest bytes are intact at the end.
+        let last = inner.pending_pulls.last().unwrap();
+        assert_eq!(
+            last.start + last.data.len() as u64,
+            inner.total_output,
+            "tail offset drifted from total_output"
+        );
+    }
+
+    #[test]
+    fn mac_transport_suppresses_event_emission_and_event_mode_retains_no_backlog() {
+        let session = spawn_test_session("sleep 30");
+        let event_mode = FrontendTransport { macos: false };
+        let pull_mode = FrontendTransport { macos: true };
+        assert!(record_output(&session, &event_mode, b"a"));
+        // Event-mode builds never pull: no copy is kept for them.
+        assert!(session.inner.lock().pending_pulls.is_empty());
+        assert!(!record_output(&session, &pull_mode, b"b"));
+        assert_eq!(session.inner.lock().pending_pulls.len(), 1);
+        // `total_output` still counts everything in both modes.
+        assert_eq!(session.inner.lock().total_output, 2);
     }
 
     #[test]

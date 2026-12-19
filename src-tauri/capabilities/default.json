@@ -79,6 +79,8 @@
     "allow-start-session",
     "allow-attach-session",
     "allow-write-session",
+    "allow-set-output-transport",
+    "allow-read-session-output",
     "allow-resize-session",
     "allow-dump-session-terminal",
     "allow-kill-session",
