@@ -580,6 +580,11 @@ export interface PlatformDefaults {
   /** The `Co-Authored-By` trailer agent commits carry when the co-author
    * trailer setting is on (`corral_core::onboarding::CO_AUTHOR_TRAILER`). */
   co_author_trailer: string;
+  /** Whether the agent terminal pulls PTY output with `read_session_output`
+   * instead of receiving `session-output` events: true on macOS, where
+   * WKWebView drops per-event `evaluateJavaScript` calls while the main
+   * thread is busy. Compile-time fact from Rust. */
+  session_output_pull: boolean;
 }
 
 /** State of the macOS `/usr/local/bin/corral` symlink, from

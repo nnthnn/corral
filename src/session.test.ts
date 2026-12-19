@@ -26,12 +26,18 @@ const dumpSessionTerminal = vi.fn();
 dumpSessionTerminal.mockResolvedValue("/data/corral/terminal-dump.json");
 const writeSession = vi.fn().mockResolvedValue(undefined);
 const resizeSession = vi.fn().mockResolvedValue(undefined);
+const readSessionOutput = vi.fn();
+const setOutputTransport = vi.fn().mockResolvedValue(undefined);
 vi.mock("./lib/tauri", () => ({
   invoke: (cmd: string, ...args: unknown[]) => {
     if (cmd === "attach_session") return attachSession(...args);
     if (cmd === "dump_session_terminal") return dumpSessionTerminal(...args);
     if (cmd === "write_session") return writeSession(...args);
     if (cmd === "resize_session") return resizeSession(...args);
+    if (cmd === "read_session_output") {
+      return readSessionOutput(...args);
+    }
+    if (cmd === "set_output_transport") return setOutputTransport(...args);
     return Promise.resolve();
   },
 }));
@@ -103,6 +109,18 @@ vi.mock("@xterm/addon-webgl", () => ({
   },
 }));
 
+// Managers constructed before `platform_defaults` lands subscribe to the
+// store and switch transports when it arrives; to keep that fire from
+// leaking across tests, the platform facts start out known (event transport)
+// and the pull-transport tests set `useStore.setState({ platform })` while no
+// earlier manager is alive.
+useStore.setState({
+  platform: {
+    cli_link_supported: false,
+    co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+    session_output_pull: false,
+  },
+});
 const { SessionManager } = await import("./session");
 const { readImage, readText, writeText } = await import(
   "@tauri-apps/plugin-clipboard-manager"
@@ -1806,5 +1824,558 @@ describe("SessionManager UTF-8 chunk carry", () => {
     ).toBe(true);
     expect(new TextDecoder().decode(written[0])).toBe("ab");
     expect(new TextDecoder().decode(written[1])).toBe("…cd");
+  });
+});
+
+const PULL_PLATFORM = {
+  cli_link_supported: true,
+  co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+  session_output_pull: true,
+};
+const NO_PULL_PLATFORM = { ...PULL_PLATFORM, session_output_pull: false };
+
+describe("SessionManager pull transport (macOS)", () => {
+  let container: HTMLDivElement;
+  /** Every manager created in a test, so `afterEach` can stop their pull
+   * loops — otherwise an earlier test's loop keeps polling the shared
+   * `readSessionOutput` mock into the next test. */
+  const managers: { closeAll(): void }[] = [];
+  const newManager = (
+    opts: ConstructorParameters<typeof SessionManager>[0],
+  ) => {
+    const mgr = new SessionManager(opts);
+    managers.push({
+      closeAll: () => {
+        for (const id of [
+          "corral/hulling",
+          "corral/unshown",
+          "corral/double",
+        ]) {
+          mgr.closeTerminal(id);
+          mgr.forgetSession(id);
+        }
+        mgr.stopAllPullLoops();
+      },
+    });
+    return mgr;
+  };
+  const b64 = (s: string) =>
+    btoa(String.fromCharCode(...new TextEncoder().encode(s)));
+  const flush = async () => {
+    for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+
+  beforeEach(() => {
+    listeners.clear();
+    attachSession.mockReset();
+    readSessionOutput.mockReset();
+    setOutputTransport.mockClear();
+    FakeTerminal.instances.length = 0;
+    useStore.setState({ sessions: new Map() });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    // The backend's compile-time platform facts are how the frontend learns
+    // to pull (not the user agent): seed the store as `bootstrap()` would.
+    useStore.setState({ platform: PULL_PLATFORM });
+  });
+
+  afterEach(() => {
+    for (const m of managers.splice(0)) m.closeAll();
+    listeners.clear();
+    readSessionOutput.mockReset();
+    useStore.setState({ platform: NO_PULL_PLATFORM, sessions: new Map() });
+  });
+
+  it("tells the backend to switch to pulls and reads output in order from the attach position", async () => {
+    attachSession.mockResolvedValue({
+      info: { session_seq: 1 },
+      buffer: Array.from(new TextEncoder().encode("hi")),
+      total_output: 2,
+    });
+    readSessionOutput
+      .mockResolvedValueOnce({
+        session_seq: 1,
+        cursor: 5,
+        contiguous: true,
+        data: b64("abc"),
+      })
+      .mockResolvedValueOnce({
+        session_seq: 1,
+        cursor: 5,
+        contiguous: true,
+        data: "",
+      });
+
+    const mgr = newManager({ container, fontSize: 13 });
+    await Promise.resolve();
+    expect(setOutputTransport).toHaveBeenCalledWith({ macos: true });
+    await mgr.show("corral/hulling");
+    await flush();
+
+    expect(readSessionOutput).toHaveBeenCalledWith({
+      id: "corral/hulling",
+      after: 2,
+      sessionSeq: 1,
+    });
+    const term = FakeTerminal.instances[0];
+    const liveWrites = term.write.mock.calls
+      .map((c) => [c[0], textOf(c[0])] as const)
+      .filter(([, t]) => !t.includes("reset"));
+    // First write is the attach scrollback ("hi"), then the pulled batch.
+    expect(liveWrites.map(([, t]) => t)).toEqual(["hi", "abc"]);
+  });
+
+  it("ignores session-output events as bytes and only uses them as wake-ups", async () => {
+    attachSession.mockResolvedValue({
+      info: { session_seq: 1 },
+      buffer: [],
+      total_output: 0,
+    });
+    let resolvePull: ((v: unknown) => void) | undefined;
+    readSessionOutput.mockImplementationOnce(
+      () =>
+        new Promise<unknown>((r) => {
+          resolvePull = r;
+        }),
+    );
+    const mgr = newManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    await flush();
+
+    const term = FakeTerminal.instances[0];
+    term.write.mockClear();
+    // A push event must not be written directly on the pull path.
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: b64("xx"),
+    });
+    expect(term.write).not.toHaveBeenCalled();
+
+    resolvePull!({ session_seq: 1, cursor: 0, contiguous: true, data: "" });
+    await flush();
+    expect(term.write).not.toHaveBeenCalled();
+  });
+
+  it("re-attaches when the backend reports a non-contiguous reply", async () => {
+    attachSession
+      .mockResolvedValueOnce({
+        info: { session_seq: 1 },
+        buffer: Array.from(new TextEncoder().encode("old")),
+        total_output: 3,
+      })
+      .mockResolvedValueOnce({
+        info: { session_seq: 1 },
+        buffer: Array.from(new TextEncoder().encode("oldnew")),
+        total_output: 6,
+      });
+    readSessionOutput
+      .mockResolvedValueOnce({
+        session_seq: 1,
+        cursor: 6,
+        contiguous: false,
+        data: "",
+      })
+      .mockResolvedValue({
+        session_seq: 1,
+        cursor: 6,
+        contiguous: true,
+        data: "",
+      });
+
+    const mgr = newManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    await flush();
+
+    expect(attachSession).toHaveBeenCalledTimes(2);
+    expect(readSessionOutput).toHaveBeenLastCalledWith({
+      id: "corral/hulling",
+      after: 6,
+      sessionSeq: 1,
+    });
+  });
+
+  it("re-attaches when the spawn changes underneath the pull loop", async () => {
+    attachSession
+      .mockResolvedValueOnce({
+        info: { session_seq: 1 },
+        buffer: [],
+        total_output: 0,
+      })
+      .mockResolvedValueOnce({
+        info: { session_seq: 2 },
+        buffer: [],
+        total_output: 0,
+      });
+    readSessionOutput.mockResolvedValueOnce({
+      session_seq: 2,
+      cursor: 0,
+      contiguous: false,
+      data: "",
+    });
+    const mgr = newManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    await flush();
+    expect(attachSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("pulls a tracked session even before its terminal is shown", async () => {
+    readSessionOutput
+      .mockResolvedValueOnce({
+        session_seq: 1,
+        cursor: 3,
+        contiguous: true,
+        data: b64("hey"),
+      })
+      .mockResolvedValue({
+        session_seq: 1,
+        cursor: 3,
+        contiguous: true,
+        data: "",
+      });
+    const onOutput = vi.fn();
+    const mgr = newManager({
+      container,
+      fontSize: 13,
+      onOutput,
+    });
+    mgr.trackSession("corral/hulling", 1);
+    await flush();
+
+    expect(onOutput).toHaveBeenCalledWith("corral/hulling");
+    expect(readSessionOutput).toHaveBeenCalledWith({
+      id: "corral/hulling",
+      after: 0,
+      sessionSeq: 1,
+    });
+    // No terminal exists yet, so nothing was written anywhere.
+    expect(FakeTerminal.instances).toHaveLength(0);
+
+    // When the terminal is finally shown it gets the backend's scrollback
+    // and the loop resumes from there rather than replaying the live batch.
+    attachSession.mockResolvedValue({
+      info: { session_seq: 1 },
+      buffer: Array.from(new TextEncoder().encode("hey")),
+      total_output: 3,
+    });
+    readSessionOutput.mockResolvedValue({
+      session_seq: 1,
+      cursor: 3,
+      contiguous: true,
+      data: "",
+    });
+    await mgr.show("corral/hulling");
+    await flush();
+    const term = FakeTerminal.instances[0];
+    expect(term.write.mock.calls.map((c) => textOf(c[0]))).toContain("hey");
+    expect(readSessionOutput).toHaveBeenLastCalledWith({
+      id: "corral/hulling",
+      after: 3,
+      sessionSeq: 1,
+    });
+  });
+
+  it("uses the event transport when the platform facts say not to pull", async () => {
+    useStore.setState({ platform: NO_PULL_PLATFORM });
+    attachSession.mockResolvedValue({ info: {}, buffer: [] });
+    const mgr = newManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    const term = FakeTerminal.instances[0];
+    term.write.mockClear();
+    fire("session-output", { id: "corral/hulling", data: b64("ok") });
+    expect(term.write.mock.calls.map((c) => textOf(c[0]))).toContain("ok");
+    expect(readSessionOutput).not.toHaveBeenCalled();
+  });
+
+  it("a session-output push wakes a sleeping pull loop into pulling again", async () => {
+    readSessionOutput.mockResolvedValue({
+      session_seq: 1,
+      cursor: 0,
+      contiguous: true,
+      data: "",
+    });
+    const mgr = newManager({ container, fontSize: 13 });
+    mgr.trackSession("corral/hulling", 1);
+    await flush();
+    // Let the loop reach its caught-up sleep.
+    await new Promise((r) => setTimeout(r, 20));
+    const before = readSessionOutput.mock.calls.length;
+    expect(before).toBeGreaterThanOrEqual(1);
+    // A push must make it poll again promptly (not wait out the idle timer).
+    fire("session-output", {
+      id: "corral/hulling",
+      session_seq: 1,
+      data: b64("hi"),
+    });
+    await flush();
+    expect(readSessionOutput.mock.calls.length).toBeGreaterThan(before);
+    mgr.forgetSession("corral/hulling");
+  });
+
+  it("stops polling a session the backend no longer knows", async () => {
+    vi.useFakeTimers();
+    try {
+      readSessionOutput.mockReset();
+      readSessionOutput.mockRejectedValue(new Error("session not found"));
+      const mgr = newManager({ container, fontSize: 13 });
+      mgr.trackSession("corral/hulling", 1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readSessionOutput).toHaveBeenCalledTimes(1);
+      // No further attempts on the 250 ms timer either.
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(readSessionOutput).toHaveBeenCalledTimes(1);
+      mgr.forgetSession("corral/hulling");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops an unshown session's pull loop on its exit even when no seq was tracked", async () => {
+    useStore.setState({
+      sessions: new Map([
+        [
+          "corral/hulling",
+          {
+            id: "corral/hulling",
+            project: "corral",
+            feature: "hulling",
+            running: true,
+            exit_code: null,
+            killed: false,
+            waiting: false,
+            last_summary: null,
+            session_seq: 1,
+          },
+        ],
+      ]),
+    });
+    const onExit = vi.fn();
+    attachSession.mockResolvedValue({
+      info: { session_seq: 1 },
+      buffer: [],
+      total_output: 0,
+    });
+    readSessionOutput.mockResolvedValue({
+      session_seq: 1,
+      cursor: 0,
+      contiguous: true,
+      data: "",
+    });
+    const mgr = newManager({ container, fontSize: 13, onExit });
+    // Tracked without a seq (the seq isn't known to the loop) — the store
+    // holds the session as running.
+    mgr.trackSession("corral/hulling");
+    await flush();
+    expect(readSessionOutput).toHaveBeenCalled();
+    readSessionOutput.mockClear();
+    // On exit the loop drains the last batch (the PTY wrote it just before
+    // the exit event, with no push wake-up), then stops once the backend
+    // reports nothing left.
+    readSessionOutput.mockResolvedValue({
+      session_seq: 1,
+      cursor: 0,
+      contiguous: true,
+      data: "",
+    });
+    fire("session-exit", {
+      id: "corral/hulling",
+      session_seq: 1,
+      code: 0,
+      killed: false,
+      resume_failed: false,
+    });
+    expect(onExit).toHaveBeenCalledWith("corral/hulling", 0, false);
+    await flush();
+    expect(readSessionOutput).toHaveBeenCalledTimes(1);
+    const calls = readSessionOutput.mock.calls.length;
+    await new Promise((r) => setTimeout(r, 300));
+    expect(readSessionOutput).toHaveBeenCalledTimes(calls);
+  });
+
+  it("drains the exiting session's last batch to the terminal before stopping", async () => {
+    attachSession.mockResolvedValue({
+      info: { session_seq: 1 },
+      buffer: Array.from(new TextEncoder().encode("hi")),
+      total_output: 2,
+    });
+    readSessionOutput
+      .mockResolvedValue({
+        session_seq: 1,
+        cursor: 2,
+        contiguous: true,
+        data: "",
+      })
+      .mockResolvedValueOnce({
+        session_seq: 1,
+        cursor: 6,
+        contiguous: true,
+        data: b64("bye!"),
+      })
+      .mockResolvedValue({
+        session_seq: 1,
+        cursor: 6,
+        contiguous: true,
+        data: "",
+      });
+    const mgr = newManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    await flush();
+    const term = FakeTerminal.instances[0];
+    term.write.mockClear();
+    // `session-output` events are only wake-ups on the pull path; the exit
+    // event is what tells the loop to drain and stop.
+    readSessionOutput.mockReset();
+    readSessionOutput
+      .mockResolvedValueOnce({
+        session_seq: 1,
+        cursor: 6,
+        contiguous: true,
+        data: b64("bye!"),
+      })
+      .mockResolvedValue({
+        session_seq: 1,
+        cursor: 6,
+        contiguous: true,
+        data: "",
+      });
+    fire("session-exit", {
+      id: "corral/hulling",
+      session_seq: 1,
+      code: 0,
+      killed: false,
+      resume_failed: false,
+    });
+    await flush();
+    expect(term.write.mock.calls.map((c) => textOf(c[0]))).toContain("bye!");
+    const calls = readSessionOutput.mock.calls.length;
+    await new Promise((r) => setTimeout(r, 300));
+    expect(readSessionOutput).toHaveBeenCalledTimes(calls);
+  });
+
+  it("a trackSession re-attach on a shown terminal parks the pull loop until the new baseline is pinned", async () => {
+    attachSession
+      .mockResolvedValueOnce({
+        info: { session_seq: 1 },
+        buffer: Array.from(new TextEncoder().encode("old")),
+        total_output: 3,
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseAttach = () =>
+              resolve({
+                info: { session_seq: 2 },
+                buffer: Array.from(new TextEncoder().encode("new")),
+                total_output: 3,
+              });
+          }),
+      );
+    let releaseAttach: () => void = () => {};
+    readSessionOutput
+      .mockResolvedValueOnce({
+        session_seq: 1,
+        cursor: 3,
+        contiguous: true,
+        data: "",
+      })
+      .mockResolvedValueOnce({
+        session_seq: 1,
+        cursor: 3,
+        contiguous: true,
+        data: b64("old-late"),
+      })
+      .mockResolvedValue({
+        session_seq: 2,
+        cursor: 3,
+        contiguous: true,
+        data: "",
+      });
+    const mgr = newManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    await flush();
+    const term = FakeTerminal.instances[0];
+    term.write.mockClear();
+
+    mgr.trackSession("corral/hulling", 2);
+    await flush();
+    // The re-attach is still waiting on the backend: the pull loop must not
+    // have issued a pull for the new spawn yet (it would race the scrollback
+    // replay and could write the same batch twice).
+    expect(readSessionOutput).toHaveBeenCalledTimes(1);
+    releaseAttach();
+    await flush();
+    // The terminal already shows the previous spawn's screen: the new spawn's
+    // scrollback is not replayed on top of it (same rule as the event path),
+    // and the loop resumes from the pinned baseline rather than the old
+    // offset.
+    expect(term.write).not.toHaveBeenCalled();
+    expect(readSessionOutput).toHaveBeenLastCalledWith({
+      id: "corral/hulling",
+      after: 3,
+      sessionSeq: 2,
+    });
+  });
+
+  it("a re-attach whose new spawn is already ahead of the old offset drains the gap instead of skipping it", async () => {
+    // Spawn 1 got only 3 bytes drawn; spawn 2 has produced 6 by the time its
+    // attach reply arrives. The old offset (3) is below spawn 2's total (6):
+    // the bytes [3, 6) belong to spawn 2 and are unread — they must be pulled
+    // and written, not jumped over by pinning the baseline to 6.
+    attachSession
+      .mockResolvedValueOnce({
+        info: { session_seq: 1 },
+        buffer: Array.from(new TextEncoder().encode("old")),
+        total_output: 3,
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseAttach = () =>
+              resolve({
+                info: { session_seq: 2 },
+                buffer: Array.from(new TextEncoder().encode("NEWNEW")),
+                total_output: 6,
+              });
+          }),
+      );
+    let releaseAttach: () => void = () => {};
+    readSessionOutput
+      .mockResolvedValueOnce({
+        session_seq: 1,
+        cursor: 3,
+        contiguous: true,
+        data: "",
+      })
+      .mockResolvedValueOnce({
+        session_seq: 2,
+        cursor: 6,
+        contiguous: true,
+        data: b64("NEWNEW"),
+      })
+      .mockResolvedValue({
+        session_seq: 2,
+        cursor: 6,
+        contiguous: true,
+        data: "",
+      });
+    const mgr = newManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    await flush();
+    const term = FakeTerminal.instances[0];
+    term.write.mockClear();
+
+    mgr.trackSession("corral/hulling", 2);
+    await flush();
+    releaseAttach();
+    await flush();
+    // The gap [3, 6) of spawn 2 is pulled from the old offset and written;
+    // the loop then settles at the new baseline (6).
+    const written = term.write.mock.calls.map((c) => textOf(c[0])).join("");
+    expect(written).toContain("NEWNEW");
+    expect(readSessionOutput).toHaveBeenLastCalledWith({
+      id: "corral/hulling",
+      after: 6,
+      sessionSeq: 2,
+    });
   });
 });
