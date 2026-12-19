@@ -204,6 +204,13 @@ static CACHE: std::sync::Mutex<Option<(Instant, GithubCapability)>> = std::sync:
 /// Blocking — it may run two short-lived subprocesses — so the app's command
 /// wraps it in `spawn_blocking`; `doctor` already runs off the main thread.
 pub fn probe() -> GithubCapability {
+    // Under test, serialize with tests that swap `$PATH` to run a fake binary:
+    // otherwise a probe can resolve `gh` into a temp shim whose path then
+    // sticks in the cache (diagnostics' report walks it) after the shim is
+    // gone. Lock order is always CACHE then PATH_LOCK (a test holding
+    // PATH_LOCK calls `forget_cache()`, which takes CACHE first).
+    #[cfg(test)]
+    let _path_guard = crate::bin::path_lock();
     let mut cached = CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
     if let Some((at, ref found)) = *cached
         && at.elapsed() < CACHE_TTL

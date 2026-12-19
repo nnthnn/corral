@@ -1398,33 +1398,34 @@ fi
         (dir, log)
     }
 
-    /// Serializes the tests that mutate PATH (set to the fake `gh` shim).
-    #[cfg(unix)]
-    static PATH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     /// Runs `merge_methods` with a fake `gh` first on PATH. `github::run_bounded`
-    /// resolves `gh` through PATH, so the env mutation is held under
-    /// `PATH_LOCK` for the duration of the call. Returns the methods and the
-    /// argv lines `gh` saw.
+    /// resolves `gh` through PATH, so the env mutation is held under the
+    /// process-wide `bin::resolve_executable` lock (`crate::bin::path_lock`)
+    /// for the duration of the call — other tests (e.g. diagnostics' report
+    /// walk, which resolves `gh` via `github::probe`) read PATH too. Returns
+    /// the methods and the argv lines `gh` saw.
     #[cfg(unix)]
     fn run_merge_methods_with_gh(
         pr_view_json: &str,
         graphql_json: &str,
         api_ok: bool,
     ) -> (Vec<MergeMethod>, String) {
-        let _guard = PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::bin::path_lock();
         let (dir, log) = fake_gh(pr_view_json, graphql_json, api_ok);
         let old_path = std::env::var_os("PATH");
         let mut paths = vec![dir.path().to_path_buf()];
         paths.extend(std::env::split_paths(
             old_path.as_deref().unwrap_or_default(),
         ));
-        // SAFETY: PATH_LOCK is held for the whole mutation window, so no
-        // other test in this crate reads PATH concurrently.
+        // SAFETY: the process-wide path lock is held for the whole mutation
+        // window, so no other test reads PATH concurrently.
         unsafe { std::env::set_var("PATH", std::env::join_paths(paths).unwrap()) };
         // `run_bounded` runs `gh` with `dir` as cwd, so it must be a real dir.
         let cwd = tempfile::tempdir().unwrap();
         let result = merge_methods(cwd.path());
+        // Drop any probe cached while the fake `gh` was on PATH before the
+        // path lock is released, so later tests see the real `gh` again.
+        crate::github::forget_cache();
         // SAFETY: same lock as above; restoring the process PATH.
         unsafe {
             match old_path {
