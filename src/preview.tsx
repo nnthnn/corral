@@ -419,6 +419,19 @@ const PR_PREVIEW_CHECKS: CheckRun[] = [
   },
 ];
 
+/** A second worktree for the loading-state preview: a poll-known PR with no
+ * live record and no fetched checks, which is exactly the pane's first render
+ * after the tab opens. Seeded under its own id so it can't clobber the live
+ * PR section's store slice (see `just preview`'s note / DEV-82). */
+const PR_PREVIEW_LOADING_WT: Worktree = {
+  ...PR_PREVIEW_WT,
+  feature: "loading-preview",
+  slug: "loading-preview",
+  branch: "feat/loading-preview",
+  title: "Loading preview",
+  pr_state: PR_PREVIEW_INFO,
+};
+
 useStore.setState({
   prByWtId: new Map([
     [
@@ -505,6 +518,21 @@ function Preview() {
         </p>
         <div className="h-[760px] w-full overflow-hidden rounded-lg border border-border bg-bg">
           <PrPane wt={PR_PREVIEW_WT} active={false} />
+        </div>
+      </section>
+
+      <section className="flex flex-col gap-3 pb-6 mb-6 border-b border-border">
+        <h2 className="text-sm font-semibold text-muted uppercase tracking-wide">
+          PR page — loading placeholders (mock data)
+        </h2>
+        <p className="text-caption text-muted leading-snug">
+          The pane's first render after the tab opens: the poll knows the PR
+          number and state, everything else is still landing from{" "}
+          <code>gh</code>. Seeded under its own worktree id so the live PR
+          section above is unaffected.
+        </p>
+        <div className="h-[760px] w-full overflow-hidden rounded-lg border border-border bg-bg">
+          <PrPane wt={PR_PREVIEW_LOADING_WT} active={false} />
         </div>
       </section>
     </main>

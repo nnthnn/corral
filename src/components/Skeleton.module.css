@@ -1,0 +1,60 @@
+/* Placeholder bars for content still landing from `gh`. They keep the page's
+ * shape steady while it loads, so the swap from placeholder to real text
+ * doesn't move everything underneath it. */
+
+.line {
+  display: block;
+  height: 0.8rem;
+  border-radius: var(--radius-sm);
+  /* A touch brighter than the card surface it sits on, with a soft specular
+   * sweep — flat low-opacity blocks read as "empty box" on this dark theme,
+   * not as "content on its way". */
+  background-color: color-mix(in srgb, var(--color-text) 10%, transparent);
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--color-text) 9%, transparent) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  background-repeat: no-repeat;
+  animation: skeleton-shimmer 1.8s ease-in-out infinite;
+}
+
+/* Inside a `.group` the bars themselves hold still; the group's pulse is the
+ * motion, so a stack of rows breathes together instead of flickering out of
+ * phase. */
+.group {
+  display: block;
+  animation: skeleton-pulse 1.6s ease-in-out infinite;
+}
+.group .line {
+  animation: none;
+}
+
+@keyframes skeleton-shimmer {
+  0% {
+    background-position: 150% 0;
+  }
+  100% {
+    background-position: -50% 0;
+  }
+}
+
+@keyframes skeleton-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* The placeholders still read as placeholders without the motion. */
+@media (prefers-reduced-motion: reduce) {
+  .line,
+  .group {
+    animation: none;
+  }
+}
