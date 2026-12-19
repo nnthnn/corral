@@ -16,6 +16,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { claimFindEscape } from "../lib/find";
 import {
   FALLBACK_MONOSPACE_FONTS,
   firstUninstalledFamily,
@@ -34,6 +35,7 @@ import {
   useSearchQuery,
 } from "../lib/settings-search";
 import { invoke } from "../lib/tauri";
+import { resolveTerminalFontFamily } from "../lib/terminal";
 import { showError, showSuccess } from "../lib/toasts";
 import { useStore } from "../store";
 import type { PlatformDefaults, Settings, SoundChoice } from "../types";
@@ -249,6 +251,319 @@ function splitFieldChildren(children: React.ReactNode): {
   return { controls, hints, notes };
 }
 
+/** The `scrollTop` at which `box` (a list's viewport, in screen coordinates)
+ * shows `row` (also screen coordinates) fully: scroll down by however far the
+ * row's bottom pokes past the box's bottom, or up by however far its top sits
+ * above the box's top, clamped to ≥ 0 (a scroll can't go negative). The
+ * highlight-minimizing move — an already-visible row doesn't move the list. */
+export function scrollTopToReveal(
+  box: { top: number; bottom: number },
+  row: { top: number; bottom: number },
+  current: number,
+): number {
+  let top = current;
+  if (row.bottom > box.bottom) {
+    top += row.bottom - box.bottom;
+  } else if (row.top < box.top) {
+    top -= box.top - row.top;
+  }
+  return Math.max(0, top);
+}
+
+/** A live sample of the terminal font, drawn with the same resolved stack the
+ * terminal gets (so a blank field shows the built-in default, and an
+ * uninstalled family degrades to it the way the terminal does). `size` comes
+ * from the unsaved font-size field, which may briefly be empty or partial
+ * while the user types — fall back to the built-in size until it parses.
+ *
+ * `family` is what's being previewed — the field's current value, or, while
+ * the picker's list is open, whichever installed font the highlight is on, so
+ * arrowing down the list shows each face as you go. `previewing` marks that
+ * the shown family is only a hover preview, not yet chosen (the label says
+ * so, and the sample's accessible name names the font being previewed). */
+function FontPreview({
+  family,
+  size,
+  previewing = false,
+}: {
+  family: string;
+  size: string;
+  previewing?: boolean;
+}) {
+  const resolved = resolveTerminalFontFamily(family);
+  const parsedSize = Number(size);
+  const fontSize =
+    Number.isFinite(parsedSize) && parsedSize >= 8 && parsedSize <= 32
+      ? parsedSize
+      : undefined;
+  const trimmed = family.trim();
+  const label = trimmed || "Default";
+  return (
+    <div className={styles.fontPreview}>
+      <div
+        className={styles.fontPreviewSample}
+        style={{ fontFamily: resolved, fontSize }}
+        role="img"
+        aria-label={`Terminal font preview: ${label}`}
+        aria-live="off"
+      >
+        <div>
+          <span className={styles.fontPreviewPrompt}>❯</span>{" "}
+          <span>corral new checkout-flow</span>
+        </div>
+        <div>
+          <span className={styles.fontPreviewPrompt}>❯</span>{" "}
+          <span>The quick brown fox jumps over 13 lazy dogs</span>
+        </div>
+      </div>
+      <span className={styles.fontPreviewLabel}>
+        Preview · {label}
+        {previewing ? " · not chosen yet" : ""}
+      </span>
+    </div>
+  );
+}
+
+/** A native-look combobox for the terminal font family: a text field for a
+ * custom stack or typo-tolerant pick, with an always-available list of the
+ * installed monospaced families. A `<datalist>` was the obvious choice, but
+ * it draws the popup in the OS layer (untameable, inconsistent per platform)
+ * and gives no hook for "which option is highlighted right now" — and the
+ * whole point here is that arrowing down the list previews each font in the
+ * sample below before it's chosen.
+ *
+ * Follows the command palette's combobox pattern: focus stays in the input;
+ * arrows move a highlight over the options (`aria-activedescendant`), Enter
+ * picks it, Escape closes the list (leaving the typed text as it was). The
+ * caller owns the previewed family: `onPreview(family)` fires with the
+ * highlighted option's family while the list is open and with `null` when it
+ * closes without a pick. */
+function FontFamilyPicker({
+  value,
+  onChange,
+  onPreview,
+  families,
+  ariaLabel,
+}: {
+  value: string;
+  onChange: (family: string) => void;
+  onPreview: (family: string | null) => void;
+  families: string[];
+  ariaLabel: string;
+}) {
+  const listId = useId();
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const listRef = useRef<HTMLDivElement>(null);
+  // The list opens on click/focus and stays open as the pointer leaves the
+  // input (so options are reachable), closing when focus really leaves the
+  // whole picker (blur whose `relatedTarget` is outside — checking the
+  // picker, not the input, since clicking an option keeps focus in the input
+  // via `preventDefault` on mousedown and the option click lands before any
+  // blur anyway).
+  const rootRef = useRef<HTMLDivElement>(null);
+  // Typed characters open the list, but a pick (which also changes `value`)
+  // must not immediately re-open it.
+  const skipOpenOnType = useRef(false);
+  // While typing, narrow the options to those matching what's been typed.
+  // A value that exactly equals one of the options (after picking or arrowing)
+  // counts as "not filtering" so the whole list stays reachable.
+  const needle = value.trim().toLowerCase();
+  const exact = families.some((f) => f.toLowerCase() === needle);
+  const options =
+    needle && !exact
+      ? families.filter((f) => f.toLowerCase().includes(needle))
+      : families;
+
+  // Clamp the highlight for display when a family disappears from the list
+  // under the cursor (filtering, a font list landing), mirroring the palette.
+  const active = Math.min(activeIndex, options.length - 1);
+
+  // While the option list is open it owns Escape: the app-wide Escape handler
+  // (`useGlobalShortcuts`) listens on `document`, which fires before React's
+  // synthetic `onKeyDown`, so a `stopPropagation()` here can't stop it and
+  // Escape would also close Settings and discard the draft. Claim Escape for
+  // as long as the list is up (the same mechanism the File tab's find bar
+  // uses); pressing Escape then closes only this list.
+  useEffect(() => {
+    if (!open) return;
+    return claimFindEscape();
+  }, [open]);
+
+  // Keep the highlighted option inside the list's own scroll box. Done by
+  // adjusting the list's `scrollTop` directly rather than `scrollIntoView`:
+  // the popup is absolutely positioned inside `#settings-pane`, so
+  // `scrollIntoView` would also scroll the settings page itself (jumping the
+  // whole form when arrowing through a long font list), while here only the
+  // list moves — and the highlighted row is always brought fully into view.
+  // The row is addressed by its option id (the same one the combobox's
+  // `aria-activedescendant` points at) rather than a `[data-active]` query:
+  // that query can read whatever attribute the DOM had before the commit,
+  // measuring the previous row when the highlight moves.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `options` is the list the highlight indexes into; a new one (a font list landing, a filter narrowing) must re-check visibility too.
+  useEffect(() => {
+    if (!open || active < 0) return;
+    const list = listRef.current;
+    const row = list?.querySelector(`#${CSS.escape(`${listId}-${active}`)}`);
+    if (!list || !row) return;
+    const listRect = list.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const top = scrollTopToReveal(listRect, rowRect, list.scrollTop);
+    if (top !== list.scrollTop) list.scrollTop = top;
+  }, [open, active, options]);
+
+  function closeList() {
+    setOpen(false);
+    onPreview(null);
+    setActiveIndex(-1);
+  }
+
+  function pick(family: string) {
+    skipOpenOnType.current = true;
+    onChange(family);
+    closeList();
+  }
+
+  function move(to: number) {
+    if (options.length === 0) return;
+    const next = Math.max(0, Math.min(to, options.length - 1));
+    setActiveIndex(next);
+    onPreview(options[next]);
+  }
+
+  function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) {
+        setOpen(true);
+        // Open on the current pick when the field holds one of the options,
+        // else at the first (ArrowDown) / last (ArrowUp) entry.
+        const current = options.findIndex(
+          (f) => f.toLowerCase() === value.trim().toLowerCase(),
+        );
+        const target =
+          current >= 0
+            ? current
+            : e.key === "ArrowDown"
+              ? 0
+              : options.length - 1;
+        if (options[target] !== undefined) {
+          setActiveIndex(target);
+          onPreview(options[target]);
+        }
+      } else {
+        move(active + (e.key === "ArrowDown" ? 1 : -1));
+      }
+    } else if (e.key === "Enter") {
+      if (open && active >= 0 && options[active] !== undefined) {
+        // Picking the highlighted option confirms it in place; it isn't the
+        // form's submit press.
+        e.preventDefault();
+        pick(options[active]);
+      } else if (open) {
+        // Nothing highlighted (just clicked open, or typed a custom family):
+        // close the list and let the key go on to submit the form like Enter
+        // in every other Settings field.
+        closeList();
+      }
+    } else if (e.key === "Escape") {
+      if (open) {
+        // Close the list only. The app-wide Escape handler is guarded
+        // separately (`claimFindEscape`) — a React synthetic `stopPropagation`
+        // runs after the native `document` listener and can't stop it.
+        e.preventDefault();
+        closeList();
+      }
+    } else if (e.key === "Tab") {
+      closeList();
+    }
+  }
+
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: the input handles keyboard and pointer interaction; the wrapper only listens for focus leaving the picker
+    <div
+      ref={rootRef}
+      className={styles.fontPicker}
+      onBlur={(e) => {
+        // Focus leaving the input (and not moving to something else inside
+        // the picker) closes the list and drops the preview.
+        const next = e.relatedTarget as Node | null;
+        if (!next || !rootRef.current?.contains(next)) closeList();
+      }}
+    >
+      <input
+        type="text"
+        role="combobox"
+        aria-expanded={open}
+        aria-controls={listId}
+        aria-autocomplete="list"
+        aria-activedescendant={
+          open && active >= 0 && options[active] !== undefined
+            ? `${listId}-${active}`
+            : undefined
+        }
+        aria-label={ariaLabel}
+        autoComplete="off"
+        spellCheck={false}
+        placeholder="Default monospace"
+        value={value}
+        onChange={(e) => {
+          if (skipOpenOnType.current) {
+            skipOpenOnType.current = false;
+          } else {
+            setOpen(true);
+          }
+          setActiveIndex(-1);
+          onPreview(null);
+          onChange(e.target.value);
+        }}
+        onClick={() => setOpen(true)}
+        onKeyDown={onKeyDown}
+      />
+      {open && options.length > 0 && (
+        <div
+          ref={listRef}
+          id={listId}
+          role="listbox"
+          aria-label="Installed monospaced fonts"
+          className={styles.fontPickerList}
+        >
+          {options.map((family, i) => {
+            const isActive = i === active;
+            return (
+              // biome-ignore lint/a11y/useKeyWithClickEvents: keyboard use goes through the combobox input (arrows, Enter), which keeps focus; options are never focused, so a key handler here would never fire.
+              // biome-ignore lint/a11y/useFocusableInteractive: in the combobox pattern options are reached by the input's aria-activedescendant, never focused; making them focusable would let focus leave the input.
+              <div
+                key={family}
+                id={`${listId}-${i}`}
+                role="option"
+                aria-selected={isActive}
+                data-active={isActive}
+                className={clsx(
+                  styles.fontPickerOption,
+                  isActive && styles.fontPickerOptionActive,
+                )}
+                // Keep focus in the input, where the keyboard works, and
+                // show the font under the pointer in the preview.
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => {
+                  setActiveIndex(i);
+                  onPreview(family);
+                }}
+                onClick={() => pick(family)}
+              >
+                <span style={{ fontFamily: resolveTerminalFontFamily(family) }}>
+                  {family}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Whether a `label` element is one of the `label.checkbox-row` rows. */
 function isCheckboxRow(child: React.ReactElement): boolean {
   const className = (child.props as { className?: unknown }).className;
@@ -329,6 +644,13 @@ function wrapControl(
   );
   const tag = first ? (first.type as string) : "";
   if (!["input", "select", "textarea"].includes(tag)) {
+    return <>{children}</>;
+  }
+  // A control that already names itself (a custom combobox carrying its own
+  // `aria-label`, like the terminal font picker) is left alone — the hidden
+  // name span is only for a plain first host control.
+  const props = first?.props ?? {};
+  if ("aria-labelledby" in props || "aria-label" in props) {
     return <>{children}</>;
   }
   const name = id;
@@ -416,6 +738,12 @@ export function SettingsForm() {
   );
   const [fontSize, setFontSize] = useState(String(initial.terminal_font_size));
   const [fontFamily, setFontFamily] = useState(initial.terminal_font_family);
+  // The family the font-picker list is highlighting right now (null when the
+  // list is closed or nothing is highlighted) — the preview shows it without
+  // committing it to `fontFamily` until it's picked.
+  const [fontPreviewFamily, setFontPreviewFamily] = useState<string | null>(
+    null,
+  );
   // Installed monospaced families, fetched once per mount (the backend caches
   // the actual scan). Starts as the fallback list so the picker is usable
   // immediately and in tests.
@@ -1141,17 +1469,18 @@ export function SettingsForm() {
                     )
                   }
                 >
-                  <input
-                    list="terminal-font-family-list"
-                    placeholder="Default monospace"
-                    value={fontFamily}
-                    onChange={(e) => setFontFamily(e.target.value)}
+                  <FontPreview
+                    family={fontPreviewFamily ?? fontFamily}
+                    size={fontSize}
+                    previewing={fontPreviewFamily !== null}
                   />
-                  <datalist id="terminal-font-family-list">
-                    {terminalFonts.families.map((family) => (
-                      <option key={family} value={family} />
-                    ))}
-                  </datalist>
+                  <FontFamilyPicker
+                    value={fontFamily}
+                    onChange={setFontFamily}
+                    onPreview={setFontPreviewFamily}
+                    families={terminalFonts.families}
+                    ariaLabel="Terminal font"
+                  />
                   <p className="hint">Blank uses the built-in monospace.</p>
                 </SettingsField>
                 {/* Terminal and diff sizes are one concern (text size), so they

@@ -127,7 +127,7 @@ export function Home() {
                 <button
                   key={item.id}
                   type="button"
-                  className="flex min-w-0 flex-col rounded-md border border-border bg-surface px-3 py-2.5 text-left hover:bg-surface-2"
+                  className="flex min-w-0 cursor-pointer flex-col rounded-md border border-border bg-surface px-3 py-2.5 text-left hover:bg-surface-2"
                   onClick={() => selectWorktree(item.id)}
                 >
                   <span className="truncate text-label text-muted">
@@ -188,7 +188,7 @@ function ItemRow({
   return (
     <button
       type="button"
-      className="flex w-full items-center gap-3 border-t border-border px-3.5 py-2 text-left hover:bg-surface-2"
+      className="flex w-full cursor-pointer items-center gap-3 border-t border-border px-3.5 py-2 text-left hover:bg-surface-2"
       onClick={() => selectWorktree(item.id)}
     >
       <span className="flex w-5.5 flex-none justify-center">{mark}</span>

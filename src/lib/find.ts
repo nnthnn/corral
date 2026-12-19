@@ -58,26 +58,30 @@ export function matchLabel(count: number, index: number): string {
 }
 
 // ----- Escape ownership -----
-// The find bar and the app-wide Escape handler (`useGlobalShortcuts`) are both
-// listening for the same key, and React's synthetic `onKeyDown` runs at the
-// React root *after* a native `document` listener has already fired — so
-// `stopPropagation()` inside the bar cannot stop the app handler from closing
-// the File tab out from under an open find session. Instead the bar declares
-// that it owns Escape while it's mounted, and `handleEscape` checks that.
+// A surface that handles Escape itself (the File tab's find bar, the Settings
+// font picker's option list) and the app-wide Escape handler
+// (`useGlobalShortcuts`) are both listening for the same key, and React's
+// synthetic `onKeyDown` runs at the React root *after* a native `document`
+// listener has already fired — so `stopPropagation()` inside the surface
+// cannot stop the app handler from closing the tab/settings behind it.
+// Instead the surface claims Escape while it is open, and `handleEscape`
+// checks that.
 let escapeOwner: symbol | null = null;
 
-/** Claim Escape. Returns a function that releases it — a single token, not a
- * boolean, so a second claim can't be released early by the first owner
- * unmounting. */
+/** Claim Escape for a surface that handles it itself (the find bar, the font
+ * picker's open list). Returns a function that releases it — a single token,
+ * not a boolean, so a second claim can't be released early by the first owner
+ * closing. */
 export function claimFindEscape(): () => void {
-  const token = Symbol("find-escape");
+  const token = Symbol("escape-owner");
   escapeOwner = token;
   return () => {
     if (escapeOwner === token) escapeOwner = null;
   };
 }
 
-/** Whether an open find bar is currently handling Escape itself. */
+/** Whether an open surface (the find bar, the font picker's list) is
+ * currently handling Escape itself. */
 export function findOwnsEscape(): boolean {
   return escapeOwner !== null;
 }
