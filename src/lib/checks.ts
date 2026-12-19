@@ -11,9 +11,10 @@ import type {
 import { wtId } from "../utils";
 import { sendToAgent } from "./agent-chat";
 import { loadAll } from "./data";
+import { clearPaneError, reportPaneError } from "./pane-errors";
 import { errorText, syncPr, syncPrTracked } from "./pr";
 import { invoke } from "./tauri";
-import { showError, showSuccess } from "./toasts";
+import { showSuccess } from "./toasts";
 
 /** In-flight `fetchPrChecks` per worktree: the polling hook and the PR pane's
  * auto-retry can both ask for the same worktree's checks at once, and they
@@ -330,6 +331,8 @@ export async function mergePr(
   const mergingPrIds = new Set(useStore.getState().mergingPrIds);
   mergingPrIds.add(id);
   useStore.setState({ mergingPrIds });
+  // A fresh try supersedes the last failure shown under Merge.
+  clearPaneError("changes", id);
   try {
     const result: MergePrResult = await invoke("merge_pr", {
       project: wt.project,
@@ -339,14 +342,20 @@ export async function mergePr(
     if (result.outcome === "merged") {
       showSuccess({ title: "Merged the PR on GitHub", subject: id });
     } else {
-      showError({
+      // GitHub answered no, with its reason (checks failing, a review
+      // required). Merging again won't help until that changes, so no retry.
+      reportPaneError("changes", id, {
         title: "GitHub didn't merge the PR",
         detail: result.reason,
-        subject: id,
       });
     }
   } catch (err) {
-    showError({ title: "Couldn't merge the PR", subject: id, output: err });
+    reportPaneError("changes", id, {
+      title: "Couldn't merge the PR",
+      output: err,
+      retry: "merge",
+      target: method,
+    });
   } finally {
     await syncPrTracked(wt, { force: true });
     const stillMerging = new Set(useStore.getState().mergingPrIds);
@@ -366,14 +375,15 @@ export async function markPrReady(wt: Worktree): Promise<void> {
   const markingPrReadyIds = new Set(useStore.getState().markingPrReadyIds);
   markingPrReadyIds.add(id);
   useStore.setState({ markingPrReadyIds });
+  clearPaneError("pr", id);
   try {
     await invoke("mark_pr_ready", { project: wt.project, feature: wt.feature });
     showSuccess({ title: "PR marked ready for review", subject: id });
   } catch (err) {
-    showError({
+    reportPaneError("pr", id, {
       title: "Couldn't mark the PR ready",
-      subject: id,
       output: err,
+      retry: "ready",
     });
   } finally {
     await syncPrTracked(wt, { force: true });
@@ -395,6 +405,8 @@ export async function addCheckToChat(
   wt: Worktree,
   check: CheckRun,
 ): Promise<void> {
+  const id = wtId(wt);
+  clearPaneError("pr", id);
   try {
     const log: string = await invoke("check_log", {
       project: wt.project,
@@ -409,12 +421,14 @@ export async function addCheckToChat(
       : `Check "${check.name}" failed on this branch. Here's the failing job's log:\n\n${log}\n\nPlease diagnose and fix.`;
     await sendToAgent(wt, prompt);
   } catch (err) {
-    showError({
+    // The pane maps the retry to this check by its URL (`target`), so the
+    // button never holds on to a check object the list has since replaced.
+    reportPaneError("pr", id, {
       title: "Couldn't fetch the failing log",
       detail: `For ${check.name}. GitHub may be slow; try again.`,
-      subject: wtId(wt),
       output: err,
-      action: { label: "Try again", run: () => void addCheckToChat(wt, check) },
+      retry: "checkLog",
+      target: check.url,
     });
   }
 }

@@ -14,6 +14,7 @@ import {
   forgetChecksState,
   forgetMergeMethods,
   getMergeMethods,
+  markPrReady,
   mergeMethodsOrAll,
   mergePr,
   moveChecksState,
@@ -482,6 +483,98 @@ describe("mergePr", () => {
     vi.mocked(invoke).mockResolvedValue(null);
     await expect(mergePr(wt, "merge")).resolves.toBeUndefined();
     expect(useStore.getState().mergingPrIds.has("corral/hulling")).toBe(false);
+  });
+});
+
+describe("PR action failures, shown in their pane", () => {
+  const inView = () =>
+    useStore.setState({
+      selectedId: "corral/hulling",
+      activeTab: "pr",
+      settings: { ...useStore.getState().settings, changes_collapsed: false },
+    });
+  const paneErrors = () => useStore.getState().paneErrors.get("corral/hulling");
+
+  it("puts a failed merge under Merge, with a retry for the same method", async () => {
+    inView();
+    vi.mocked(invoke).mockRejectedValueOnce("gh: network down");
+    vi.mocked(invoke).mockResolvedValue(null);
+    await mergePr(wt, "squash");
+    expect(paneErrors()?.changes).toEqual({
+      kind: "error",
+      title: "Couldn't merge the PR",
+      output: "gh: network down",
+      retry: "merge",
+      target: "squash",
+    });
+    // On screen, so no toast on top of it.
+    expect(useStore.getState().toasts).toEqual([]);
+  });
+
+  it("shows GitHub's refusal with its reason and no retry", async () => {
+    inView();
+    const refused: MergePrResult = {
+      outcome: "rejected",
+      reason: "Required checks are failing",
+    };
+    vi.mocked(invoke).mockResolvedValueOnce(refused);
+    vi.mocked(invoke).mockResolvedValue(null);
+    await mergePr(wt, "merge");
+    expect(paneErrors()?.changes).toEqual({
+      kind: "error",
+      title: "GitHub didn't merge the PR",
+      detail: "Required checks are failing",
+    });
+  });
+
+  it("clears the last failure when merging again", async () => {
+    inView();
+    vi.mocked(invoke).mockRejectedValueOnce("down");
+    vi.mocked(invoke).mockResolvedValue(null);
+    await mergePr(wt, "merge");
+    expect(paneErrors()?.changes).toBeDefined();
+    vi.mocked(invoke).mockResolvedValueOnce({ outcome: "merged" });
+    await mergePr(wt, "merge");
+    expect(paneErrors()?.changes).toBeUndefined();
+  });
+
+  it("toasts a failed merge started with the Changes pane collapsed, with a way to it", async () => {
+    useStore.setState({
+      selectedId: "corral/hulling",
+      settings: { ...useStore.getState().settings, changes_collapsed: true },
+    });
+    vi.mocked(invoke).mockRejectedValueOnce("down");
+    vi.mocked(invoke).mockResolvedValue(null);
+    await mergePr(wt, "merge");
+    const [toast] = useStore.getState().toasts;
+    expect(toast).toMatchObject({
+      title: "Couldn't merge the PR",
+      subject: "corral/hulling",
+    });
+    expect(toast.action?.label).toBe("Show Changes");
+  });
+
+  it("puts a failed Ready for review in the PR pane", async () => {
+    inView();
+    vi.mocked(invoke).mockRejectedValueOnce("gh: 502");
+    vi.mocked(invoke).mockResolvedValue(null);
+    await markPrReady(wt);
+    expect(paneErrors()?.pr).toMatchObject({
+      title: "Couldn't mark the PR ready",
+      retry: "ready",
+    });
+    expect(useStore.getState().toasts).toEqual([]);
+  });
+
+  it("puts a failed log fetch in the PR pane, naming the check by URL", async () => {
+    inView();
+    vi.mocked(invoke).mockRejectedValueOnce("gh: timeout");
+    await addCheckToChat(wt, failCheck);
+    expect(paneErrors()?.pr).toMatchObject({
+      title: "Couldn't fetch the failing log",
+      retry: "checkLog",
+      target: failCheck.url,
+    });
   });
 });
 

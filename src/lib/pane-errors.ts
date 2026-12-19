@@ -5,6 +5,7 @@ import {
   useStore,
 } from "../store";
 import { selectWorktree } from "./actions";
+import { toggleSetting } from "./settings";
 import { errorText, showError, showWarning } from "./toasts";
 
 export interface PaneErrorInput {
@@ -15,14 +16,42 @@ export interface PaneErrorInput {
   output?: unknown;
   retry?: PaneRetry;
   command?: string;
+  target?: string;
 }
 
-const PANE_LABEL: Record<ErrorPane, string> = { run: "Run", setup: "Setup" };
+const PANE_LABEL: Record<ErrorPane, string> = {
+  run: "Run",
+  setup: "Setup",
+  pr: "PR",
+  changes: "Changes",
+};
 
-/** Report a Run or Setup failure where it happened: in that pane, which
- * shows it until dismissed or retried. If the pane isn't on screen (another
- * tab or worktree, or the command palette's Stop run from elsewhere), also
- * toast it, with a button that goes to the pane. */
+/** Whether `pane` of worktree `id` is on screen: it's selected, and the
+ * pane's tab is showing (Run, Setup, PR), or for Changes, the right-hand
+ * pane isn't collapsed. */
+function paneInView(pane: ErrorPane, id: string): boolean {
+  const s = useStore.getState();
+  if (s.selectedId !== id) return false;
+  if (pane === "changes") return !s.settings.changes_collapsed;
+  return s.activeTab === pane;
+}
+
+/** Bring `pane` of worktree `id` on screen: the toast's way back. */
+function showPane(pane: ErrorPane, id: string): void {
+  selectWorktree(id);
+  if (pane === "changes") {
+    if (useStore.getState().settings.changes_collapsed)
+      toggleSetting("changes_collapsed", false);
+  } else {
+    useStore.setState({ activeTab: pane });
+  }
+}
+
+/** Report a failure where it happened: in that pane, which shows it until
+ * dismissed or retried. If the pane isn't on screen (another tab or
+ * worktree, the Changes pane collapsed, or an action started from the
+ * command palette or hover card), also toast it, with a button that goes to
+ * the pane. */
 export function reportPaneError(
   pane: ErrorPane,
   id: string,
@@ -33,13 +62,13 @@ export function reportPaneError(
   if (input.output !== undefined) error.output = errorText(input.output);
   if (input.retry) error.retry = input.retry;
   if (input.command) error.command = input.command;
+  if (input.target) error.target = input.target;
   useStore.setState((s) => {
     const paneErrors = new Map(s.paneErrors);
     paneErrors.set(id, { ...paneErrors.get(id), [pane]: error });
     return { paneErrors };
   });
-  const s = useStore.getState();
-  if (s.selectedId === id && s.activeTab === pane) return;
+  if (paneInView(pane, id)) return;
   const toast = error.kind === "warning" ? showWarning : showError;
   toast({
     title: error.title,
@@ -48,10 +77,7 @@ export function reportPaneError(
     output: error.output,
     action: {
       label: `Show ${PANE_LABEL[pane]}`,
-      run: () => {
-        selectWorktree(id);
-        useStore.setState({ activeTab: pane });
-      },
+      run: () => showPane(pane, id),
     },
   });
 }

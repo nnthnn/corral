@@ -185,6 +185,61 @@ beforeEach(() => {
   vi.mocked(checks.markPrReady).mockReset().mockResolvedValue(undefined);
 });
 
+describe("PrPane failures", () => {
+  // The shared fixtures reuse one URL; this check needs its own.
+  const failing = { ...failCheck, url: "https://x/failing" };
+  const report = (error: object) =>
+    useStore.setState({
+      paneErrors: new Map([["corral/hulling", { pr: error as never }]]),
+    });
+
+  it("retries a failed log fetch for the same check, by URL", () => {
+    useStore.setState({
+      checksByWtId: new Map([["corral/hulling", [passCheck, failing]]]),
+    });
+    report({
+      kind: "error",
+      title: "Couldn't fetch the failing log",
+      retry: "checkLog",
+      target: failing.url,
+    });
+    render(<PrPane wt={wt} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Couldn't fetch the failing log",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(checks.addCheckToChat).toHaveBeenCalledWith(wt, failing);
+  });
+
+  it("offers no retry once that check has left the list", () => {
+    useStore.setState({
+      checksByWtId: new Map([["corral/hulling", [passCheck]]]),
+    });
+    report({
+      kind: "error",
+      title: "Couldn't fetch the failing log",
+      retry: "checkLog",
+      target: failing.url,
+    });
+    render(<PrPane wt={wt} />);
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("retries Ready for review, and dismisses", () => {
+    report({
+      kind: "error",
+      title: "Couldn't mark the PR ready",
+      retry: "ready",
+    });
+    render(<PrPane wt={wt} />);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(checks.markPrReady).toHaveBeenCalledWith(wt);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(useStore.getState().paneErrors.has("corral/hulling")).toBe(false);
+  });
+});
+
 describe("PrPane", () => {
   it("fetches PR details and checks on mount", () => {
     render(<PrPane wt={wt} />);

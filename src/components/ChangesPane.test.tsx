@@ -38,6 +38,50 @@ beforeEach(() => {
 });
 
 describe("ChangesPane", () => {
+  describe("Merge failures", () => {
+    const report = (error: object) =>
+      useStore.setState({
+        worktrees: [wt],
+        selectedId: "corral/hulling",
+        paneErrors: new Map([["corral/hulling", { changes: error as never }]]),
+      });
+
+    it("shows a failed merge under the buttons, and merges again the same way", async () => {
+      report({
+        kind: "error",
+        title: "Couldn't merge the PR",
+        retry: "merge",
+        target: "squash",
+      });
+      vi.mocked(invoke).mockResolvedValue(null);
+      render(<ChangesPane />);
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Couldn't merge the PR",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Merge again" }));
+      await vi.waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("merge_pr", {
+          project: "corral",
+          feature: "hulling",
+          method: "squash",
+        }),
+      );
+    });
+
+    it("gives GitHub's refusal its reason and no retry", () => {
+      report({
+        kind: "error",
+        title: "GitHub didn't merge the PR",
+        detail: "Required checks are failing",
+      });
+      render(<ChangesPane />);
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "GitHub didn't merge the PR · Required checks are failing",
+      );
+      expect(screen.queryByRole("button", { name: "Merge again" })).toBeNull();
+    });
+  });
+
   describe("Code review action", () => {
     const workWt: Worktree = {
       ...wt,

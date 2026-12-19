@@ -17,20 +17,23 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { revertFile } from "../lib/changes";
 import { buildChangeTree, type ChangeNode } from "../lib/changeTree";
+import { mergePr } from "../lib/checks";
 import { openFileView } from "../lib/diff";
 import { loadDir } from "../lib/files";
+import { clearPaneError } from "../lib/pane-errors";
 import { resolvePr } from "../lib/pr";
 import { askAgentToReview, findingCount } from "../lib/review";
 import { toggleSetting } from "../lib/settings";
 import { showError } from "../lib/toasts";
 import { currentWt, useStore } from "../store";
-import type { ChangedFile, Worktree } from "../types";
+import type { ChangedFile, MergeMethodName, Worktree } from "../types";
 import { basename, isMergeComplete, wtId } from "../utils";
 import { Button } from "./Button";
 import { ChangeStat } from "./ChangeStatusBadges";
 import { CopyPathMenu } from "./CopyPathMenu";
 import { FileTree } from "./FileTree";
 import { useMergeButtonContent } from "./MergeButton";
+import { PaneErrorBanner } from "./PaneError";
 import { PathLabel } from "./PathLabel";
 import { RebaseButton } from "./RebaseButton";
 import { ResizeHandle } from "./ResizeHandle";
@@ -274,6 +277,9 @@ export function ChangesPane() {
   }
   const changes = useStore((s) => s.changes);
   const changesCollapsed = useStore((s) => s.settings.changes_collapsed);
+  const paneError = useStore((s) =>
+    worktreeId ? s.paneErrors.get(worktreeId)?.changes : undefined,
+  );
   const panelTab = useStore((s) => s.changesPanelTab);
   const fileTab = useStore((s) => s.fileTab);
   /** Known PR for this worktree, if the backend poll has fetched one — the
@@ -652,6 +658,21 @@ export function ChangesPane() {
       >
         {wt && <ChangesHeaderActions wt={wt} base={base} />}
       </header>
+      {wt && paneError && (
+        // Under the buttons it came from. A refusal from GitHub (checks
+        // failing, a review required) has no retry: merging again won't
+        // help until its reason changes.
+        <PaneErrorBanner
+          error={paneError}
+          onRetry={
+            paneError.retry === "merge" && paneError.target
+              ? () => void mergePr(wt, paneError.target as MergeMethodName)
+              : undefined
+          }
+          retryLabel="Merge again"
+          onDismiss={() => clearPaneError("changes", wtId(wt))}
+        />
+      )}
       {/* Underlined tabs, the center pane's `.tab` look, so the two tab
           rows read as one system. */}
       <nav
