@@ -326,23 +326,52 @@ impl Session {
         let result = {
             let mut child = self.child.lock();
             if matches!(child.try_wait(), Ok(Some(_))) {
-                // Already exited on its own; let the reader thread's own
-                // resume_failed detection (and its opencode2 marker sweep)
-                // run untouched.
-                return Ok(());
+                // Already exited on its own; leave `killed` clear so the
+                // reader thread's `resume_failed` detection still sees a
+                // natural exit. The marker sweep still runs below — the
+                // reader thread would normally do it in its exit tail, but
+                // this call can beat it there, and if the session is then
+                // closed (`close_session`/`Drop`) before the tail runs, the
+                // sweep would otherwise be skipped entirely.
+                Ok(())
+            } else {
+                self.inner.lock().killed = true;
+                child.kill()
             }
-            self.inner.lock().killed = true;
-            child.kill()
         };
-        // Only reached when the primary `child` was still alive and got
-        // killed above. For Opencode2 sessions, killing the TUI's node shim
-        // does *not* kill the detached `serve --stdio` it spawned (that
-        // process is designed to survive its parent), so sweep it up here;
-        // the already-exited path above is covered by the reader thread's
-        // own sweep on natural exit.
+        // For Opencode2 sessions, killing the TUI's node shim does *not*
+        // kill the detached `serve --stdio` it spawned (that process is
+        // designed to survive its parent), so sweep it up here regardless of
+        // whether the primary child was alive or had already exited.
         self.sweep_opencode2_markers();
         result
     }
+}
+
+/// [`Session::kill`] without the SIGHUP grace period on the paired
+/// `opencode serve` — for the app-exit path, where the process is about to
+/// `exit()` and can't wait out portable_pty's graceful-kill polling (up to
+/// ~200 ms per session, sequentially on the main thread), nor depend on
+/// `SIGHUP` being honoured by a child that may have inherited `SIG_IGN`.
+/// SIGKILL is immediate and cannot be ignored. The PTY child and the
+/// Opencode2 marker sweep still go through the normal `kill()` path.
+fn kill_for_exit(session: &Session) -> std::io::Result<()> {
+    // The paired server: immediate SIGKILL on Unix, no SIGHUP grace wait.
+    // On non-Unix (unsupported platform) `Session::kill`'s portable_pty
+    // `kill()` still handles it below.
+    #[cfg(unix)]
+    if let Some(server) = &session.opencode_server {
+        let child = server.lock();
+        if let Some(pid) = child.process_id() {
+            // SAFETY: `kill(2)` with a pid from a live handle and SIGKILL;
+            // a process that already died between the lookup and the call is
+            // simply ESRCH, which we ignore.
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+    }
+    session.kill()
 }
 
 impl Drop for Session {
@@ -469,6 +498,35 @@ impl SessionRegistry {
             })
             .filter_map(|(id, session)| session.kill().ok().map(|()| id.clone()))
             .collect()
+    }
+
+    /// Stop every registered session — PTY child, paired `opencode serve`,
+    /// and the Opencode2 marker sweep — called on a clean app exit (normal
+    /// quit / last window closed) so no agent process outlives Corral.
+    /// Best-effort; a kill failure is logged and skipped. The registry's
+    /// sessions are cloned out first so the kill runs without the map lock
+    /// held. Returns how many still-running sessions were killed (a session
+    /// whose child had already exited on its own isn't counted).
+    pub fn kill_all(&self) -> usize {
+        let sessions: Vec<(String, Arc<Session>)> = self
+            .0
+            .sessions
+            .lock()
+            .iter()
+            .map(|(id, session)| (id.clone(), session.clone()))
+            .collect();
+        let mut killed = 0;
+        for (id, session) in sessions {
+            let was_running = session.inner.lock().running;
+            match kill_for_exit(session.as_ref()) {
+                // The marker sweep still needs to run even for a session
+                // whose child had exited on its own, but that isn't a kill.
+                Ok(()) if was_running => killed += 1,
+                Ok(()) => {}
+                Err(e) => tracing::warn!("kill_all: failed to kill session {id}: {e}"),
+            }
+        }
+        killed
     }
 }
 
@@ -2560,6 +2618,73 @@ mod tests {
         let registry = SessionRegistry::default();
         // Must not panic just because there's nothing to kill.
         kill_session_best_effort_session(&registry, "no/such-session");
+    }
+
+    /// Clean exit must stop every registered session — the PTY child and
+    /// its paired `opencode serve` — not just leave them orphaned to
+    /// launchd. Before `kill_all` existed, `RunEvent::Exit` never touched
+    /// `SessionRegistry`, so quitting Corral left a `serve` + TUI behind
+    /// for every session that had been started.
+    #[test]
+    fn kill_all_stops_every_registered_session_and_its_server() {
+        let registry = SessionRegistry::default();
+        // `sleep 30`, not the helper's default `exit 0` child: a child that
+        // already exited would make `kill()` take the natural-exit branch
+        // and leave `killed` clear, which is the right behavior but not
+        // what this test is pinning.
+        let a = Arc::new(spawn_test_session_with_opencode_server(
+            "sleep 30",
+            Some("sleep 30"),
+        ));
+        let b = Arc::new(spawn_test_session_with_opencode_server(
+            "sleep 30",
+            Some("sleep 30"),
+        ));
+        let a_server = a
+            .opencode_server
+            .as_ref()
+            .unwrap()
+            .lock()
+            .process_id()
+            .unwrap();
+        let b_server = b
+            .opencode_server
+            .as_ref()
+            .unwrap()
+            .lock()
+            .process_id()
+            .unwrap();
+        registry
+            .0
+            .sessions
+            .lock()
+            .insert("proj/a".to_string(), a.clone());
+        registry
+            .0
+            .sessions
+            .lock()
+            .insert("proj/b".to_string(), b.clone());
+
+        assert_eq!(registry.kill_all(), 2);
+        assert!(a.inner.lock().killed);
+        assert!(b.inner.lock().killed);
+        for pid in [a_server, b_server] {
+            for _ in 0..200 {
+                if !process_alive(pid) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                !process_alive(pid),
+                "opencode_server {pid} outlived kill_all"
+            );
+        }
+    }
+
+    #[test]
+    fn kill_all_on_an_empty_registry_is_a_noop() {
+        assert_eq!(SessionRegistry::default().kill_all(), 0);
     }
 
     #[test]

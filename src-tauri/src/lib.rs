@@ -440,11 +440,25 @@ pub fn run() {
             // A hard crash/SIGKILL is covered separately by `PR_SET_PDEATHSIG`
             // in `caffeinate::spawn_inhibit` — the kernel kills the inhibitor
             // itself in that case, so this handler only needs the clean path.
+            // Note: this is the *clean quit* path (normal quit / last window
+            // closed). A hard kill (SIGTERM/SIGKILL, crash) bypasses it, so
+            // agents can still be orphaned to launchd in that case.
             if let tauri::RunEvent::Exit = event {
                 // Close any open corral browser windows first: their page
                 // webviews hold remote content and must not outlive the
                 // process that owns them.
                 browser_host::shutdown_all(app_handle);
+                // Stop every registered agent session (PTY child, paired
+                // `opencode serve`, and the Opencode2 marker sweep) so no
+                // agent process is orphaned to launchd when Corral quits.
+                // Tauri does not drop managed state on exit, so `Session`'s
+                // `Drop` backstop never runs on the quit path.
+                let killed = app_handle
+                    .state::<commands::session::SessionRegistry>()
+                    .kill_all();
+                if killed > 0 {
+                    tracing::info!("exit: stopped {killed} session(s)");
+                }
                 app_handle
                     .state::<corral_core::caffeinate::InhibitGuard>()
                     .sync(false);
