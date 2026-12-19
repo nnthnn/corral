@@ -887,9 +887,11 @@ describe("PrPane", () => {
       ]),
     });
     render(<PrPane wt={wt} />);
-    // Details are in, but this render's `pr_checks` hasn't resolved.
+    // Details are in, but this render's `pr_checks` hasn't resolved: the
+    // verdict is a placeholder (a skeleton), never a claim of "Ready".
     expect(screen.queryByText("Ready to merge")).not.toBeInTheDocument();
-    expect(screen.getByText("Loading checks…")).toBeInTheDocument();
+    expect(screen.queryByText("Loading checks…")).not.toBeInTheDocument();
+    expect(document.querySelector('[aria-busy="true"]')).toBeInTheDocument();
   });
 
   it("re-offers to fetch details that belong to a previously open PR", async () => {
@@ -920,13 +922,14 @@ describe("PrPane", () => {
     );
     const { unmount } = render(<PrPane wt={wt} />);
     expect(screen.queryByText("old title for PR 6")).not.toBeInTheDocument();
-    // "Loading…" is the pane asking GitHub again, which is the whole point:
-    // the record names this PR with its mark, so `prDetailsMissing` says
-    // nothing is owed, but `resolvePr` withholds halves that name different
-    // PRs, and the refresh in flight is what will replace them.
-    expect(screen.getByRole("heading", { level: 2 }).textContent).toContain(
-      "Loading…",
-    );
+    // The pane is asking GitHub again, which is the whole point: the record
+    // names this PR with its mark, so `prDetailsMissing` says nothing is
+    // owed, but `resolvePr` withholds halves that name different PRs, and
+    // the refresh in flight is what will replace them. The title slot is a
+    // placeholder until then — never the withheld title, and not "Loading…".
+    const header = screen.getByRole("heading", { level: 2 });
+    expect(header.textContent).not.toContain("Loading…");
+    expect(header.querySelector('[aria-hidden="true"]')).not.toBeNull();
     expect(pr.syncPr).toHaveBeenCalledWith(wt, { force: false });
     settle({ info: PR_INFO, details: true, stored: true, wantDetails: true });
     unmount();
@@ -1719,6 +1722,9 @@ describe("PrPane", () => {
   });
 
   it("shows a joined status-only refresh as waiting, not failed, until the poll gives up", async () => {
+    // The loading state is a set of placeholders (not a "Loading…" caption),
+    // so the way to tell it from the failure state is that no failure caption
+    // or error banner is up while the fetch is still outstanding.
     // `syncPr(wt, { force: false })` joins an identical sync already in
     // flight, which on first activation is often the status-only read
     // `selectWorktree` just started. That answer has no details to show and
@@ -1742,8 +1748,11 @@ describe("PrPane", () => {
     // The pane's own refresh is the writer here; its answer is the
     // status-only one that a `selectWorktree` read would have produced.
     expect(
-      screen.getByText(/Loading the description and comments/),
-    ).toBeInTheDocument();
+      screen.queryByText(/Loading the description and comments/),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't load/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument();
+    expect(document.querySelector('[aria-busy="true"]')).toBeInTheDocument();
     settle({ info: PR_INFO, details: false, stored: true, wantDetails: false });
     unmount();
   });
@@ -1784,11 +1793,11 @@ describe("PrPane", () => {
     ).toContain("Couldn't load");
   });
 
-  it("keeps saying Loading while a writer holds the record, even with a park on it", () => {
+  it("keeps showing placeholders while a writer holds the record, even with a park on it", () => {
     // A pane refresh, a manual Refresh or a post-mutation re-read runs while
     // an older park may still name this version. The writer is the newest fact,
-    // so the pane must keep waiting rather than flash "Couldn't load" over a
-    // fetch that is in flight.
+    // so the pane must keep waiting (placeholders up) rather than flash
+    // "Couldn't load" over a fetch that is in flight.
     useStore.setState({
       prByWtId: new Map([
         ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
@@ -1798,8 +1807,10 @@ describe("PrPane", () => {
     });
     render(<PrPane wt={wt} />);
     expect(
-      screen.getByText(/Loading the description and comments/),
-    ).toBeInTheDocument();
+      screen.queryByText(/Loading the description and comments/),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't load/)).not.toBeInTheDocument();
+    expect(document.querySelector('[aria-busy="true"]')).toBeInTheDocument();
   });
 
   it("clears the error banner once a later refresh succeeds", async () => {
@@ -2062,28 +2073,17 @@ describe("PrPane loading vs failed vs none", () => {
   });
 
   it("keeps the Checks column while the first fetch is still in flight", () => {
-    // Before `gh pr checks` answers there is no count to show, only
-    // "Loading…" — the column's own spinner is the signal that this is "not
-    // fetched yet" rather than "no CI configured". Dropping the column until
-    // the fetch lands made it pop in on first open.
+    // Before `gh pr checks` answers there is no count to show, so the column
+    // sits on a placeholder value — the signal that this is "not fetched yet"
+    // rather than "no CI configured". Dropping the column until the fetch
+    // lands made it pop in on first open.
     useStore.setState({
       prByWtId: new Map([
         [
           "corral/hulling",
           {
             read: {
-              info: {
-                number: 1,
-
-                url: "https://x/pr/1",
-
-                state: "open",
-
-                is_draft: false,
-                version: null,
-                review_decision: "",
-              },
-
+              info: PR_INFO,
               details,
             },
           },
@@ -2092,22 +2092,20 @@ describe("PrPane loading vs failed vs none", () => {
     });
     vi.mocked(pr.syncPr).mockReturnValue(new Promise<PrSyncResult>(() => {}));
     render(<PrPane wt={wt} />);
-    expect(screen.getByRole("button", { name: "Checks" })).toBeInTheDocument();
-    // The header's own "Loading checks…" verdict, not the column's detail.
-    expect(screen.getByText("Loading checks…")).toBeInTheDocument();
-
-    // Expanding the column must not claim "No checks reported yet." from a
-    // list no fetch has answered for — that's a verdict about the repo's CI
-    // made from nothing.
-    fireEvent.click(screen.getByRole("button", { name: "Checks" }));
-    expect(
-      screen.queryByText("No checks reported yet."),
-    ).not.toBeInTheDocument();
+    const checksColumn = screen.getByRole("button", { name: "Checks" });
+    expect(checksColumn).toBeInTheDocument();
+    // A placeholder value, not "Loading checks…": the verdict card's own
+    // skeleton (no verdict text yet) is what says the fetch is still out.
+    expect(checksColumn.textContent).toBe("Checks");
+    expect(checksColumn.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    expect(screen.queryByText("Loading checks…")).not.toBeInTheDocument();
+    // With nothing to expand yet, the column isn't a toggle.
+    expect(checksColumn).toBeDisabled();
   });
 
   it("says nothing about CI from a Checks list no fetch has answered for", () => {
     // A live PR whose `pr_checks` fetch is still in flight: the column exists
-    // (so it can't pop in later), but the expanded list must wait, not claim
+    // (so it can't pop in later) with a placeholder value, and nothing claims
     // the repo has no CI.
     useStore.setState({
       prByWtId: new Map([
@@ -2116,11 +2114,25 @@ describe("PrPane loading vs failed vs none", () => {
     });
     vi.mocked(pr.syncPr).mockReturnValue(new Promise<PrSyncResult>(() => {}));
     render(<PrPane wt={wt} />);
-    fireEvent.click(screen.getByRole("button", { name: "Checks" }));
-    expect(screen.getByText("Loading checks…")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Checks" })).toBeDisabled();
     expect(
       screen.queryByText("No checks reported yet."),
     ).not.toBeInTheDocument();
+    expect(screen.queryByText("Loading checks…")).not.toBeInTheDocument();
+  });
+
+  it("doesn't offer to expand the Checks column before its fetch settles", () => {
+    // The column's value is a placeholder while the fetch is out, so it can't
+    // be expanded: there is nothing to list yet.
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: { info: PR_INFO, details } }],
+      ]),
+    });
+    vi.mocked(pr.syncPr).mockReturnValue(new Promise<PrSyncResult>(() => {}));
+    render(<PrPane wt={wt} />);
+    expect(screen.getByRole("button", { name: "Checks" })).toBeDisabled();
+    expect(screen.queryByRole("region", { name: "Check runs" })).toBeNull();
   });
 
   it("says No checks reported yet only once the fetch has settled empty", () => {
@@ -2211,12 +2223,13 @@ describe("PrPane loading vs failed vs none", () => {
     });
     render(<PrPane wt={wt} />);
     // The verdict is rendered, and it's the status's, not a blank from the
-    // empty details placeholder.
+    // empty details placeholder. A `REVIEW_REQUIRED` verdict is an honest
+    // answer before the details land, so the banner isn't a skeleton.
     expect(screen.getByText("Approval required")).toBeInTheDocument();
     expect(screen.queryByText("Ready to merge")).not.toBeInTheDocument();
   });
 
-  it("says the comment count is loading, not 0 comments, before details land", async () => {
+  it("shows a placeholder comment count, not 0 comments, before details land", async () => {
     // A status that arrives with no details: the record knows the PR exists
     // (`info` set, `details: null`) and the refresh is still in flight — the
     // latter is the store's writer flag, which the pane can only see once its
@@ -2236,7 +2249,8 @@ describe("PrPane loading vs failed vs none", () => {
     await act(async () => {});
 
     const commentsColumn = screen.getByRole("button", { name: "Comments" });
-    expect(commentsColumn.textContent).toContain("Loading…");
+    expect(commentsColumn.textContent).toBe("Comments");
+    expect(commentsColumn.querySelector('[aria-hidden="true"]')).not.toBeNull();
     expect(commentsColumn.textContent).not.toContain("0 comments");
     expect(screen.queryByText("No comments yet.")).not.toBeInTheDocument();
     expect(screen.queryByText("0 comments")).not.toBeInTheDocument();
@@ -2245,6 +2259,184 @@ describe("PrPane loading vs failed vs none", () => {
     // Unmounted before the in-flight refresh can record its outcome: leaving
     // it to land is React state on a component that's already gone.
     unmount();
+  });
+
+  it("reserves all three verdict columns while the details load, so the grid doesn't reflow", () => {
+    // The PR's status is known from the coarse poll, its details and checks
+    // are still out: Checks, Reviews and Comments each get a column with a
+    // placeholder value, so the grid is already three columns wide when the
+    // real numbers arrive.
+    useStore.setState({ prByWtId: new Map() });
+    vi.mocked(pr.syncPr).mockReturnValue(new Promise<PrSyncResult>(() => {}));
+    render(
+      <PrPane
+        wt={{
+          ...wt,
+          pr_state: {
+            number: 9,
+            url: "https://x/pr/9",
+            state: "open",
+            is_draft: false,
+            version: null,
+            review_decision: "",
+          },
+        }}
+      />,
+    );
+    const checks = screen.getByRole("button", { name: "Checks" });
+    const reviews = screen.getByRole("button", { name: "Reviews" });
+    const comments = screen.getByRole("button", { name: "Comments" });
+    for (const column of [checks, reviews]) {
+      expect(column).toBeDisabled();
+      expect(column.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    }
+    // Comments has its placeholder count, and stays a link down to the
+    // timeline (which is itself a skeleton at this point).
+    expect(comments.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    expect(comments).not.toBeDisabled();
+    const grid = comments.parentElement;
+    expect(grid?.className).toContain("sm:grid-cols-3");
+    // No "Loading…" text anywhere: the placeholders are the loading signal.
+    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+  });
+
+  it("keeps the verdict a skeleton until something has answered it", () => {
+    // A poll-known PR with no live record yet: the coarse poll hasn't reported
+    // any checks, and the review decision is the status's (empty here), so
+    // there is no honest verdict to state. The verdict card's icon and two
+    // lines are placeholders until the live fetch lands.
+    vi.mocked(pr.syncPr).mockReturnValue(new Promise<PrSyncResult>(() => {}));
+    render(
+      <PrPane
+        wt={{
+          ...wt,
+          pr_state: {
+            number: 9,
+            url: "https://x/pr/9",
+            state: "open",
+            is_draft: false,
+            version: null,
+            review_decision: "",
+          },
+        }}
+      />,
+    );
+    expect(screen.queryByText("Approval required")).not.toBeInTheDocument();
+    expect(screen.queryByText("Ready to merge")).not.toBeInTheDocument();
+    expect(screen.queryByText("Open pull request")).not.toBeInTheDocument();
+    expect(document.querySelector('[aria-busy="true"]')).toBeInTheDocument();
+  });
+
+  it("replaces the description and timeline with placeholders while the details load", () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
+      ]),
+    });
+    vi.mocked(pr.syncPr).mockReturnValue(new Promise<PrSyncResult>(() => {}));
+    render(<PrPane wt={wt} />);
+    expect(
+      screen.queryByText(/Loading the description/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Loading the description and comments/),
+    ).not.toBeInTheDocument();
+    // The verdict card, the description card and the timeline each carry
+    // placeholder lines (the card by `aria-busy`, and skeleton bars inside the
+    // description and timeline sections).
+    expect(document.querySelector('[aria-busy="true"]')).toBeInTheDocument();
+    const timeline = screen.getByRole("region", { name: "Timeline" });
+    expect(
+      timeline.querySelectorAll('[aria-hidden="true"]').length,
+    ).toBeGreaterThan(0);
+    // No "No activity yet." — nothing is known about the timeline yet.
+    expect(screen.queryByText("No activity yet.")).not.toBeInTheDocument();
+  });
+
+  it("states the fallback verdict, not a forever skeleton, once the details fetch failed", async () => {
+    // A poll-known PR whose details fetch has failed: the checks are unknown
+    // and the status-only record carries no review verdict either, but
+    // `detailsState` says nothing more is coming (the poll parked its retry).
+    // The banner must state how to recover instead of sitting on a skeleton.
+    useStore.setState({
+      prByWtId: new Map([
+        [
+          "corral/hulling",
+          { read: statusOnlyRead({ ...PR_INFO, review_decision: "" }) },
+        ],
+      ]),
+      prDetailsParked: new Set(["corral/hulling\u00007:open:ready"]),
+    });
+    vi.mocked(pr.syncPr).mockResolvedValueOnce({
+      info: PR_INFO,
+      details: false,
+      stored: true,
+      wantDetails: false,
+    });
+    render(<PrPane wt={wt} />);
+    expect(
+      await screen.findByText(
+        /Check runs are up to date; the title, description and review status couldn't be loaded/,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Open pull request")).toBeInTheDocument();
+    expect(document.querySelector('[aria-busy="true"]')).toBeNull();
+  });
+
+  it("doesn't keep a worktree's open check list across a switch", () => {
+    // `checksOpen` is component-local and PrPane stays mounted across a
+    // worktree switch. The list was open on the first worktree; switching to
+    // one whose checks haven't been fetched must not show an open list (and
+    // certainly not the old worktree's rows) under the disabled column.
+    const other: Worktree = {
+      ...wt,
+      feature: "threshing",
+      slug: "threshing",
+      branch: "feat/threshing",
+      path: "/path-2",
+      // Poll-known open PR, so the Checks column is drawn while its own
+      // fetch hasn't answered.
+      pr_state: PR_INFO,
+    };
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: { info: PR_INFO, details } }],
+      ]),
+      checksByWtId: new Map([["corral/hulling", [passCheck, failCheck]]]),
+      fetchedChecksIds: new Set(["corral/hulling"]),
+    });
+    vi.mocked(pr.syncPr).mockReturnValue(new Promise<PrSyncResult>(() => {}));
+    const { rerender } = render(<PrPane wt={wt} />);
+    fireEvent.click(screen.getByRole("button", { name: "Checks" }));
+    expect(
+      screen.getByRole("region", { name: "Check runs" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("build")).toBeInTheDocument();
+
+    rerender(<PrPane wt={other} />);
+    expect(screen.getByRole("button", { name: "Checks" })).toBeDisabled();
+    expect(screen.queryByRole("region", { name: "Check runs" })).toBeNull();
+    expect(screen.queryByText("build")).not.toBeInTheDocument();
+  });
+
+  it("puts the loading placeholders away once the details and checks land", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(PR_INFO) }],
+      ]),
+    });
+    syncStores(PR_INFO, details);
+    render(<PrPane wt={wt} />);
+    await vi.waitFor(() =>
+      expect(screen.getByText("Add feature")).toBeInTheDocument(),
+    );
+    // Real values in the columns now, and no placeholder anywhere.
+    expect(screen.getByRole("button", { name: "Comments" }).textContent).toBe(
+      "Comments1",
+    );
+    expect(screen.getByRole("button", { name: "Reviews" })).not.toBeDisabled();
+    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+    expect(document.querySelector('[aria-busy="true"]')).toBeNull();
   });
 
   it("draws no verdict columns for a merged PR — its outcome card replaces them", async () => {

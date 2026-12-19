@@ -58,6 +58,7 @@ import { MarkdownPreview } from "./MarkdownPreview";
 import { PaneErrorBanner } from "./PaneError";
 import styles from "./PrPane.module.css";
 import { PrStatusBadge } from "./PrStatusBadge";
+import { SkeletonGroup, SkeletonLine } from "./Skeleton";
 import { Tooltip } from "./Tooltip";
 
 /** "Nothing known about this PR's checks yet" — distinct from a fetched,
@@ -651,6 +652,71 @@ function timelineKey(item: TimelineItem): string {
   }
 }
 
+/** Fixed placeholder widths for the details-driven sections of the pane. They
+ * are layout scaffolding — the slot's height matches the real content, so the
+ * swap to the loaded pane doesn't shift everything under it. */
+const DESCRIPTION_LINES = ["96%", "88%", "72%", "80%", "54%"];
+const TIMELINE_LINES = [
+  ["90%", "64%"],
+  ["84%", "58%"],
+  ["92%", "70%"],
+];
+/** One row of placeholder text on the timeline. The key is the first line's
+ * width (unique within `TIMELINE_LINES`), so the rows never need array
+ * indices. */
+function TimelineSkeletonRow({
+  first,
+  second,
+}: {
+  first: string;
+  second: string;
+}) {
+  return (
+    <li className="flex items-start gap-3">
+      <span className="block size-6 shrink-0 rounded-md border border-border bg-bg" />
+      <div className="flex min-w-0 flex-1 flex-col gap-2 pt-1">
+        <SkeletonLine width={first} />
+        <SkeletonLine width={second} />
+      </div>
+    </li>
+  );
+}
+
+/** The description card while the PR's details are still being read. Same
+ * frame as `DescriptionCard` (border, radius, padding, max height) so the
+ * card doesn't jump when its markdown lands. */
+function DescriptionSkeleton() {
+  return (
+    <div
+      aria-busy="true"
+      className="flex max-h-[25vh] flex-col gap-3 overflow-hidden rounded-md border border-border bg-surface px-4 py-3"
+    >
+      {DESCRIPTION_LINES.map((width) => (
+        <SkeletonLine key={width} width={width} />
+      ))}
+    </div>
+  );
+}
+
+/** The timeline while the details are still on their way: a few rows along
+ * the rail (marker, a line of text, a shorter line under it). Matches the
+ * timeline's gap and marker size, so the real entries land in place. */
+function TimelineSkeleton() {
+  return (
+    <div className="relative">
+      <span
+        aria-hidden
+        className="absolute top-3 bottom-3 left-[11px] w-0.5 bg-border"
+      />
+      <ol aria-hidden className="relative flex flex-col gap-4">
+        {TIMELINE_LINES.map(([first, second]) => (
+          <TimelineSkeletonRow key={first} first={first} second={second} />
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 /** The heading's "#70 [open]" tail. One unbreakable run, so a long title
  * wraps the number and badge to the next line together instead of leaving the
  * badge alone (and indented by its margin) on a line of its own. The space
@@ -675,14 +741,23 @@ function StatButton({
   icon,
   ariaLabel,
   expanded,
+  disabled = false,
   onClick,
 }: {
   label: string;
-  value: string;
+  /** A string once known, or a placeholder while the value is still on its
+   * way. */
+  value: ReactNode;
   tone?: Tone | "text";
-  icon: ReactNode;
+  /** Omitted while there's nothing sensible for the affordance to say (the
+   * Checks column's chevron only appears once a check list is known). */
+  icon?: ReactNode;
   ariaLabel: string;
   expanded?: boolean;
+  /** While a column's value is a placeholder there is nothing to expand, so
+   * the button doesn't claim to be expandable (or toggle a section whose
+   * content is the same placeholder). */
+  disabled?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -690,8 +765,9 @@ function StatButton({
       type="button"
       aria-label={ariaLabel}
       aria-expanded={expanded}
+      disabled={disabled}
       onClick={onClick}
-      className="flex min-w-0 items-center gap-2 bg-transparent px-4 py-2.5 text-left text-base text-inherit [font:inherit] hover:bg-surface-2/50"
+      className="flex min-w-0 items-center gap-2 bg-transparent px-4 py-2.5 text-left text-base text-inherit [font:inherit] hover:bg-surface-2/50 disabled:cursor-default disabled:hover:bg-transparent"
     >
       <span className="shrink-0 text-muted">{label}</span>
       <span
@@ -702,7 +778,9 @@ function StatButton({
       >
         {value}
       </span>
-      <span className="ml-auto shrink-0 text-muted">{icon}</span>
+      {icon !== undefined && (
+        <span className="ml-auto shrink-0 text-muted">{icon}</span>
+      )}
     </button>
   );
 }
@@ -1111,21 +1189,20 @@ export function PrPane({
     : "";
 
   // Why there's no details card or comment list, in place of one — `null`
-  // when there is nothing to say (nothing heard yet, a confirmed "no PR", or
-  // a settled "nothing" answer). `failed` names the recovery (Refresh, `gh`
-  // auth); `fetching` is a fetch still on its way. A merged/closed PR owes
-  // its history exactly like an open one, so its loading and failure states
-  // read the same.
+  // when there is nothing to say (nothing heard yet, a confirmed "no PR", a
+  // settled "nothing" answer, or a fetch still on its way). The failure names
+  // the recovery (Refresh, `gh` auth); the fetching state is represented by
+  // the pane's skeletons (title, verdict, description, timeline) rather than
+  // a sentence saying what's coming. A merged/closed PR owes its history
+  // exactly like an open one, so its loading and failure states read the
+  // same.
   const detailsCaption =
     detailsState === "failed"
       ? `Couldn't load the description and comments.${refreshErrorDetail ? ` (${refreshErrorDetail})` : ""} Check your connection and \`gh\` auth, then use Refresh.`
-      : detailsState === "fetching"
-        ? "Loading the description and comments…"
-        : null;
-  // The description's own, shorter line for the same two states — "and
+      : null;
+  // The description's own, shorter line for the same failure — "and
   // comments" belongs beside the comment list, not under an empty body.
-  const descriptionCaption =
-    detailsState === "failed" ? detailsCaption : "Loading the description…";
+  const descriptionCaption = detailsCaption;
   // "Couldn't refresh" in the banner only when something on screen is stale or
   // in doubt: a PR to show whose status or details failed to arrive, or a
   // `pr_checks` failure. A failure with nothing heard of yet is the normal
@@ -1180,6 +1257,13 @@ export function PrPane({
   // implies a live list, which is settled-or-running either way.
   const checksKnown =
     !usePolled || livePendingOnly || checksFetched || !!polledChecks;
+  // The expanded checks list is only a real list once a check summary is
+  // known. `checksOpen` is component-local and survives a worktree switch
+  // (PrPane stays mounted), so a list left open on one worktree would
+  // otherwise meet the next worktree's still-unknown checks — disabled
+  // column, placeholder rows. Gate the section on the known state as well as
+  // the toggle, so an open toggle can't outrun `checksKnown`.
+  const checksListOpen = checksOpen && checksKnown;
   const checksSummary: ChecksSummary = usePolled
     ? polled
     : livePendingOnly
@@ -1198,9 +1282,10 @@ export function PrPane({
     checksSummary.total - checksSummary.pending - checksSummary.failed,
   );
   const failedCount = checksSummary.failed;
-  const checksColumn = !checksKnown
-    ? "Loading…"
-    : checksSummary.total === 0
+  // The value a known check summary shows; while nothing is known the column
+  // draws a placeholder bar instead (never "Loading…" text).
+  const checksColumn =
+    checksSummary.total === 0
       ? "No checks"
       : `${passedCount}/${checksSummary.total} passed`;
   // The stat's colour, from the same numbers it shows: red for any failure,
@@ -1238,10 +1323,6 @@ export function PrPane({
     checksSummary.failed === 0 &&
     prInfo?.state !== "merged" &&
     prInfo?.state !== "closed";
-  // Whether the column's detail is still guesswork: nothing known yet, or a
-  // live list that only has in-flight runs (its "0/1 passed" is true but
-  // reads like a settled count).
-  const checksLoading = !checksKnown || livePendingOnly;
   const comments = details?.comments ?? [];
   // Reviews arrive oldest-first, so writing in order leaves each reviewer's
   // latest state in the map — GitHub shows one row per reviewer, not one per
@@ -1311,11 +1392,6 @@ export function PrPane({
     headline = "Checks in progress";
     subtitle = "Some checks are still running.";
     tone = "warning";
-  } else if (!checksKnown) {
-    // No check data from either source yet — `refresh()` is still in flight.
-    headline = "Loading checks…";
-    subtitle = "Fetching this pull request's check runs from GitHub.";
-    tone = "muted";
   } else if (approved) {
     headline = checksSummary.total > 0 ? "All checks have passed" : "Approved";
     subtitle =
@@ -1383,6 +1459,12 @@ export function PrPane({
         ? "warning"
         : "muted";
 
+  // A merged or closed PR is read-only history: the outcome card replaces
+  // the verdict banner (no Checks/Reviews/Comments verdict columns, which
+  // describe what is still actionable), and the timeline below is the
+  // history, expanded on demand.
+  const settled = !!prInfo && !isLivePr(prInfo);
+
   // When GitHub requires no review, an empty "Approvals: Not required" column
   // is just noise — show Checks + Comments instead. Reviews submitted without
   // a required-review policy (e.g. an approving review on a repo that doesn't
@@ -1390,16 +1472,25 @@ export function PrPane({
   const showApprovals = reviewDecision !== "" || reviewers.size > 0;
 
   // Whether to draw a Checks column. `checksKnown` is the honest evidence for
-  // a *count* ("3/3 passed"), but before any fetch answers the column can
-  // still say "Loading…" — which is what its spinner and `checksLoading` are
-  // for, and what the header's own "Loading checks…" verdict refers to.
-  // Drawing nothing until a fetch lands made the column pop in on first open
-  // (and hid it entirely for a repo with no CI, whose fetch is empty but
-  // settled). Only a merged/closed PR loses the column, since nothing
-  // refetches its checks and nothing there is actionable. The expanded list
-  // below says "Loading checks…" rather than "No checks reported yet." until
-  // `checksKnown`, or an unfetched list would claim the repo has no CI.
+  // a *count* ("3/3 passed"), but before any fetch answers the column draws a
+  // placeholder value and isn't expandable — the verdict card above is still
+  // a skeleton too. Drawing nothing until a fetch lands made the column pop
+  // in on first open (and hid it entirely for a repo with no CI, whose fetch
+  // is empty but settled). Only a merged/closed PR loses the column, since
+  // nothing refetches its checks and nothing there is actionable. If the
+  // checks column is expanded and its fetch somehow hasn't answered yet, the
+  // list below is placeholder rows rather than "No checks reported yet.", or
+  // an unfetched list would claim the repo has no CI.
   const showChecks = checksKnown || (!!prInfo && isLivePr(prInfo));
+  // Whether the third column (whichever of these it is) is still a
+  // placeholder rather than a value. Used for the grid's column count so
+  // every column the PR could have is reserved while its value is on the way.
+  const showCommentsPlaceholder = !details && detailsState === "fetching";
+  // The Reviews column's placeholder: for the same span — while the details
+  // are on their way — the column the PR could have is drawn, so the grid is
+  // already three columns wide when the review verdict lands. `showApprovals`
+  // turns the real column on once a verdict exists.
+  const showReviewsPlaceholder = showCommentsPlaceholder;
 
   const threads = details?.review_threads ?? [];
   // Every issue comment / review body counts once, and every message in a
@@ -1418,43 +1509,63 @@ export function PrPane({
   const threadsError = details?.review_threads_error ?? null;
   const threadsCapped = details?.review_threads_capped ?? false;
 
-  // The Comments column's detail counts a *known* answer
-  // only: before this PR's details land, or when their fetch failed, an empty
-  // list is not "0 comments" — say which it is instead. Only drawn for a live
-  // PR (the summary card is skipped for a settled one, whose outcome card
-  // replaces the verdict columns).
+  // The Comments column's detail counts a *known* answer only: before this
+  // PR's details land, or when their fetch failed, an empty list is not
+  // "0 comments" — say which it is instead. Only drawn for a live PR (the
+  // summary card is skipped for a settled one, whose outcome card replaces
+  // the verdict columns).
   //
-  // "Loading…" therefore only appears while `detailsState` says a fetch is
-  // running (`prDetailsFetching`); once the sidebar poll parks a failed retry
-  // (or the record was answered and is simply not shown) this column stops
-  // promising a load that will never happen. The caption above reads the same
-  // state. When only the thread read failed (the rest of the details are
-  // here), the count still counts what did load and the timeline says the
-  // threads are missing.
+  // A fetch on its way is a placeholder value (`showCommentsPlaceholder`)
+  // rather than "Loading…"; once `detailsState` says nothing is coming any
+  // more (the sidebar poll parked a failed retry, or the record was answered
+  // and is simply not shown), the column stops promising a load that will
+  // never happen. The caption above reads the same state. When only the
+  // thread read failed (the rest of the details are here), the count still
+  // counts what did load and the timeline says the threads are missing.
   const commentsCount = details
     ? String(commentCount)
     : detailsState === "failed"
       ? "Couldn't load"
-      : detailsState === "fetching"
-        ? "Loading…"
-        : null;
-  // Whether to draw a Comments column at all: one for a known count, one whose
-  // fetch is on its way or failed, none when nothing is owed. Named separately
-  // from "is there a PR" because the Approvals column decides on its own.
-  const showComments = commentsCount !== null;
+      : null;
+  // Whether to draw a Comments column at all: one for a known count or a
+  // failed details read, plus (while the fetch is on its way) a placeholder
+  // column standing in for the count that hasn't arrived.
+  const showComments = commentsCount !== null || showCommentsPlaceholder;
+  // `showReviewsPlaceholder` is the Approvals column's placeholder (only
+  // while the details are being fetched); a known review decision already
+  // turns `showApprovals` on. Every column the PR could have is drawn during
+  // loading so the grid doesn't reflow from two columns to three when the
+  // details land.
   const columnCount =
-    Number(showChecks) + Number(showComments) + Number(showApprovals);
+    Number(showChecks) +
+    Number(showComments) +
+    Number(showApprovals || showReviewsPlaceholder);
 
   // Unknown checks count too: the coarse poll knows the PR before the live
   // fetch settles, and a verdict banner with no Checks column under it reads
   // as "this PR has no checks" rather than "they're still loading".
   const showSummary = !!details || !!prInfo || checksKnown;
+  // `showCommentsPlaceholder` (`!details && detailsState === "fetching"`) is
+  // also what gates the description and timeline skeletons: the details are
+  // on their way, so their shapes are reserved rather than a caption
+  // promising a load. A settled PR's outcome card is drawn from `prInfo`
+  // alone, so it never waits on details for its verdict.
+  //
+  // The verdict banner is still a placeholder when details are on their way
+  // and nothing has answered yet: no check summary from either source, and no
+  // polled failure or review verdict to state over it. (A polled pending
+  // count gives a truthful "Checks in progress" headline, and a status-carried
+  // `REVIEW_REQUIRED` gives "Approval required" — both are honest before the
+  // details land.) Tied to the details fetch: once it failed there is nothing
+  // coming, so the fallback "Open pull request" verdict and subtitle state
+  // the failure instead of a permanent skeleton.
+  const verdictPending =
+    showCommentsPlaceholder &&
+    !checksKnown &&
+    !checksRunning &&
+    failedSummary === 0 &&
+    !approvalRequired;
 
-  // A merged or closed PR is read-only history: the outcome card replaces
-  // the verdict banner (no Checks/Reviews/Comments verdict columns, which
-  // describe what is still actionable), and the timeline below is the
-  // history, expanded on demand.
-  const settled = !!prInfo && !isLivePr(prInfo);
   // The merge outcome, from the same details answer as the timeline: "Merged
   // into main by X, 2 days ago" and the merge commit. Each piece is optional
   // (an older record has none of them), so the sentence degrades to what is
@@ -1586,13 +1697,22 @@ export function PrPane({
                 {prInfo && <NumberAndBadge info={prInfo} />}
               </h2>
             ) : prInfo ? (
-              // A PR that exists, whose title hasn't arrived. Never "Loading…"
-              // unconditionally: the number and status are already known, and
-              // when the details fetch failed that is the recoverable state the
-              // caption below describes. A merged/closed PR's history is owed
-              // exactly like an open PR's, so it reads the same here.
+              // A PR that exists, whose title hasn't arrived. Never "Loading…":
+              // the number and status are already known, and the title's slot
+              // keeps its height with a placeholder bar while the details are
+              // on their way. When the fetch failed there is no placeholder to
+              // draw — the neutral "Pull request" heading plus the caption
+              // below is the recoverable state. A merged/closed PR's history
+              // is owed exactly like an open PR's, so it reads the same here.
               <h2 className="inline font-semibold">
-                {detailsState === "fetching" ? "Loading…" : "Pull request"}
+                {detailsState === "fetching" ? (
+                  <SkeletonLine
+                    width="16rem"
+                    className="mr-2 inline-block h-6 max-w-[60%] align-middle"
+                  />
+                ) : (
+                  "Pull request"
+                )}
                 <NumberAndBadge info={prInfo} />
               </h2>
             ) : (
@@ -1719,22 +1839,39 @@ export function PrPane({
           <section className="overflow-hidden rounded-md border border-border bg-surface">
             <div className="flex items-center gap-2.5 px-4 py-3.5">
               <span className={clsx("shrink-0", toneIconClass)}>
-                {tone === "warning" && checksSummary.pending > 0 ? (
+                {verdictPending ? (
+                  <span
+                    aria-hidden
+                    className="block size-[18px] rounded-full bg-surface-2"
+                  />
+                ) : tone === "warning" && checksSummary.pending > 0 ? (
                   <LassoSpinner className="size-[18px]" />
                 ) : (
                   <SummaryIcon size={18} />
                 )}
               </span>
-              <div className="min-w-0 flex-1">
-                <div className="text-base font-semibold">{headline}</div>
-                <div className="text-sub text-muted">{subtitle}</div>
-              </div>
+              {verdictPending ? (
+                // Nothing is known yet — neither the PR's checks nor whether a
+                // review gates it — so there is no honest verdict to state:
+                // shape the slot instead of claiming "Loading checks…".
+                <SkeletonGroup className="flex min-w-0 flex-1 flex-col gap-2 py-0.5">
+                  <SkeletonLine width="9rem" />
+                  <SkeletonLine width="15rem" />
+                </SkeletonGroup>
+              ) : (
+                <div className="min-w-0 flex-1">
+                  <div className="text-base font-semibold">{headline}</div>
+                  <div className="text-sub text-muted">{subtitle}</div>
+                </div>
+              )}
             </div>
 
             {/* Only the stats this PR has anything to say in. A PR with none
                 — a poll-only record, say — gets no stat row at all rather
-                than an empty one. */}
-            {(showChecks || showComments || showApprovals) && (
+                than an empty one. While the details are loading every column
+                the PR could have is drawn with a placeholder value, so the
+                grid doesn't reflow when its count or label arrives. */}
+            {columnCount > 0 && (
               <div
                 className={clsx(
                   "grid grid-cols-1 divide-y divide-border border-t border-border sm:divide-x sm:divide-y-0",
@@ -1748,36 +1885,48 @@ export function PrPane({
                 {showChecks && (
                   <StatButton
                     label="Checks"
-                    value={checksColumn}
-                    tone={checksTone}
-                    ariaLabel="Checks"
-                    expanded={checksOpen}
-                    icon={
-                      checksLoading ? (
-                        <LassoSpinner className="size-3.5" />
-                      ) : checksOpen ? (
-                        <ChevronDown size={14} />
+                    value={
+                      checksKnown ? (
+                        checksColumn
                       ) : (
-                        <ChevronRight size={14} />
+                        <SkeletonLine width="4.5rem" />
                       )
+                    }
+                    tone={checksKnown ? checksTone : "muted"}
+                    ariaLabel="Checks"
+                    expanded={checksKnown ? checksListOpen : undefined}
+                    disabled={!checksKnown}
+                    icon={
+                      checksKnown ? (
+                        checksListOpen ? (
+                          <ChevronDown size={14} />
+                        ) : (
+                          <ChevronRight size={14} />
+                        )
+                      ) : undefined
                     }
                     onClick={() => setChecksOpen((open) => !open)}
                   />
                 )}
 
-                {showApprovals && (
+                {(showApprovals || showReviewsPlaceholder) && (
                   <StatButton
                     label="Reviews"
-                    value={approvalLabel}
-                    tone={approvalTone}
+                    value={
+                      details ? approvalLabel : <SkeletonLine width="5.5rem" />
+                    }
+                    tone={details ? approvalTone : "muted"}
                     ariaLabel="Reviews"
-                    expanded={approvalsOpen}
+                    expanded={details ? approvalsOpen : undefined}
+                    disabled={!details}
                     icon={
-                      approvalsOpen ? (
-                        <ChevronDown size={14} />
-                      ) : (
-                        <ChevronRight size={14} />
-                      )
+                      details ? (
+                        approvalsOpen ? (
+                          <ChevronDown size={14} />
+                        ) : (
+                          <ChevronRight size={14} />
+                        )
+                      ) : undefined
                     }
                     onClick={() => setApprovalsOpen((open) => !open)}
                   />
@@ -1786,7 +1935,15 @@ export function PrPane({
                 {showComments && (
                   <StatButton
                     label="Comments"
-                    value={commentsCount}
+                    value={
+                      details ? (
+                        commentsCount
+                      ) : showCommentsPlaceholder ? (
+                        <SkeletonLine width="3.5rem" />
+                      ) : (
+                        commentsCount
+                      )
+                    }
                     tone={details ? "text" : "muted"}
                     ariaLabel="Comments"
                     icon={<ArrowDown size={14} />}
@@ -1801,7 +1958,7 @@ export function PrPane({
               </div>
             )}
 
-            {checksOpen && (
+            {checksListOpen && (
               <section
                 aria-label="Check runs"
                 className="max-h-96 overflow-y-auto border-t border-border px-2 py-2"
@@ -1816,15 +1973,9 @@ export function PrPane({
                     )}
                   />
                 ))}
-                {checksKnown ? (
-                  total === 0 && (
-                    <p className="px-4 py-6 text-center text-sub text-muted">
-                      No checks reported yet.
-                    </p>
-                  )
-                ) : (
+                {total === 0 && (
                   <p className="px-4 py-6 text-center text-sub text-muted">
-                    Loading checks…
+                    No checks reported yet.
                   </p>
                 )}
               </section>
@@ -1855,14 +2006,18 @@ export function PrPane({
 
         {details ? (
           <DescriptionCard body={details.body} wt={wt} />
+        ) : showCommentsPlaceholder ? (
+          // The details are on their way: reserve the description's shape
+          // rather than announcing "Loading the description…" and then having
+          // the card pop in over the heading when it arrives.
+          <DescriptionSkeleton />
         ) : (
           // No description card to show: say why, rather than draw an empty
-          // one. Only the two states with something to report get a line —
-          // a PR (live or settled) whose details fetch failed, or one still
-          // on its way. With no PR, or a confirmed "no PR" (`detailsCaption`
-          // is null for those), there is nothing owed and the summary above is
-          // the whole story.
-          detailsCaption && (
+          // one. Only the failure state gets a line now — the loading state
+          // is the skeleton above. With no PR, or a confirmed "no PR"
+          // (`descriptionCaption` is null for those), there is nothing owed
+          // and the summary above is the whole story.
+          descriptionCaption && (
             <p className="text-sub text-muted">{descriptionCaption}</p>
           )
         )}
@@ -1989,6 +2144,8 @@ export function PrPane({
                 )}
               </>
             )
+          ) : showCommentsPlaceholder ? (
+            <TimelineSkeleton />
           ) : detailsCaption ? (
             <p className="text-sub text-muted">{detailsCaption}</p>
           ) : null}
