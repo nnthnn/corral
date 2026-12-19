@@ -470,6 +470,20 @@ export function relativeTime(unixSeconds: number, nowMs = Date.now()): string {
   return RELATIVE_TIME_FORMAT.format(Math.round(deltaSeconds / 60), "minute");
 }
 
+/** Formats a duration (milliseconds) as a compact uptime string, e.g.
+ * "just started", "12m", "3h 4m", "2d 6h". Used by the hover card's
+ * per-session uptime readout. */
+export function formatUptime(elapsedMs: number): string {
+  const totalMinutes = Math.floor(Math.max(0, elapsedMs) / 60_000);
+  if (totalMinutes < 1) return "just started";
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  return `${minutes}m`;
+}
+
 /** What a sidebar row's agent is doing: the left-hand mark, and the thing
  * most worth a glance.
  *

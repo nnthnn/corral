@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +9,7 @@ import { useStore } from "../store";
 import type { GitStatus, Worktree } from "../types";
 import { WorktreeHoverCard } from "./WorktreeHoverCard";
 
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
   writeText: vi.fn().mockResolvedValue(undefined),
 }));
@@ -67,6 +69,8 @@ const anchorRect = {
 
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
+  vi.mocked(invoke).mockReset();
+  vi.mocked(invoke).mockResolvedValue(undefined);
 });
 
 describe("WorktreeHoverCard", () => {
@@ -1101,5 +1105,55 @@ describe("WorktreeHoverCard", () => {
       />,
     );
     expect(screen.getByText("Open PR")).toBeInTheDocument();
+  });
+
+  it("shows a running session's uptime and memory in the facts block", async () => {
+    const startedAt = Date.now() - 3 * 60 * 60_000 - 4 * 60_000;
+    useStore.setState({
+      sessions: new Map([
+        [
+          "corral/churning",
+          {
+            id: "corral/churning",
+            project: "corral",
+            feature: "churning",
+            running: true,
+            exit_code: null,
+            killed: false,
+            waiting: false,
+            last_summary: null,
+            session_seq: 1,
+            started_at_ms: startedAt,
+          },
+        ],
+      ]),
+    });
+    vi.mocked(invoke).mockImplementation(async (cmd) =>
+      cmd === "session_memory_usage" ? 128 * 1024 * 1024 : undefined,
+    );
+    render(
+      <WorktreeHoverCard
+        wt={wt()}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText(/running 3h 4m/)).toBeInTheDocument();
+    expect(screen.getByText("128.0 MB")).toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledWith("session_memory_usage", undefined);
+  });
+
+  it("shows no uptime row when the session isn't running", () => {
+    render(
+      <WorktreeHoverCard
+        wt={wt()}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText(/running /)).not.toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith("session_memory_usage", undefined);
   });
 });

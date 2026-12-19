@@ -44,6 +44,9 @@ export interface SessionInfo {
    * `attach_session`'s `info`. Absent in tests / older backends, where all
    * events are treated as belonging to the session being tracked. */
   session_seq?: number;
+  /** Unix epoch milliseconds when this spawn started — used for the hover
+   * card's uptime readout. 0 / absent in tests and older backends. */
+  started_at_ms?: number;
 }
 
 export interface Attach {

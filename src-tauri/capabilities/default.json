@@ -22,6 +22,7 @@
     "allow-window-chrome",
     "allow-platform-defaults",
     "allow-memory-usage",
+    "allow-session-memory-usage",
     "allow-list-monospace-fonts",
     "allow-copy-diagnostics",
     "allow-list-projects",

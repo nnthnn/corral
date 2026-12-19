@@ -6,6 +6,7 @@ import {
   deriveLifecycleState,
   firstProseParagraph,
   formatBytes,
+  formatUptime,
   highlightMatch,
   insertWorktree,
   isFullyMerged,
@@ -874,6 +875,21 @@ describe("relativeTime", () => {
   it("falls back to minutes for anything under an hour", () => {
     const thirtySecondsAgo = now / 1000 - 30;
     expect(relativeTime(thirtySecondsAgo, now)).toBe("this minute");
+  });
+});
+
+describe("formatUptime", () => {
+  it("says just started under a minute", () => {
+    expect(formatUptime(0)).toBe("just started");
+    expect(formatUptime(59_000)).toBe("just started");
+  });
+
+  it("formats minutes, hours and days compactly", () => {
+    expect(formatUptime(12 * 60_000)).toBe("12m");
+    expect(formatUptime(3 * 60 * 60_000 + 4 * 60_000)).toBe("3h 4m");
+    expect(formatUptime(3 * 60 * 60_000)).toBe("3h");
+    expect(formatUptime(2 * 24 * 60 * 60_000 + 6 * 60 * 60_000)).toBe("2d 6h");
+    expect(formatUptime(2 * 24 * 60 * 60_000)).toBe("2d");
   });
 });
 

@@ -28,6 +28,37 @@ pub fn total_rss_bytes() -> Option<u64> {
     total_rss_bytes_from(&snapshot()?)
 }
 
+/// Sum of the RSS of every process in `roots` and its descendants, in bytes,
+/// from one snapshot — e.g. a session's agent child plus its paired
+/// `opencode serve` when there is one. `None` if the snapshot fails; a root
+/// that is missing from the snapshot contributes nothing (it exited between
+/// being recorded and the walk).
+pub fn rss_bytes_for_roots(roots: &[u32]) -> Option<u64> {
+    rss_bytes_for_roots_from(&snapshot()?, roots)
+}
+
+fn rss_bytes_for_roots_from(sys: &System, roots: &[u32]) -> Option<u64> {
+    let mut seen = HashSet::new();
+    let mut total = 0u64;
+    for root in roots {
+        let pid = Pid::from_u32(*root);
+        if sys.process(pid).is_none() {
+            continue;
+        }
+        for member in tree_pids(sys, pid) {
+            if !seen.insert(member) {
+                continue;
+            }
+            if let Some(process) = sys.process(member)
+                && !is_thread(process)
+            {
+                total = total.saturating_add(process.memory());
+            }
+        }
+    }
+    Some(total)
+}
+
 /// A fresh process snapshot with resident memory filled in.
 ///
 /// "Fresh" is load-bearing, twice:
@@ -172,6 +203,24 @@ mod tests {
         assert!(
             bytes >= own,
             "tree total ({bytes}) must cover this process's own RSS ({own})"
+        );
+    }
+
+    #[test]
+    fn rss_bytes_for_roots_covers_the_named_process_and_ignores_a_missing_one() {
+        let sys = snapshot().expect("a process snapshot");
+        let me = this_pid_in(&sys).expect("this process must be in its own snapshot");
+        let own = sys.process(me).map(Process::memory).unwrap_or(0);
+        let bytes =
+            rss_bytes_for_roots_from(&sys, &[me.as_u32()]).expect("the walk must produce a total");
+        assert!(
+            bytes >= own,
+            "root total ({bytes}) must cover the root's own RSS ({own})"
+        );
+        assert_eq!(
+            rss_bytes_for_roots_from(&sys, &[u32::MAX - 1]).expect("missing roots are fine"),
+            0,
+            "a pid absent from the snapshot contributes nothing"
         );
     }
 
