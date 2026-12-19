@@ -163,6 +163,10 @@ pub struct Session {
     /// takes the next number up from the session it replaces (see
     /// `start_session`).
     session_seq: u64,
+    /// When this PTY spawn started, as Unix epoch milliseconds — the hover
+    /// card derives a live "running for 42m" uptime from it without the
+    /// backend having to push an update per tick.
+    started_at_ms: u64,
 }
 
 /// The `session_seq` for a session started under a worktree key: one more
@@ -216,7 +220,25 @@ impl Session {
             waiting: inner.waiting,
             last_summary: inner.last_summary.clone(),
             session_seq: self.session_seq,
+            started_at_ms: self.started_at_ms,
         }
+    }
+
+    /// Pids of this session's own process trees: the primary PTY child plus
+    /// the paired `opencode serve` when there is one. Used by
+    /// [`session_memory_usage`] to sum this session's RSS without counting
+    /// another session's.
+    fn process_roots(&self) -> Vec<u32> {
+        let mut roots = Vec::with_capacity(2);
+        if let Some(pid) = self.child.lock().process_id() {
+            roots.push(pid);
+        }
+        if let Some(server) = &self.opencode_server
+            && let Some(pid) = server.lock().process_id()
+        {
+            roots.push(pid);
+        }
+        roots
     }
 
     /// Applied by the hook-callback socket listener when a `Stop`/
@@ -465,6 +487,9 @@ pub struct SessionInfo {
     /// `SessionInfo`, `Attach.info`, and every `session-output` /
     /// `session-exit` event for it (see [`Session::session_seq`]).
     pub session_seq: u64,
+    /// When this PTY spawn started, Unix epoch milliseconds (see
+    /// [`Session::started_at_ms`]).
+    pub started_at_ms: u64,
 }
 
 /// Returned by [`attach_session`]: current state plus scrollback.
@@ -692,6 +717,48 @@ pub fn list_sessions(app: AppHandle, registry: State<SessionRegistry>) -> Vec<Se
         .values()
         .map(|s| s.info())
         .collect()
+}
+
+/// RSS, in bytes, of one session's own process tree (its PTY child plus any
+/// paired `opencode serve`), keyed by the session id (`<project>/<feature>`).
+/// `None` when no session with that id is running or the process snapshot
+/// fails. Built for the hover card's per-session readout — one snapshot, not
+/// one per session.
+///
+/// `async` + `spawn_blocking` for the same reason as `memory_usage`: the
+/// process walk is real work and must stay off the GTK main thread.
+#[tauri::command]
+pub async fn session_memory_usage(
+    registry: State<'_, SessionRegistry>,
+    id: String,
+) -> Result<Option<u64>, String> {
+    let roots = live_session_process_roots(&registry, &id);
+    if roots.is_empty() {
+        return Ok(None);
+    }
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        corral_core::process::rss_bytes_for_roots(&roots)
+    })
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!("session_memory_usage: process walk panicked: {e}");
+        None
+    });
+    Ok(bytes)
+}
+
+/// Pids of one running session's own process tree — the snapshot
+/// `session_memory_usage` hands `rss_bytes_for_roots`, taken before the walk
+/// so a lock isn't held across it. Empty if that session isn't running.
+fn live_session_process_roots(registry: &SessionRegistry, id: &str) -> Vec<u32> {
+    let sessions = registry.0.sessions.lock();
+    let Some(session) = sessions.get(id) else {
+        return Vec::new();
+    };
+    if !session.inner.lock().running {
+        return Vec::new();
+    }
+    session.process_roots()
 }
 
 /// Drop registry entries for sessions that exited more than `retention` ago
@@ -1396,6 +1463,10 @@ pub async fn start_session(
     }
 
     let (initial_waiting, initial_waiting_since) = (true, Some(Instant::now()));
+    let started_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
 
     let child = pair
         .slave
@@ -1446,6 +1517,7 @@ pub async fn start_session(
             }),
             resumed,
             session_seq,
+            started_at_ms,
         });
         sessions.insert(id.clone(), session.clone());
         (session, replaced)
@@ -2149,13 +2221,13 @@ mod tests {
         command: &str,
         server_command: Option<&str>,
     ) -> Session {
-        spawn_test_session_at(command, server_command, "proj/feat", 1)
+        spawn_test_session_at(command, server_command, "proj/feat", 1, 1_700_000_000_000)
     }
 
     /// Like [`spawn_test_session_with_opencode_server`], under an explicit
     /// id and `session_seq` (for the replacement tests).
     fn spawn_test_session_numbered(command: &str, id: &str, session_seq: u64) -> Session {
-        spawn_test_session_at(command, None, id, session_seq)
+        spawn_test_session_at(command, None, id, session_seq, 1_700_000_000_000)
     }
 
     fn spawn_test_session_at(
@@ -2163,6 +2235,7 @@ mod tests {
         server_command: Option<&str>,
         id: &str,
         session_seq: u64,
+        started_at_ms: u64,
     ) -> Session {
         let pty = native_pty_system();
         let pair = pty
@@ -2213,6 +2286,7 @@ mod tests {
             }),
             resumed: true,
             session_seq,
+            started_at_ms,
         }
     }
 
@@ -2235,6 +2309,25 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("opencode_server was not killed alongside the session");
+    }
+
+    #[test]
+    fn process_roots_include_the_child_and_the_paired_server() {
+        let session = spawn_test_session_with_server("sleep 30");
+        let child_pid = session.child.lock().process_id();
+        let roots = session.process_roots();
+        assert!(child_pid.is_some());
+        assert!(roots.contains(&child_pid.unwrap()));
+        assert_eq!(roots.len(), 2, "primary child plus the paired server");
+        session.kill().unwrap();
+    }
+
+    #[test]
+    fn session_info_carries_a_started_timestamp() {
+        let session = spawn_test_session("sleep 30");
+        let info = session.info();
+        assert!(info.started_at_ms > 0, "started_at_ms must be set");
+        session.kill().unwrap();
     }
 
     /// A Claude session has no paired server process — `kill()` must not
@@ -2433,6 +2526,33 @@ mod tests {
             !registry.0.sessions.lock().contains_key("proj/feat"),
             "the removed session's registry entry must not linger"
         );
+    }
+
+    #[test]
+    fn live_session_process_roots_are_scoped_to_the_asked_id() {
+        let registry = SessionRegistry::default();
+        let a = Arc::new(spawn_test_session_numbered("sleep 30", "proj/a", 1));
+        let b = Arc::new(spawn_test_session_numbered("sleep 30", "proj/b", 1));
+        let a_roots = a.process_roots();
+        let b_roots = b.process_roots();
+        assert_ne!(a_roots, b_roots);
+        registry
+            .0
+            .sessions
+            .lock()
+            .insert("proj/a".into(), a.clone());
+        registry
+            .0
+            .sessions
+            .lock()
+            .insert("proj/b".into(), b.clone());
+
+        assert_eq!(live_session_process_roots(&registry, "proj/a"), a_roots);
+        assert_eq!(live_session_process_roots(&registry, "proj/b"), b_roots);
+        assert!(live_session_process_roots(&registry, "proj/none").is_empty());
+
+        a.kill().unwrap();
+        b.kill().unwrap();
     }
 
     #[test]

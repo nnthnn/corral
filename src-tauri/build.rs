@@ -53,6 +53,7 @@ fn main() {
             "window_chrome",
             "platform_defaults",
             "memory_usage",
+            "session_memory_usage",
             "list_monospace_fonts",
             "copy_diagnostics",
             "list_projects",

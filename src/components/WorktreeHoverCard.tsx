@@ -4,18 +4,22 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CircleDot,
+  Clock,
   Folder,
   GitBranch,
   Pencil,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { resolvePr } from "../lib/pr";
+import { invoke } from "../lib/tauri";
 import { showError, showSuccess } from "../lib/toasts";
 import { setWorktreeNote } from "../lib/worktrees";
 import { useStore } from "../store";
 import type { Worktree } from "../types";
 import {
   firstProseParagraph,
+  formatBytes,
+  formatUptime,
   isMergeComplete,
   relativeTime,
   shortenPath,
@@ -70,10 +74,48 @@ export function WorktreeHoverCard({
   onMouseEnter,
   onMouseLeave,
 }: WorktreeHoverCardProps) {
-  const rawSummary = useStore(
-    (s) => s.sessions.get(`${wt.project}/${wt.feature}`)?.last_summary ?? null,
-  );
+  const key = `${wt.project}/${wt.feature}`;
+  const rawSummary = useStore((s) => s.sessions.get(key)?.last_summary ?? null);
   const summary = rawSummary ? summarizeText(rawSummary) : null;
+  const sessionRunning = useStore((s) => s.sessions.get(key)?.running ?? false);
+  const sessionStartedAt = useStore(
+    (s) => s.sessions.get(key)?.started_at_ms ?? 0,
+  );
+  const sessionSeq = useStore((s) => s.sessions.get(key)?.session_seq ?? 0);
+  // The card mounts per hover, so a one-shot fetch of this session's RSS is
+  // enough — the number doesn't need to tick while the card is open, and
+  // skipping a global 5s poll keeps the process walk off the steady-state
+  // path (the sidebar footer's own `memory_usage` poll stays the always-on
+  // total). Clear on spawn change so a replacement never shows the old
+  // process's number alongside the new uptime, and re-fetch per `sessionSeq`.
+  const [sessionMemory, setSessionMemory] = useState<number | null>(null);
+  useEffect(() => {
+    setSessionMemory(null);
+    if (!sessionRunning) return;
+    // Read so a replacement spawn re-fetches: a new spawn's RSS differs from
+    // the one this card first measured.
+    void sessionSeq;
+    let cancelled = false;
+    void invoke("session_memory_usage", { id: key })
+      .then((bytes) => {
+        if (!cancelled) setSessionMemory(bytes);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [key, sessionRunning, sessionSeq]);
+  // Uptime ticks locally from the backend's `started_at_ms`; one minute is
+  // the resolution `formatUptime` prints at, so no faster timer is needed.
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!sessionRunning) return;
+    setNowMs(Date.now());
+    const t = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(t);
+  }, [sessionRunning]);
+  const sessionUptimeMs =
+    sessionRunning && sessionStartedAt > 0 ? nowMs - sessionStartedAt : null;
   const prByWtId = useStore((st) => st.prByWtId);
   // A poll-only answer (`source: "poll"`, no live record yet) is shown at face
   // value — number, state and verdict — deliberately: `prDetailsMissing`'s
@@ -149,6 +191,11 @@ export function WorktreeHoverCard({
   // with "## Summary" used to render as the literal word "Summary".
   const prBlurb = details?.body ? firstProseParagraph(details.body) : null;
   const blurb = prBlurb || s?.last_commit_message || summary;
+  // A fresh worktree has no commits of its own yet (the backend reports an
+  // empty `last_commit_message` for a branch still on its base's tip), so
+  // say so rather than leaving the card blank when there's no PR or summary.
+  const blurbText =
+    blurb || (s && s.last_commit_time === 0 ? "No commits yet" : null);
 
   // Keep the card inside the viewport. Anchored at the row's top, a row near
   // the bottom of the sidebar (a long project list) put the card's footer —
@@ -264,9 +311,9 @@ export function WorktreeHoverCard({
       {/* Supporting prose, chosen by what's known: the PR description's
           opening words, else the last commit subject, else the agent's own
           activity summary. One line of context, never all three. */}
-      {blurb && (
+      {blurbText && (
         <p className="m-0 line-clamp-3 text-sub leading-relaxed text-muted">
-          {blurb}
+          {blurbText}
         </p>
       )}
       {s?.conflicts_with_base && !mergeComplete && (
@@ -346,6 +393,20 @@ export function WorktreeHoverCard({
             {shortenPath(wt.path, homeDir)}
           </span>
         </div>
+        {sessionUptimeMs !== null && (
+          <div className="flex items-center gap-2 text-muted">
+            <Clock size={13} className="flex-none" />
+            <span>{`running ${formatUptime(sessionUptimeMs)}`}</span>
+            {sessionMemory !== null && (
+              <>
+                <span aria-hidden>·</span>
+                <Tooltip label="Memory of this session's own process tree (agent + any paired opencode server)">
+                  <span>{formatBytes(sessionMemory)}</span>
+                </Tooltip>
+              </>
+            )}
+          </div>
+        )}
         {(dirty > 0 ||
           s?.ahead ||
           s?.behind ||

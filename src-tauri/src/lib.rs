@@ -265,6 +265,7 @@ pub fn run() {
             commands::system::window_chrome,
             commands::system::platform_defaults,
             commands::system::memory_usage,
+            commands::session::session_memory_usage,
             commands::fonts::list_monospace_fonts,
             commands::system::copy_diagnostics,
             commands::projects::list_projects,

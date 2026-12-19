@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +9,7 @@ import { useStore } from "../store";
 import type { GitStatus, Worktree } from "../types";
 import { WorktreeHoverCard } from "./WorktreeHoverCard";
 
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
   writeText: vi.fn().mockResolvedValue(undefined),
 }));
@@ -67,6 +69,8 @@ const anchorRect = {
 
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
+  vi.mocked(invoke).mockReset();
+  vi.mocked(invoke).mockResolvedValue(undefined);
 });
 
 describe("WorktreeHoverCard", () => {
@@ -703,6 +707,57 @@ describe("WorktreeHoverCard", () => {
     expect(screen.getByText("Fix the retry logic")).toBeInTheDocument();
   });
 
+  it("says no commits yet when the branch has no commits of its own", () => {
+    // Backend reports an empty message / zero time for a fresh branch that
+    // is still on its base's tip.
+    render(
+      <WorktreeHoverCard
+        wt={wt({
+          status: status({ last_commit_message: "", last_commit_time: 0 }),
+        })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("No commits yet")).toBeInTheDocument();
+  });
+
+  it("prefers the agent summary over the no-commits fallback", () => {
+    useStore.setState({
+      sessions: new Map([
+        [
+          "corral/churning",
+          {
+            id: "corral/churning",
+            project: "corral",
+            feature: "churning",
+            running: false,
+            exit_code: 0,
+            killed: false,
+            waiting: false,
+            last_summary: "Still thinking about the fix",
+            session_seq: 1,
+          },
+        ],
+      ]),
+    });
+    render(
+      <WorktreeHoverCard
+        wt={wt({
+          status: status({ last_commit_message: "", last_commit_time: 0 }),
+        })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText("No commits yet")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Still thinking about the fix"),
+    ).toBeInTheDocument();
+  });
+
   it("shows the last commit's relative time", () => {
     const now = new Date("2026-07-14T00:00:00Z").getTime();
     vi.setSystemTime(now);
@@ -1101,5 +1156,109 @@ describe("WorktreeHoverCard", () => {
       />,
     );
     expect(screen.getByText("Open PR")).toBeInTheDocument();
+  });
+
+  it("shows a running session's uptime and memory in the facts block", async () => {
+    const startedAt = Date.now() - 3 * 60 * 60_000 - 4 * 60_000;
+    useStore.setState({
+      sessions: new Map([
+        [
+          "corral/churning",
+          {
+            id: "corral/churning",
+            project: "corral",
+            feature: "churning",
+            running: true,
+            exit_code: null,
+            killed: false,
+            waiting: false,
+            last_summary: null,
+            session_seq: 1,
+            started_at_ms: startedAt,
+          },
+        ],
+      ]),
+    });
+    vi.mocked(invoke).mockImplementation(async (cmd) =>
+      cmd === "session_memory_usage" ? 128 * 1024 * 1024 : undefined,
+    );
+    render(
+      <WorktreeHoverCard
+        wt={wt()}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText(/running 3h 4m/)).toBeInTheDocument();
+    expect(screen.getByText("128.0 MB")).toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledWith("session_memory_usage", {
+      id: "corral/churning",
+    });
+  });
+
+  it("clears the previous spawn's memory when session_seq changes", async () => {
+    const sessionBase = {
+      id: "corral/churning",
+      project: "corral",
+      feature: "churning",
+      running: true,
+      exit_code: null,
+      killed: false,
+      waiting: false,
+      last_summary: null,
+      session_seq: 1,
+      started_at_ms: Date.now() - 60_000,
+    };
+    useStore.setState({
+      sessions: new Map([["corral/churning", sessionBase]]),
+    });
+    let resolveSecond!: (n: number | null) => void;
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(64 * 1024 * 1024)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+    render(
+      <WorktreeHoverCard
+        wt={wt()}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("64.0 MB")).toBeInTheDocument();
+    act(() => {
+      useStore.setState({
+        sessions: new Map([
+          ["corral/churning", { ...sessionBase, session_seq: 2 }],
+        ]),
+      });
+    });
+    // The old process's figure is gone while the new fetch is pending.
+    expect(screen.queryByText("64.0 MB")).not.toBeInTheDocument();
+    await act(async () => {
+      resolveSecond(8 * 1024 * 1024);
+    });
+    expect(screen.getByText("8.0 MB")).toBeInTheDocument();
+  });
+
+  it("shows no uptime row when the session isn't running", () => {
+    render(
+      <WorktreeHoverCard
+        wt={wt()}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText(/running /)).not.toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith(
+      "session_memory_usage",
+      expect.anything(),
+    );
   });
 });
