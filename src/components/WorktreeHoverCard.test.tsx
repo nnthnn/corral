@@ -707,6 +707,57 @@ describe("WorktreeHoverCard", () => {
     expect(screen.getByText("Fix the retry logic")).toBeInTheDocument();
   });
 
+  it("says no commits yet when the branch has no commits of its own", () => {
+    // Backend reports an empty message / zero time for a fresh branch that
+    // is still on its base's tip.
+    render(
+      <WorktreeHoverCard
+        wt={wt({
+          status: status({ last_commit_message: "", last_commit_time: 0 }),
+        })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("No commits yet")).toBeInTheDocument();
+  });
+
+  it("prefers the agent summary over the no-commits fallback", () => {
+    useStore.setState({
+      sessions: new Map([
+        [
+          "corral/churning",
+          {
+            id: "corral/churning",
+            project: "corral",
+            feature: "churning",
+            running: false,
+            exit_code: 0,
+            killed: false,
+            waiting: false,
+            last_summary: "Still thinking about the fix",
+            session_seq: 1,
+          },
+        ],
+      ]),
+    });
+    render(
+      <WorktreeHoverCard
+        wt={wt({
+          status: status({ last_commit_message: "", last_commit_time: 0 }),
+        })}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText("No commits yet")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Still thinking about the fix"),
+    ).toBeInTheDocument();
+  });
+
   it("shows the last commit's relative time", () => {
     const now = new Date("2026-07-14T00:00:00Z").getTime();
     vi.setSystemTime(now);

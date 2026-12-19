@@ -192,6 +192,11 @@ export function WorktreeHoverCard({
   // with "## Summary" used to render as the literal word "Summary".
   const prBlurb = details?.body ? firstProseParagraph(details.body) : null;
   const blurb = prBlurb || s?.last_commit_message || summary;
+  // A fresh worktree has no commits of its own yet (the backend reports an
+  // empty `last_commit_message` for a branch still on its base's tip), so
+  // say so rather than leaving the card blank when there's no PR or summary.
+  const blurbText =
+    blurb || (s && s.last_commit_time === 0 ? "No commits yet" : null);
 
   // Keep the card inside the viewport. Anchored at the row's top, a row near
   // the bottom of the sidebar (a long project list) put the card's footer —
@@ -307,9 +312,9 @@ export function WorktreeHoverCard({
       {/* Supporting prose, chosen by what's known: the PR description's
           opening words, else the last commit subject, else the agent's own
           activity summary. One line of context, never all three. */}
-      {blurb && (
+      {blurbText && (
         <p className="m-0 line-clamp-3 text-sub leading-relaxed text-muted">
-          {blurb}
+          {blurbText}
         </p>
       )}
       {s?.conflicts_with_base && !mergeComplete && (

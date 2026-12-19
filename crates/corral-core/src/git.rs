@@ -1275,12 +1275,30 @@ pub fn status(dir: &Path) -> Result<GitStatus> {
 }
 
 /// `HEAD`'s most recent commit subject and committer-date Unix timestamp,
-/// `None` if there is no commit yet (a brand-new repo).
+/// `None` if this branch has no commits of its own yet: a brand-new repo with
+/// no `HEAD`, or a worktree still sitting on its base branch's tip (the
+/// common case — a fresh `corral new` worktree starts there, and `git log -1`
+/// would report the base branch's last commit as if it were this branch's).
+/// "Of its own" means the commit's subject isn't the tip subject of the
+/// detected base branch (or `origin/<base>`). A branch that genuinely
+/// committed a commit whose subject happens to match the base tip's would be
+/// hidden; that's the much rarer case, and an empty `None` degrades to the
+/// card's "no commits yet" rather than showing an unrelated commit.
 fn last_commit_info(dir: &Path) -> Option<(String, i64)> {
     let out = git(dir, &["log", "-1", "--format=%s%n%ct"]).ok()?;
     let mut lines = out.lines();
     let message = lines.next()?.to_string();
     let time = lines.next()?.parse().ok()?;
+    if let Some(base) = detect_base_branch(dir) {
+        let base_refs = [Some(base.clone()), Some(format!("origin/{base}"))];
+        for base_ref in base_refs.into_iter().flatten() {
+            if let Ok(base_out) = git(dir, &["log", "-1", "--format=%s", &base_ref])
+                && base_out == message
+            {
+                return None;
+            }
+        }
+    }
     Some((message, time))
 }
 
@@ -2549,6 +2567,29 @@ pub mod tests {
 
         let st = status(repo.path()).unwrap();
         assert_eq!(st.last_commit_message, "initial");
+        assert!(st.last_commit_time > 0);
+    }
+
+    #[test]
+    fn status_has_no_last_commit_on_a_branch_with_no_commits_of_its_own() {
+        let repo = init_repo();
+        run_git(repo.path(), &["checkout", "--quiet", "-b", "feat/fresh"]);
+
+        let st = status(repo.path()).unwrap();
+        assert_eq!(st.last_commit_message, "");
+        assert_eq!(st.last_commit_time, 0);
+    }
+
+    #[test]
+    fn status_reports_last_commit_once_the_branch_makes_one() {
+        let repo = init_repo();
+        run_git(repo.path(), &["checkout", "--quiet", "-b", "feat/fresh"]);
+        std::fs::write(repo.path().join("feature.txt"), "x\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "Add feature"]);
+
+        let st = status(repo.path()).unwrap();
+        assert_eq!(st.last_commit_message, "Add feature");
         assert!(st.last_commit_time > 0);
     }
 
