@@ -82,22 +82,21 @@ export function WorktreeHoverCard({
     (s) => s.sessions.get(key)?.started_at_ms ?? 0,
   );
   const sessionSeq = useStore((s) => s.sessions.get(key)?.session_seq ?? 0);
-  // The card mounts per hover, so a one-shot fetch of all live sessions' RSS
-  // is enough — the number doesn't need to tick while the card is open, and
+  // The card mounts per hover, so a one-shot fetch of this session's RSS is
+  // enough — the number doesn't need to tick while the card is open, and
   // skipping a global 5s poll keeps the process walk off the steady-state
   // path (the sidebar footer's own `memory_usage` poll stays the always-on
-  // total). Re-fetch when a replacement spawn changes `sessionSeq`.
+  // total). Clear on spawn change so a replacement never shows the old
+  // process's number alongside the new uptime, and re-fetch per `sessionSeq`.
   const [sessionMemory, setSessionMemory] = useState<number | null>(null);
   useEffect(() => {
-    if (!sessionRunning) {
-      setSessionMemory(null);
-      return;
-    }
-    // `sessionSeq` is read here so a replacement spawn re-fetches (a fresh
-    // session's RSS differs from the one this card first measured).
+    setSessionMemory(null);
+    if (!sessionRunning) return;
+    // Read so a replacement spawn re-fetches: a new spawn's RSS differs from
+    // the one this card first measured.
     void sessionSeq;
     let cancelled = false;
-    void invoke("session_memory_usage")
+    void invoke("session_memory_usage", { id: key })
       .then((bytes) => {
         if (!cancelled) setSessionMemory(bytes);
       })
@@ -105,7 +104,7 @@ export function WorktreeHoverCard({
     return () => {
       cancelled = true;
     };
-  }, [sessionRunning, sessionSeq]);
+  }, [key, sessionRunning, sessionSeq]);
   // Uptime ticks locally from the backend's `started_at_ms`; one minute is
   // the resolution `formatUptime` prints at, so no faster timer is needed.
   const [nowMs, setNowMs] = useState(() => Date.now());

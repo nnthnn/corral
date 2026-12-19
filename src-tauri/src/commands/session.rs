@@ -719,18 +719,20 @@ pub fn list_sessions(app: AppHandle, registry: State<SessionRegistry>) -> Vec<Se
         .collect()
 }
 
-/// Per-session RSS, in bytes, summed over each live session's own process
-/// tree (its PTY child plus any paired `opencode serve`). `None` when no
-/// session is running or the process snapshot fails. Built for the hover
-/// card's per-session readout — one snapshot, not one per session.
+/// RSS, in bytes, of one session's own process tree (its PTY child plus any
+/// paired `opencode serve`), keyed by the session id (`<project>/<feature>`).
+/// `None` when no session with that id is running or the process snapshot
+/// fails. Built for the hover card's per-session readout — one snapshot, not
+/// one per session.
 ///
 /// `async` + `spawn_blocking` for the same reason as `memory_usage`: the
 /// process walk is real work and must stay off the GTK main thread.
 #[tauri::command]
 pub async fn session_memory_usage(
     registry: State<'_, SessionRegistry>,
+    id: String,
 ) -> Result<Option<u64>, String> {
-    let roots = live_session_process_roots(&registry);
+    let roots = live_session_process_roots(&registry, &id);
     if roots.is_empty() {
         return Ok(None);
     }
@@ -745,16 +747,18 @@ pub async fn session_memory_usage(
     Ok(bytes)
 }
 
-/// Pids of every live session's own process tree — the snapshot
+/// Pids of one running session's own process tree — the snapshot
 /// `session_memory_usage` hands `rss_bytes_for_roots`, taken before the walk
-/// so a lock isn't held across it.
-fn live_session_process_roots(registry: &SessionRegistry) -> Vec<u32> {
+/// so a lock isn't held across it. Empty if that session isn't running.
+fn live_session_process_roots(registry: &SessionRegistry, id: &str) -> Vec<u32> {
     let sessions = registry.0.sessions.lock();
-    sessions
-        .values()
-        .filter(|s| s.inner.lock().running)
-        .flat_map(|s| s.process_roots())
-        .collect()
+    let Some(session) = sessions.get(id) else {
+        return Vec::new();
+    };
+    if !session.inner.lock().running {
+        return Vec::new();
+    }
+    session.process_roots()
 }
 
 /// Drop registry entries for sessions that exited more than `retention` ago
@@ -2522,6 +2526,33 @@ mod tests {
             !registry.0.sessions.lock().contains_key("proj/feat"),
             "the removed session's registry entry must not linger"
         );
+    }
+
+    #[test]
+    fn live_session_process_roots_are_scoped_to_the_asked_id() {
+        let registry = SessionRegistry::default();
+        let a = Arc::new(spawn_test_session_numbered("sleep 30", "proj/a", 1));
+        let b = Arc::new(spawn_test_session_numbered("sleep 30", "proj/b", 1));
+        let a_roots = a.process_roots();
+        let b_roots = b.process_roots();
+        assert_ne!(a_roots, b_roots);
+        registry
+            .0
+            .sessions
+            .lock()
+            .insert("proj/a".into(), a.clone());
+        registry
+            .0
+            .sessions
+            .lock()
+            .insert("proj/b".into(), b.clone());
+
+        assert_eq!(live_session_process_roots(&registry, "proj/a"), a_roots);
+        assert_eq!(live_session_process_roots(&registry, "proj/b"), b_roots);
+        assert!(live_session_process_roots(&registry, "proj/none").is_empty());
+
+        a.kill().unwrap();
+        b.kill().unwrap();
     }
 
     #[test]

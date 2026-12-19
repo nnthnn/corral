@@ -263,9 +263,9 @@ interface CommandMap {
     result: "none" | "macos" | "close-only";
   };
   memory_usage: { args: undefined; result: number | null };
-  /** RSS of every live session's own process tree, in bytes (`null` when none
-   * is running). Used by the hover card's per-session readout. */
-  session_memory_usage: { args: undefined; result: number | null };
+  /** RSS of one session's own process tree, in bytes (`null` when it isn't
+   * running). Used by the hover card's per-session readout. */
+  session_memory_usage: { args: { id: string }; result: number | null };
   /** Compile-time platform facts: whether the macOS CLI link row applies and
    * the co-author trailer string. */
   platform_defaults: { args: undefined; result: PlatformDefaults };

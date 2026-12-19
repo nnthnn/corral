@@ -1192,7 +1192,58 @@ describe("WorktreeHoverCard", () => {
     );
     expect(await screen.findByText(/running 3h 4m/)).toBeInTheDocument();
     expect(screen.getByText("128.0 MB")).toBeInTheDocument();
-    expect(invoke).toHaveBeenCalledWith("session_memory_usage", undefined);
+    expect(invoke).toHaveBeenCalledWith("session_memory_usage", {
+      id: "corral/churning",
+    });
+  });
+
+  it("clears the previous spawn's memory when session_seq changes", async () => {
+    const sessionBase = {
+      id: "corral/churning",
+      project: "corral",
+      feature: "churning",
+      running: true,
+      exit_code: null,
+      killed: false,
+      waiting: false,
+      last_summary: null,
+      session_seq: 1,
+      started_at_ms: Date.now() - 60_000,
+    };
+    useStore.setState({
+      sessions: new Map([["corral/churning", sessionBase]]),
+    });
+    let resolveSecond!: (n: number | null) => void;
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(64 * 1024 * 1024)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+    render(
+      <WorktreeHoverCard
+        wt={wt()}
+        anchorRect={anchorRect}
+        onMouseEnter={vi.fn()}
+        onMouseLeave={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("64.0 MB")).toBeInTheDocument();
+    act(() => {
+      useStore.setState({
+        sessions: new Map([
+          ["corral/churning", { ...sessionBase, session_seq: 2 }],
+        ]),
+      });
+    });
+    // The old process's figure is gone while the new fetch is pending.
+    expect(screen.queryByText("64.0 MB")).not.toBeInTheDocument();
+    await act(async () => {
+      resolveSecond(8 * 1024 * 1024);
+    });
+    expect(screen.getByText("8.0 MB")).toBeInTheDocument();
   });
 
   it("shows no uptime row when the session isn't running", () => {
@@ -1205,6 +1256,9 @@ describe("WorktreeHoverCard", () => {
       />,
     );
     expect(screen.queryByText(/running /)).not.toBeInTheDocument();
-    expect(invoke).not.toHaveBeenCalledWith("session_memory_usage", undefined);
+    expect(invoke).not.toHaveBeenCalledWith(
+      "session_memory_usage",
+      expect.anything(),
+    );
   });
 });
