@@ -2,7 +2,12 @@ import { sessionStatus, type TabId, useStore } from "../store";
 import type { Worktree } from "../types";
 import { insertWorktree, wtId } from "../utils";
 import { loadChanges } from "./changes";
-import { forgetChecksState, moveChecksState } from "./checks";
+import {
+  forgetChecksState,
+  forgetMergeMethods,
+  moveChecksState,
+  moveMergeMethods,
+} from "./checks";
 import { refreshGithubCapability } from "./github";
 import { markChecksSeen } from "./home";
 import { resetAlertLatch } from "./notifications";
@@ -310,6 +315,7 @@ function finishRowExit(id: string, flash: boolean): void {
   // `syncPr`'s guard.
   forgetPrState(id);
   forgetChecksState(id);
+  forgetMergeMethods(id);
   // Drop the latch *and* the banner id through the module that owns them. A
   // worktree recreated with the same `project/feature` must not inherit the
   // removed one's banner, or its first alert asks the daemon to replace a
@@ -396,6 +402,7 @@ export function unpinWorktrees(ids: readonly string[]): void {
 export function moveWorktreeState(from: string, to: string): void {
   movePrState(from, to);
   moveChecksState(from, to);
+  moveMergeMethods(from, to);
   const pinned = useStore.getState().settings.pinned_worktrees;
   if (pinned.includes(from)) {
     toggleSetting(

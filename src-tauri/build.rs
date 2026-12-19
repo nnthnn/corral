@@ -81,6 +81,7 @@ fn main() {
             "github_capability",
             "pr_checks",
             "check_log",
+            "merge_methods",
             "merge_pr",
             "mark_pr_ready",
             "watch_worktree",

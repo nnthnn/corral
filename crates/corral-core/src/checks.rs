@@ -891,6 +891,153 @@ impl MergeMethod {
     }
 }
 
+/// The three merge methods, in menu order — the fallback for every lookup
+/// failure, so the UI keeps offering everything and GitHub stays the
+/// authority.
+const ALL_MERGE_METHODS: [MergeMethod; 3] =
+    [MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase];
+
+/// Parses `gh api graphql`'s `repository { mergeCommitAllowed squashMergeAllowed
+/// rebaseMergeAllowed }` answer into the allowed methods, in [`MergeMethod`]
+/// order. Each flag is `Option<bool>`: `null` (the token can't see the repo's
+/// settings) is treated like a lookup failure and returns all three; an
+/// explicit all-false set returns an empty list (no method is allowed —
+/// the caller must not re-offer ones GitHub would reject).
+pub fn merge_methods_from_graphql_json(json: &str) -> Vec<MergeMethod> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RepoFlags {
+        #[serde(default)]
+        merge_commit_allowed: Option<bool>,
+        #[serde(default)]
+        squash_merge_allowed: Option<bool>,
+        #[serde(default)]
+        rebase_merge_allowed: Option<bool>,
+    }
+    #[derive(Deserialize)]
+    struct Data {
+        repository: Option<RepoFlags>,
+    }
+    #[derive(Deserialize)]
+    struct Envelope {
+        #[serde(default)]
+        data: Option<Data>,
+    }
+    let Ok(envelope) = serde_json::from_str::<Envelope>(json) else {
+        return ALL_MERGE_METHODS.to_vec();
+    };
+    let Some(flags) = envelope.data.and_then(|d| d.repository) else {
+        return ALL_MERGE_METHODS.to_vec();
+    };
+    let (Some(merge), Some(squash), Some(rebase)) = (
+        flags.merge_commit_allowed,
+        flags.squash_merge_allowed,
+        flags.rebase_merge_allowed,
+    ) else {
+        return ALL_MERGE_METHODS.to_vec();
+    };
+    [
+        (MergeMethod::Merge, merge),
+        (MergeMethod::Squash, squash),
+        (MergeMethod::Rebase, rebase),
+    ]
+    .into_iter()
+    .filter_map(|(method, allowed)| allowed.then_some(method))
+    .collect()
+}
+
+/// The merge methods the PR's *base* repo allows — the repo `gh pr merge`
+/// targets, which for a fork PR isn't necessarily origin.
+///
+/// Finds the base repo from `gh pr view --json url`: the PR URL always names
+/// the repo that hosts the PR — the base repo, even for a cross-repo/fork PR
+/// (`https://github.com/<base owner>/<base repo>/pull/<n>`). Then asks
+/// `gh api graphql --hostname <host>` for that repo's three merge flags (the
+/// REST repo payload returns `null` for these on repos the token can't
+/// administer, while the GraphQL booleans are readable with plain repo
+/// access). The host from the PR URL is passed via `--hostname`, so GitHub
+/// Enterprise hosts work too.
+///
+/// Any failure — either `gh` call, an unparsable URL, a `null` flag, an
+/// unparseable answer — returns all three methods, today's behavior: the menu
+/// shows everything and GitHub rejects a method the repo forbids with its own
+/// message.
+pub fn merge_methods(dir: &Path) -> Vec<MergeMethod> {
+    let view = match crate::github::run_bounded(dir, &["pr", "view", "--json", "url"]) {
+        Ok((stdout, _)) => stdout,
+        Err(err) => {
+            tracing::warn!(
+                "merge_methods: gh pr view failed: {}",
+                err.into_error("gh pr view")
+            );
+            return ALL_MERGE_METHODS.to_vec();
+        }
+    };
+    let Some((host, owner, repo)) = base_repo_from_pr_json(&view) else {
+        tracing::warn!("merge_methods: could not determine the PR's base repository");
+        return ALL_MERGE_METHODS.to_vec();
+    };
+    let args = merge_methods_graphql_args(&host, &owner, &repo);
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    match crate::github::run_bounded(dir, &arg_refs) {
+        Ok((stdout, _)) => merge_methods_from_graphql_json(&stdout),
+        Err(err) => {
+            tracing::warn!(
+                "merge_methods: gh api graphql failed: {}",
+                err.into_error("gh api graphql")
+            );
+            ALL_MERGE_METHODS.to_vec()
+        }
+    }
+}
+
+/// The `gh api graphql` argv for `merge_methods`'s repo-flag query. The
+/// endpoint is the literal `graphql` (`gh api` switches on that word for
+/// GraphQL mode) and the host is a separate `--hostname` flag — embedding the
+/// host in the endpoint path makes `gh api` treat it as a REST endpoint.
+fn merge_methods_graphql_args(host: &str, owner: &str, repo: &str) -> Vec<String> {
+    // owner/name go over as typed `-F` variables, never spliced into the query
+    // text, so they can't change the query's shape.
+    const QUERY: &str = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed } }";
+    vec![
+        "api".into(),
+        "graphql".into(),
+        "--hostname".into(),
+        host.into(),
+        "-f".into(),
+        format!("query={QUERY}"),
+        "-F".into(),
+        format!("owner={owner}"),
+        "-F".into(),
+        format!("name={repo}"),
+    ]
+}
+
+/// `(host, owner, repo)` of the PR's base repository from `gh pr view --json
+/// url`'s output (`https://<host>/<owner>/<repo>/pull/<n>`).
+fn base_repo_from_pr_json(json: &str) -> Option<(String, String, String)> {
+    #[derive(Deserialize)]
+    struct PrView {
+        #[serde(default)]
+        url: String,
+    }
+    let view: PrView = serde_json::from_str(json).ok()?;
+    let url = url::Url::parse(&view.url).ok()?;
+    base_repo_from_pr_url(&url)
+}
+
+/// `(host, owner, repo)` for a PR URL `https://<host>/<owner>/<repo>/pull/<n>`.
+fn base_repo_from_pr_url(url: &url::Url) -> Option<(String, String, String)> {
+    let host = url.host_str()?.to_string();
+    let path = url.path().trim_start_matches('/');
+    let (repo_path, _) = path.rsplit_once("/pull/")?;
+    let (owner, repo) = repo_path.split_once('/')?;
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some((host, owner.to_string(), repo.to_string()))
+}
+
 /// Merges the current branch's open PR with `method` — `gh pr merge
 /// --merge|--squash|--rebase`.
 /// GitHub enforces branch-protection required checks server-side regardless
@@ -1120,6 +1267,217 @@ mod tests {
             let parsed: MergeMethod = serde_json::from_str(json).unwrap();
             assert_eq!(parsed, method);
         }
+    }
+
+    #[test]
+    fn merge_methods_from_graphql_json_keeps_only_allowed_flags_in_order() {
+        // Shape recorded from `gh api graphql` (query in `merge_methods`).
+        let json = r#"{"data":{"repository":{"mergeCommitAllowed":false,"squashMergeAllowed":true,"rebaseMergeAllowed":true}}}"#;
+        assert_eq!(
+            merge_methods_from_graphql_json(json),
+            vec![MergeMethod::Squash, MergeMethod::Rebase]
+        );
+        let only_squash = r#"{"data":{"repository":{"mergeCommitAllowed":false,"squashMergeAllowed":true,"rebaseMergeAllowed":false}}}"#;
+        assert_eq!(
+            merge_methods_from_graphql_json(only_squash),
+            vec![MergeMethod::Squash]
+        );
+    }
+
+    #[test]
+    fn merge_methods_from_graphql_json_keeps_an_explicit_all_false_empty() {
+        // A repo that allows nothing comes back empty: the UI shows neither
+        // method nor menu (falls back to the remembered setting only).
+        let json = r#"{"data":{"repository":{"mergeCommitAllowed":false,"squashMergeAllowed":false,"rebaseMergeAllowed":false}}}"#;
+        assert!(merge_methods_from_graphql_json(json).is_empty());
+    }
+
+    #[test]
+    fn merge_methods_from_graphql_json_falls_back_to_all_when_null_or_unparseable() {
+        let all = vec![MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase];
+        assert_eq!(merge_methods_from_graphql_json("not json"), all);
+        assert_eq!(merge_methods_from_graphql_json("{}"), all);
+        // `null` flags (the token can't see the repo's settings) are a lookup
+        // failure, not "nothing allowed".
+        assert_eq!(
+            merge_methods_from_graphql_json(
+                r#"{"data":{"repository":{"mergeCommitAllowed":null,"squashMergeAllowed":null,"rebaseMergeAllowed":null}}}"#
+            ),
+            all
+        );
+        assert_eq!(merge_methods_from_graphql_json(r#"{"data":{}}"#), all);
+    }
+
+    #[test]
+    fn base_repo_from_pr_json_reads_the_url_for_same_repo_and_fork_prs() {
+        // Real `gh pr view --json url,isCrossRepository -R cli/cli 15389`
+        // (same-repo) and `… 15381` (fork PR) output: the URL names the base
+        // repo — cli/cli — in both cases, never the fork.
+        for json in [
+            r#"{"isCrossRepository":false,"url":"https://github.com/cli/cli/pull/15389"}"#,
+            r#"{"isCrossRepository":true,"url":"https://github.com/cli/cli/pull/15381"}"#,
+        ] {
+            assert_eq!(
+                base_repo_from_pr_json(json),
+                Some((
+                    "github.com".to_string(),
+                    "cli".to_string(),
+                    "cli".to_string()
+                )),
+                "{json}"
+            );
+        }
+        assert_eq!(base_repo_from_pr_json("{}"), None);
+        assert_eq!(base_repo_from_pr_json(r#"{"url":"not a url"}"#), None);
+    }
+
+    #[test]
+    fn base_repo_from_pr_json_keeps_the_hostname_for_enterprise_hosts() {
+        let json = r#"{"url":"https://ghe.example.com/o/r/pull/1"}"#;
+        assert_eq!(
+            base_repo_from_pr_json(json),
+            Some((
+                "ghe.example.com".to_string(),
+                "o".to_string(),
+                "r".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn merge_methods_graphql_args_use_the_graphql_word_and_hostname_flag() {
+        // `gh api` only enters GraphQL mode when the endpoint arg is the
+        // literal `graphql`; the host must be a separate `--hostname` flag —
+        // `/{host}/graphql` is a REST path and 404s.
+        let args = merge_methods_graphql_args("ghe.example.com", "cli", "cli");
+        assert_eq!(
+            &args[0..5],
+            ["api", "graphql", "--hostname", "ghe.example.com", "-f"]
+        );
+        assert_eq!(
+            args[5],
+            r#"query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed } }"#
+        );
+        // owner/name travel as typed variables, not spliced into the query.
+        assert_eq!(&args[6..], ["-F", "owner=cli", "-F", "name=cli"]);
+    }
+
+    /// A `gh` shell shim on PATH that records its argv and answers the two
+    /// calls `merge_methods` makes. `api_ok: false` makes the `api` call exit
+    /// nonzero. Unix-only: shell script.
+    #[cfg(unix)]
+    fn fake_gh(
+        pr_view_json: &str,
+        graphql_json: &str,
+        api_ok: bool,
+    ) -> (tempfile::TempDir, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("argv.log");
+        let api_arm = if api_ok {
+            format!("  printf '%s' '{graphql_json}'\n")
+        } else {
+            "  echo 'HTTP 404' >&2\n  exit 1\n".to_string()
+        };
+        let script = format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "{log}"
+if [ "$1" = "pr" ]; then
+  printf '%s' '{pr_view_json}'
+elif [ "$1" = "api" ]; then
+{api_arm}else
+  echo "unexpected gh call: $*" >&2
+  exit 1
+fi
+"#,
+            log = log.display(),
+        );
+        let gh = dir.path().join("gh");
+        std::fs::write(&gh, script).unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, log)
+    }
+
+    /// Runs `merge_methods` with a fake `gh` first on PATH. `github::run_bounded`
+    /// resolves `gh` through PATH, so the env mutation is held under the
+    /// process-wide `bin::resolve_executable` lock (`crate::bin::path_lock`)
+    /// for the duration of the call — other tests (e.g. diagnostics' report
+    /// walk, which resolves `gh` via `github::probe`) read PATH too. Returns
+    /// the methods and the argv lines `gh` saw.
+    #[cfg(unix)]
+    fn run_merge_methods_with_gh(
+        pr_view_json: &str,
+        graphql_json: &str,
+        api_ok: bool,
+    ) -> (Vec<MergeMethod>, String) {
+        let _guard = crate::bin::path_lock();
+        let (dir, log) = fake_gh(pr_view_json, graphql_json, api_ok);
+        let old_path = std::env::var_os("PATH");
+        let mut paths = vec![dir.path().to_path_buf()];
+        paths.extend(std::env::split_paths(
+            old_path.as_deref().unwrap_or_default(),
+        ));
+        // SAFETY: the process-wide path lock is held for the whole mutation
+        // window, so no other test reads PATH concurrently.
+        unsafe { std::env::set_var("PATH", std::env::join_paths(paths).unwrap()) };
+        // `run_bounded` runs `gh` with `dir` as cwd, so it must be a real dir.
+        let cwd = tempfile::tempdir().unwrap();
+        let result = merge_methods(cwd.path());
+        // Drop any probe cached while the fake `gh` was on PATH before the
+        // path lock is released, so later tests see the real `gh` again.
+        crate::github::forget_cache();
+        // SAFETY: same lock as above; restoring the process PATH.
+        unsafe {
+            match old_path {
+                Some(p) => std::env::set_var("PATH", p),
+                None => std::env::remove_var("PATH"),
+            }
+        }
+        let logged = std::fs::read_to_string(&log).unwrap_or_default();
+        (result, logged)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn merge_methods_calls_gh_pr_view_then_graphql_and_filters_the_flags() {
+        // Fork PR: the URL still names the base repo (cli/cli). Real
+        // `gh pr view --json url,isCrossRepository -R cli/cli 15381` output.
+        let (methods, logged) = run_merge_methods_with_gh(
+            r#"{"isCrossRepository":true,"url":"https://github.com/cli/cli/pull/15381"}"#,
+            r#"{"data":{"repository":{"mergeCommitAllowed":false,"squashMergeAllowed":true,"rebaseMergeAllowed":true}}}"#,
+            true,
+        );
+        assert_eq!(methods, vec![MergeMethod::Squash, MergeMethod::Rebase]);
+        let lines: Vec<&str> = logged.lines().collect();
+        assert_eq!(lines.len(), 2, "{logged}");
+        assert_eq!(lines[0], "pr view --json url");
+        // Literal `graphql` endpoint (not `/<host>/graphql`) + `--hostname`,
+        // with owner/name as typed variables rather than spliced into the
+        // query text.
+        assert!(
+            lines[1].starts_with(
+                "api graphql --hostname github.com -f query=query($owner: String!, $name: String!)"
+            ),
+            "{logged}"
+        );
+        assert!(lines[1].ends_with("-F owner=cli -F name=cli"), "{logged}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn merge_methods_falls_back_to_all_when_gh_api_fails_or_flags_are_null() {
+        let all = vec![MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase];
+        // `null` flags (token can't see settings) → all three.
+        let (methods, _) = run_merge_methods_with_gh(
+            r#"{"url":"https://github.com/cli/cli/pull/1"}"#,
+            r#"{"data":{"repository":{"mergeCommitAllowed":null,"squashMergeAllowed":null,"rebaseMergeAllowed":null}}}"#,
+            true,
+        );
+        assert_eq!(methods, all);
+        // `gh api graphql` exits nonzero → all three.
+        let (methods, _) =
+            run_merge_methods_with_gh(r#"{"url":"https://github.com/cli/cli/pull/1"}"#, "", false);
+        assert_eq!(methods, all);
     }
 
     #[test]

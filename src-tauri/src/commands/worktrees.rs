@@ -574,6 +574,25 @@ pub async fn merge_pr(
     joined.str_err()
 }
 
+/// The merge methods the PR's base repo allows — see
+/// `corral_core::checks::merge_methods`. Any `gh` lookup failure falls back to
+/// all three methods; this only errors if the worktree path can't be resolved.
+/// Async + spawn_blocking because the lookup is a network call.
+#[tauri::command]
+pub async fn merge_methods(
+    project: String,
+    feature: String,
+) -> Result<Vec<corral_core::checks::MergeMethod>, String> {
+    let joined: Result<Vec<corral_core::checks::MergeMethod>, corral_core::error::Error> =
+        tauri::async_runtime::spawn_blocking(move || {
+            let path = corral_core::config::worktree_path(&project, &feature)?;
+            Ok(corral_core::checks::merge_methods(&path))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    joined.str_err()
+}
+
 /// See `merge_worktree`'s doc comment — `gh pr ready` is a real network call.
 #[tauri::command]
 pub async fn mark_pr_ready(project: String, feature: String) -> Result<(), String> {

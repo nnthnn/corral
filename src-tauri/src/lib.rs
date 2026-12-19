@@ -293,6 +293,7 @@ pub fn run() {
             commands::worktrees::github_capability,
             commands::worktrees::pr_checks,
             commands::worktrees::check_log,
+            commands::worktrees::merge_methods,
             commands::worktrees::merge_pr,
             commands::worktrees::mark_pr_ready,
             commands::worktrees::watch_worktree,

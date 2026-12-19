@@ -34,10 +34,14 @@ beforeEach(() => {
   vi.mocked(invoke).mockReset();
   // Default fallback so background calls this suite doesn't care about
   // (e.g. usePrChecksPolling's fetchPrChecks, fired whenever a rendered
-  // worktree has an open PR) resolve instead of throwing on a bare
-  // `undefined` return — individual tests still override via
-  // mockResolvedValueOnce/mockResolvedValue for the calls they assert on.
-  vi.mocked(invoke).mockResolvedValue(undefined);
+  // worktree has an open PR, and MergePrButton's merge_methods) resolve with
+  // a sensible shape instead of throwing on a bare `undefined` return —
+  // individual tests still override for the calls they assert on.
+  vi.mocked(invoke).mockImplementation((cmd) =>
+    cmd === "merge_methods"
+      ? Promise.resolve(["merge", "squash", "rebase"])
+      : Promise.resolve(undefined),
+  );
 });
 
 const dirtyStatus: GitStatus = {
@@ -707,7 +711,9 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
     vi.mocked(invoke).mockImplementation((cmd) =>
       cmd === "merge_pr"
         ? Promise.resolve({ outcome: "rejected", reason: "not now" })
-        : Promise.resolve([]),
+        : cmd === "merge_methods"
+          ? Promise.resolve(["merge", "squash", "rebase"])
+          : Promise.resolve([]),
     );
     render(<MergeButton wt={openRemoteWt} />);
     // Main half uses the remembered pick.
@@ -725,9 +731,9 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
     await vi.waitFor(() =>
       expect(screen.getByText("Merge PR")).toBeInTheDocument(),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Choose merge method" }),
-    );
+    const caret = screen.getByRole("button", { name: "Choose merge method" });
+    await vi.waitFor(() => expect(caret).not.toBeDisabled());
+    fireEvent.click(caret);
     fireEvent.click(screen.getByRole("menuitem", { name: /Rebase/ }));
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("merge_pr", {
@@ -739,7 +745,183 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
     expect(useStore.getState().settings.pr_merge_method).toBe("rebase");
   });
 
-  it("closes the menu when the caret is clicked again", () => {
+  it("lists only the merge methods the repo allows", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
+      ]),
+    });
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "merge_methods"
+        ? Promise.resolve(["squash", "rebase"])
+        : Promise.resolve(undefined),
+    );
+    render(<MergeButton wt={openRemoteWt} />);
+    // The caret stays disabled until the allowed set lands, then the menu
+    // offers only Squash/Rebase.
+    const caret = screen.getByRole("button", { name: "Choose merge method" });
+    expect(caret).toBeDisabled();
+    await vi.waitFor(() => expect(caret).not.toBeDisabled());
+    fireEvent.click(caret);
+    expect(
+      screen.getByRole("menuitem", { name: /Squash/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("menuitem", { name: /Rebase/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("menuitem", { name: /Merge commit/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("uses the first allowed method when the remembered one isn't allowed", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
+      ]),
+      settings: { ...useStore.getState().settings, pr_merge_method: "merge" },
+    });
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "merge_methods"
+        ? Promise.resolve(["squash", "rebase"])
+        : cmd === "merge_pr"
+          ? Promise.resolve({ outcome: "merged" })
+          : Promise.resolve(undefined),
+    );
+    render(<MergeButton wt={openRemoteWt} />);
+    // Wait for the allowed-set lookup to land before clicking the main half.
+    await vi.waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Choose merge method" }),
+      ).not.toBeDisabled(),
+    );
+    fireEvent.click(screen.getByText("Merge PR"));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("merge_pr", {
+        project: "corral",
+        feature: "hulling",
+        method: "squash",
+      }),
+    );
+    // The remembered setting is left alone.
+    expect(useStore.getState().settings.pr_merge_method).toBe("merge");
+  });
+
+  it("renders a plain Merge PR button when only one method is allowed", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
+      ]),
+      settings: { ...useStore.getState().settings, pr_merge_method: "merge" },
+    });
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "merge_methods"
+        ? Promise.resolve(["rebase"])
+        : cmd === "merge_pr"
+          ? Promise.resolve({ outcome: "merged" })
+          : Promise.resolve(undefined),
+    );
+    render(<MergeButton wt={openRemoteWt} />);
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Choose merge method" }),
+      ).not.toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByText("Merge PR"));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("merge_pr", {
+        project: "corral",
+        feature: "hulling",
+        method: "rebase",
+      }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Choose merge method" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders a plain button with the remembered method when none is allowed", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
+      ]),
+      settings: { ...useStore.getState().settings, pr_merge_method: "squash" },
+    });
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "merge_methods"
+        ? Promise.resolve([])
+        : cmd === "merge_pr"
+          ? Promise.resolve({ outcome: "merged" })
+          : Promise.resolve(undefined),
+    );
+    render(<MergeButton wt={openRemoteWt} />);
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Choose merge method" }),
+      ).not.toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByText("Merge PR"));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("merge_pr", {
+        project: "corral",
+        feature: "hulling",
+        method: "squash",
+      }),
+    );
+  });
+
+  it("falls back to all three methods when the lookup fails", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
+      ]),
+    });
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "merge_methods"
+        ? Promise.reject(new Error("gh failed"))
+        : Promise.resolve([]),
+    );
+    render(<MergeButton wt={openRemoteWt} />);
+    // A failed lookup leaves the set unknown: all three methods are offered
+    // and the caret becomes usable again.
+    const caret = screen.getByRole("button", { name: "Choose merge method" });
+    await vi.waitFor(() => expect(caret).not.toBeDisabled());
+    fireEvent.click(caret);
+    expect(screen.getAllByRole("menuitem")).toHaveLength(3);
+  });
+
+  it("shares one lookup between the Changes pane and the hover card", async () => {
+    useStore.setState({
+      prByWtId: new Map([
+        ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
+      ]),
+    });
+    vi.mocked(invoke).mockImplementation((cmd) =>
+      cmd === "merge_methods"
+        ? Promise.resolve(["squash"])
+        : Promise.resolve([]),
+    );
+    // Two mounted buttons for the same worktree (the hover card and the
+    // Changes pane) share the in-flight call and its cached answer.
+    render(<MergeButton wt={openRemoteWt} />);
+    render(<MergeButton wt={openRemoteWt} />);
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Choose merge method" }),
+      ).not.toBeInTheDocument(),
+    );
+    const mergeMethodsCalls = () =>
+      vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "merge_methods")
+        .length;
+    expect(mergeMethodsCalls()).toBe(1);
+    // Mounting a fresh button for the same worktree reuses the cached answer
+    // without another gh call.
+    render(<MergeButton wt={openRemoteWt} />);
+    expect(mergeMethodsCalls()).toBe(1);
+    expect(screen.getAllByRole("button", { name: "Merge PR" })).toHaveLength(3);
+  });
+
+  it("closes the menu when the caret is clicked again", async () => {
     useStore.setState({
       prByWtId: new Map([
         ["corral/hulling", { read: statusOnlyRead(openPrInfo) }],
@@ -747,6 +929,7 @@ describe("MergeButton Merge PR button (open PR, has_remote)", () => {
     });
     render(<MergeButton wt={openRemoteWt} />);
     const caret = screen.getByRole("button", { name: "Choose merge method" });
+    await vi.waitFor(() => expect(caret).not.toBeDisabled());
     fireEvent.pointerDown(caret);
     fireEvent.click(caret);
     expect(screen.getByRole("menu")).toBeInTheDocument();
@@ -764,5 +947,19 @@ describe("mergeMethodFromSetting", () => {
     expect(mergeMethodFromSetting("")).toBe("merge");
     expect(mergeMethodFromSetting(undefined)).toBe("merge");
     expect(mergeMethodFromSetting("fast-forward")).toBe("merge");
+  });
+
+  it("falls back to the first allowed method when the setting isn't allowed", () => {
+    expect(mergeMethodFromSetting("merge", ["squash", "rebase"])).toBe(
+      "squash",
+    );
+    expect(mergeMethodFromSetting("rebase", ["merge", "squash"])).toBe("merge");
+    expect(mergeMethodFromSetting("squash", ["squash"])).toBe("squash");
+    expect(mergeMethodFromSetting("", ["rebase", "squash"])).toBe("squash");
+  });
+
+  it("keeps the remembered pick when the repo allows no method", () => {
+    expect(mergeMethodFromSetting("squash", [])).toBe("squash");
+    expect(mergeMethodFromSetting("", [])).toBe("merge");
   });
 });
