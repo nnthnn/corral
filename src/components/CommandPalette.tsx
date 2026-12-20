@@ -4,6 +4,7 @@ import {
   FolderGit2,
   FolderPlus,
   House,
+  Keyboard,
   Pencil,
   Pin,
   PinOff,
@@ -30,6 +31,7 @@ import { loadAll } from "../lib/data";
 import { openIn, openWithTargets } from "../lib/open-with";
 import { addProject, openNewProjectDialog } from "../lib/projects";
 import { stopRun } from "../lib/run";
+import { CHORDS, chordText } from "../lib/shortcuts";
 import { useTicketSource } from "../lib/tickets";
 import { openDeleteDialog, togglePin } from "../lib/worktrees";
 import { currentWt, useStore, visibleWorktreeIds } from "../store";
@@ -42,6 +44,7 @@ import {
   wtId,
 } from "../utils";
 import { Highlight } from "./Highlight";
+import { Keycaps } from "./Keycaps";
 import {
   AgentStateMark,
   useWorktreeMarks,
@@ -79,7 +82,7 @@ function appActions(ticketLabel: string): Action[] {
       key: "home",
       label: "Home",
       Icon: House,
-      keys: [shortcutLabel("⇧H")],
+      keys: [chordText(CHORDS.home)],
       run: goHome,
     },
     {
@@ -87,8 +90,16 @@ function appActions(ticketLabel: string): Action[] {
       key: "settings",
       label: "Settings",
       Icon: Settings,
-      keys: [shortcutLabel(",")],
+      keys: [chordText(CHORDS.settings)],
       run: () => useStore.setState({ settingsOpen: true }),
+    },
+    {
+      kind: "action",
+      key: "shortcuts",
+      label: "Keyboard shortcuts",
+      Icon: Keyboard,
+      keys: [chordText(CHORDS.shortcuts)],
+      run: () => useStore.setState({ shortcutsOpen: true }),
     },
     {
       kind: "action",
@@ -269,25 +280,10 @@ function PaletteWorktreeRow({
       <span className="flex shrink-0 items-center gap-2">
         <WorktreeStateMark marks={marks} />
         {shortcut !== undefined && (
-          <Keys keys={[shortcutLabel(String(shortcut))]} />
+          <Keycaps keys={[shortcutLabel(String(shortcut))]} />
         )}
       </span>
     </>
-  );
-}
-
-function Keys({ keys }: { keys: string[] }) {
-  return (
-    <span className="flex items-center gap-1">
-      {keys.map((k) => (
-        <kbd
-          key={k}
-          className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-sm border border-border bg-bg px-1 font-mono text-label text-muted"
-        >
-          {k}
-        </kbd>
-      ))}
-    </span>
   );
 }
 
@@ -602,7 +598,7 @@ export function CommandPalette() {
                         <span className="min-w-0 flex-1 truncate text-body">
                           <Highlight text={item.label} needle={q} />
                         </span>
-                        {item.keys && <Keys keys={item.keys} />}
+                        {item.keys && <Keycaps keys={item.keys} />}
                       </>
                     )}
                   </div>
@@ -613,19 +609,19 @@ export function CommandPalette() {
         </div>
         <div className="flex items-center gap-3.5 border-t border-border px-3 py-1.5 text-label text-muted">
           <span className="flex items-center gap-1.5">
-            <Keys keys={["↑", "↓"]} />
+            <Keycaps keys={["↑", "↓"]} />
             move
           </span>
           <span className="flex items-center gap-1.5">
-            <Keys keys={["↵"]} />
+            <Keycaps keys={["↵"]} />
             open
           </span>
           <span className="flex items-center gap-1.5">
-            <Keys keys={["⇥"]} />
+            <Keycaps keys={["⇥"]} />
             next section
           </span>
           <span className="flex items-center gap-1.5">
-            <Keys keys={["esc"]} />
+            <Keycaps keys={["esc"]} />
             close
           </span>
         </div>

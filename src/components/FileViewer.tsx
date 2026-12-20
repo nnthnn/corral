@@ -526,7 +526,7 @@ export function FileViewer() {
       if (st.activeTab !== "file") return;
       // A modal over the File tab owns the keyboard, focused input or not
       // (the same guard the global Ctrl+Tab uses).
-      if (st.paletteOpen || st.settingsOpen) return;
+      if (st.paletteOpen || st.settingsOpen || st.shortcutsOpen) return;
       if (isEditableTarget(e)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "j") jumpTo(1);
@@ -634,7 +634,11 @@ export function FileViewer() {
   // tab is active, so the `activeTab` check matters.
   useEffect(() => {
     function onFindKey(e: KeyboardEvent) {
-      if (useStore.getState().activeTab !== "file") return;
+      const st = useStore.getState();
+      if (st.activeTab !== "file") return;
+      // A modal over the File tab owns the keyboard (same guard as the
+      // diff's j/k/n/p below).
+      if (st.paletteOpen || st.settingsOpen || st.shortcutsOpen) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
       if (e.key.toLowerCase() !== "f") return;
       // A body with no searchable lines (an image, rendered markdown) leaves

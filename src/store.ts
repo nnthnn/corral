@@ -233,6 +233,9 @@ export interface AppState {
   paletteOpen: boolean;
   /** Whether the Linear ticket picker is open. See `LinearIssueDialog`. */
   linearDialogOpen: boolean;
+  /** Whether the keyboard shortcuts sheet (Ctrl/Cmd+/) is open. See
+   * `ShortcutsDialog`. */
+  shortcutsOpen: boolean;
   /** Which section Settings opens scrolled to, or `null` for the top. Set by
    * `openGithubSettings` so the GitHub warning and the PR pane's empty state
    * land the user on the row that explains the problem; `SettingsForm` clears
@@ -455,6 +458,7 @@ export const useStore = create<AppState>(() => ({
   settingsOpen: false,
   paletteOpen: false,
   linearDialogOpen: false,
+  shortcutsOpen: false,
   settingsSection: null,
   github: null,
   needsCustomChrome: false,

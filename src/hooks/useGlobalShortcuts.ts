@@ -17,13 +17,30 @@ import { useStore, visibleWorktreeIds, worktreeTabIds } from "../store";
  * WebGL rendering glitches). Ctrl/⌘ + Shift + D writes a diagnostic report of
  * the active terminal to a file (see `SessionManager.dumpActive`).
  * Ctrl/⌘ + K toggles the command palette; Ctrl/⌘
- * + , opens Settings. All fire on `keydown` in the capture phase, so they
+ * + , opens Settings; Ctrl/⌘ + / toggles the keyboard shortcuts sheet (whose
+ * list, `SHORTCUT_GROUPS`, must follow any change made here). All fire on `keydown` in the capture phase, so they
  * beat the terminal (which only sees `keypress`-equivalent data). While the
  * File tab is active, +/-/0 zoom its font instead of the terminal's.
  */
+/** Chords the sheet's filter field needs for itself: copy, cut, paste,
+ * select all, undo and redo. */
+const SHEET_EDITING_KEYS = ["c", "x", "v", "a", "z", "y"];
+
 function handleShortcut(e: KeyboardEvent): void {
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
   const s = useStore.getState();
+
+  // The shortcuts sheet is a modal over everything: only its own toggle and
+  // the palette (which replaces it) work from it. Anything else would act on
+  // the hidden panes behind it (switch worktree, zoom or dump the terminal)
+  // while it lists those very keys. Editing keys stay with the filter field.
+  if (s.shortcutsOpen) {
+    const key = e.key.toLowerCase();
+    if (key !== "/" && key !== "k") {
+      if (!SHEET_EDITING_KEYS.includes(key)) e.preventDefault();
+      return;
+    }
+  }
 
   if (e.shiftKey && e.key.toLowerCase() === "r") {
     e.preventDefault();
@@ -74,7 +91,7 @@ function handleShortcut(e: KeyboardEvent): void {
   if (e.key === "Tab") {
     // Don't cycle the (hidden) center-pane tabs while a full-window overlay
     // is up — Settings and the command palette both own the screen.
-    if (s.settingsOpen || s.paletteOpen) return;
+    if (s.settingsOpen || s.paletteOpen || s.shortcutsOpen) return;
     const ids = worktreeTabIds(s);
     if (ids.length === 0) return;
     e.preventDefault();
@@ -106,10 +123,28 @@ function handleShortcut(e: KeyboardEvent): void {
   } else if (e.key === ",") {
     e.preventDefault();
     useStore.setState({ settingsOpen: true });
+  } else if (e.key === "/") {
+    // Shift is allowed: on layouts where "/" is a shifted key (German,
+    // French: Shift+7, Shift+:) the chord can't be typed without it. Matched
+    // on `key`, not `code`, because `code` names the US position ("Slash"),
+    // which is another character there. US Shift+/ reports "?", so it
+    // doesn't land here.
+    e.preventDefault();
+    // The sheet is a modal: the palette (not one) would sit under it.
+    useStore.setState({ shortcutsOpen: !s.shortcutsOpen, paletteOpen: false });
   } else if (e.key.toLowerCase() === "k") {
     e.preventDefault();
-    useStore.setState({ paletteOpen: !useStore.getState().paletteOpen });
-  } else if (e.key.toLowerCase() === "f" && s.settingsOpen) {
+    // The palette from the sheet replaces it, as it isn't a modal and would
+    // otherwise open underneath.
+    useStore.setState({
+      paletteOpen: !useStore.getState().paletteOpen,
+      shortcutsOpen: false,
+    });
+  } else if (
+    e.key.toLowerCase() === "f" &&
+    s.settingsOpen &&
+    !s.shortcutsOpen
+  ) {
     // Find, inside Settings: focuses the header's search field when Settings
     // is the surface on screen. Elsewhere Ctrl/Cmd+F stays the webview's
     // own (no-op) find, so this doesn't steal it from the terminal.
@@ -132,6 +167,11 @@ function handleEscape(e: KeyboardEvent): void {
   // behind it.
   if (findOwnsEscape()) return;
   const s = useStore.getState();
+  // The shortcuts sheet can open over anything, Settings and the palette
+  // included. Its native `cancel` closes it (like the modals below), and
+  // unlike them nothing behind it may go too, so it returns before the
+  // palette and Settings are considered.
+  if (s.shortcutsOpen) return;
   // Native <dialog> modals close themselves via their own `cancel` handler;
   // they don't stop propagation, so bail here or Escape would also tear down
   // the tab open behind the dialog.

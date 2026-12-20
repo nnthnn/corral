@@ -344,6 +344,92 @@ describe("useGlobalShortcuts", () => {
     expect(useStore.getState().fileTab).toEqual({ path: "x" });
   });
 
+  it("Ctrl+/ toggles the shortcuts sheet, closing the palette", () => {
+    useStore.setState({ paletteOpen: true });
+    renderHook(() => useGlobalShortcuts());
+    expect(keydown("/").defaultPrevented).toBe(true);
+    expect(useStore.getState().shortcutsOpen).toBe(true);
+    expect(useStore.getState().paletteOpen).toBe(false);
+    keydown("/", { ctrlKey: false, metaKey: true });
+    expect(useStore.getState().shortcutsOpen).toBe(false);
+  });
+
+  it("Ctrl+N, Ctrl+Shift+H and zoom do nothing behind the shortcuts sheet", () => {
+    useStore.setState({
+      projects: ["corral"],
+      worktrees: [wt("hulling"), wt("churning")],
+      selectedId: "corral/hulling",
+      shortcutsOpen: true,
+    });
+    renderHook(() => useGlobalShortcuts());
+    expect(keydown("2").defaultPrevented).toBe(true);
+    keydown("H", { shiftKey: true });
+    keydown("]");
+    expect(useStore.getState().selectedId).toBe("corral/hulling");
+    expect(useStore.getState().shortcutsOpen).toBe(true);
+  });
+
+  it("Ctrl+Shift+/ toggles the sheet too, for layouts where / is shifted", () => {
+    renderHook(() => useGlobalShortcuts());
+    expect(keydown("/", { shiftKey: true }).defaultPrevented).toBe(true);
+    expect(useStore.getState().shortcutsOpen).toBe(true);
+    keydown("/", { shiftKey: true });
+    expect(useStore.getState().shortcutsOpen).toBe(false);
+  });
+
+  it("leaves Settings' Ctrl+F alone under the sheet", () => {
+    const input = document.createElement("input");
+    input.className = "settings-search-input";
+    const pane = document.createElement("div");
+    pane.id = "settings-pane";
+    pane.appendChild(input);
+    document.body.appendChild(pane);
+    useStore.setState({ settingsOpen: true, shortcutsOpen: true });
+    renderHook(() => useGlobalShortcuts());
+    expect(keydown("f").defaultPrevented).toBe(true);
+    expect(document.activeElement).not.toBe(input);
+    pane.remove();
+  });
+
+  it("claims Ctrl/Cmd+S under the sheet, so Settings can't save from there", () => {
+    useStore.setState({ shortcutsOpen: true, settingsOpen: true });
+    renderHook(() => useGlobalShortcuts());
+    expect(
+      keydown("s", { ctrlKey: false, metaKey: true }).defaultPrevented,
+    ).toBe(true);
+  });
+
+  it("leaves the sheet's filter its editing keys", () => {
+    useStore.setState({ shortcutsOpen: true });
+    renderHook(() => useGlobalShortcuts());
+    for (const key of ["c", "v", "x", "a", "z"]) {
+      expect(keydown(key).defaultPrevented).toBe(false);
+    }
+  });
+
+  it("Ctrl+K from the shortcuts sheet swaps it for the palette", () => {
+    useStore.setState({ shortcutsOpen: true });
+    renderHook(() => useGlobalShortcuts());
+    keydown("k");
+    expect(useStore.getState().paletteOpen).toBe(true);
+    expect(useStore.getState().shortcutsOpen).toBe(false);
+  });
+
+  it("Escape leaves Settings and tabs alone while the shortcuts sheet is open", () => {
+    useStore.setState({
+      shortcutsOpen: true,
+      settingsOpen: true,
+      activeTab: "file",
+      fileTab: { path: "x" },
+    });
+    renderHook(() => useGlobalShortcuts());
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    expect(useStore.getState().settingsOpen).toBe(true);
+    expect(useStore.getState().activeTab).toBe("file");
+  });
+
   it("Escape closes the palette before settings", () => {
     useStore.setState({ paletteOpen: true, settingsOpen: true });
     renderHook(() => useGlobalShortcuts());
