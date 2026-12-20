@@ -11,7 +11,7 @@ const refit = vi.fn();
 
 vi.mock("../session", () => ({
   SessionManager: vi.fn().mockImplementation(function SessionManager() {
-    return { show, hideAll, has, refit };
+    return { show, hideAll, has, refit, dispose: vi.fn() };
   }),
   THEME: {
     background: "#1a1510",

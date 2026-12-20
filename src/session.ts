@@ -436,6 +436,11 @@ export class SessionManager {
    * a terminal for the id, the entry's terminal write path takes over the
    * same `PullState` (see `createTerminal`). */
   private pullLoops = new Map<string, SessionPullState>();
+  /** Every loop `ensurePullLoop` has ever started, including ones already
+   * removed from `pullLoops` while suspended in `resyncPull`/`attachInto`.
+   * `dispose()` closes and wakes all of them, not just the ones still in
+   * the map. */
+  private allPullLoops = new Set<SessionPullState>();
   private fontSize: number;
   private onFontSizeChange?: (size: number) => void;
   private fontFamily: string;
@@ -486,6 +491,15 @@ export class SessionManager {
    * chunks without discarding the new spawn's (and vice versa). Dropped on
    * `closeTerminal`. */
   private deferredOutput = new Map<string, DeferredChunk[]>();
+  /** Teardown handles for everything the constructor subscribes to — the
+   * event/transport listeners, the ResizeObserver, the window resize listener,
+   * the store subscription and the drag-drop handler. All run in `dispose()`,
+   * so a manager that isn't an app-lifetime singleton anymore (HMR, a
+   * "restart terminal host" action, a test) can let go of them. */
+  private disposers: Array<() => void> = [];
+  /** Set by `dispose()`, so async setup that lands afterwards (a `listen()`
+   * promise, say) tears its handle down instead of re-subscribing. */
+  private disposed = false;
 
   constructor(opts: {
     /** The `#terminals` element React mounts and owns; SessionManager
@@ -542,8 +556,12 @@ export class SessionManager {
     // self-healing pattern the Run/Setup log viewers use (`RunPanel.tsx`);
     // `fitActive()` itself no-ops while the pane is hidden (zero box), so this
     // can't shrink a live PTY to xterm's 1×1 minimum.
-    new ResizeObserver(() => this.fitActive()).observe(this.termsEl);
-    window.addEventListener("resize", () => this.fitActive());
+    const observer = new ResizeObserver(() => this.fitActive());
+    observer.observe(this.termsEl);
+    this.disposers.push(() => observer.disconnect());
+    const onResize = () => this.fitActive();
+    window.addEventListener("resize", onResize);
+    this.disposers.push(() => window.removeEventListener("resize", onResize));
 
     // Wait for `platform_defaults` when the store doesn't have it yet, then
     // switch to the pull transport if that's what the backend is. A new
@@ -555,9 +573,10 @@ export class SessionManager {
         unsubscribe();
         this.applyPullTransport(envUsesPullTransport());
       });
+      this.disposers.push(unsubscribe);
     }
 
-    listen<OutputEvent>("session-output", (e) => {
+    this.listenTracked<OutputEvent>("session-output", (e) => {
       if (this.usePullTransport) {
         // The push carries no bytes here, just a wake-up for the pull loop
         // (a new session's first output, or an exit edge, shouldn't wait for
@@ -579,7 +598,7 @@ export class SessionManager {
 
     this.setupDragDrop();
 
-    listen<ExitEvent>("session-exit", (e) => {
+    this.listenTracked<ExitEvent>("session-exit", (e) => {
       // A spawn that has already been replaced by a newer one (its exit
       // racing the replacement's start) is not the session the store or the
       // terminal is showing: its exit must not mark the replacement
@@ -678,9 +697,85 @@ export class SessionManager {
       }
     });
 
-    listen<StatusEvent>("session-status", (e) => {
+    this.listenTracked<StatusEvent>("session-status", (e) => {
       this.onStatus?.(e.payload.id, e.payload.waiting, e.payload.last_summary);
     });
+  }
+
+  /** `listen()` returns its unlisten handle asynchronously — the Promise
+   * resolves once the IPC listener is registered. Record the handle in
+   * `disposers` when it lands (or immediately tear it down if `dispose()` ran
+   * while it was in flight), so `listen` callers stay sync-looking. */
+  private listenTracked<T>(
+    event: string,
+    handler: (e: { payload: T }) => void,
+  ) {
+    // Guard inside the wrapper too: an event can still arrive between
+    // `dispose()` and the backend acking the unlisten (the async window the
+    // late-handle test exercises), and must not fire into a torn-down manager.
+    void listen<T>(event, (e) => {
+      if (this.disposed) return;
+      handler(e);
+    }).then(
+      (unlisten) => {
+        if (this.disposed) unlisten();
+        else this.disposers.push(unlisten);
+      },
+      () => {
+        /* event API unavailable (tests/dev tooling) */
+      },
+    );
+  }
+
+  /** Tear the manager down: stop every subscription, close every terminal,
+   * drop the pull loops, and clear the store's `sessionMgr` slot if it still
+   * points at this instance. Idempotent. */
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    // Unsubscribe first so closing the terminals below doesn't wake a pull
+    // loop or fire an event handler back into a half-torn-down manager. Each
+    // teardown is isolated: one throwing must not skip the rest (terminals
+    // left undisposed, loops still polling, the store slot still set).
+    for (const teardown of this.disposers.splice(0)) {
+      try {
+        teardown();
+      } catch {
+        /* keep tearing down */
+      }
+    }
+    for (const id of [...this.entries.keys()]) {
+      try {
+        this.closeTerminal(id);
+      } catch {
+        /* keep tearing down */
+      }
+    }
+    for (const id of [...this.pullLoops.keys()]) {
+      try {
+        this.stopPullLoop(id);
+      } catch {
+        /* keep tearing down */
+      }
+    }
+    // A loop removed from `pullLoops` while suspended (e.g. a gone-session
+    // `stopPullLoop` racing its own `resyncPull`/`attachInto`) isn't reached
+    // above; close and wake every loop ever started so none keeps waiting on
+    // its idle timer.
+    for (const state of this.allPullLoops) {
+      state.closed = true;
+      state.wake?.();
+    }
+    this.allPullLoops.clear();
+    this.live.clear();
+    this.hintBuffers.clear();
+    this.hintedSessions.clear();
+    this.pendingPrefills.clear();
+    this.deferredOutput.clear();
+    this.activeId = null;
+    if (useStore.getState().sessionMgr === this) {
+      useStore.setState({ sessionMgr: null });
+    }
   }
 
   /** Apply the backend's transport choice and tell it what the frontend is
@@ -813,7 +908,7 @@ export class SessionManager {
    * and callbacks. (The backend keeps its own scrollback for whenever a
    * terminal is shown.) */
   private ensurePullLoop(id: string, seq?: number) {
-    if (this.pullLoops.has(id)) return;
+    if (this.disposed || this.pullLoops.has(id)) return;
     const state: SessionPullState = {
       seq: seq ?? this.live.get(id)?.seq,
       offset: 0,
@@ -823,12 +918,15 @@ export class SessionManager {
       generation: 0,
     };
     this.pullLoops.set(id, state);
-    void this.runPullLoop(id, state);
+    this.allPullLoops.add(state);
+    void this.runPullLoop(id, state).finally(() => {
+      this.allPullLoops.delete(state);
+    });
   }
 
   /** Run `id`'s pull loop until `state.closed`. Pull mode only. */
   private async runPullLoop(id: string, state: SessionPullState) {
-    while (!state.closed) {
+    while (!state.closed && !this.disposed) {
       const entry = this.entries.get(id);
       // A pull is never issued for a given (spawn, offset) baseline while a
       // re-attach is pending: `trackSession` with a terminal entry flags the
@@ -992,7 +1090,7 @@ export class SessionManager {
   /** Resolve when `state.wake()` fires (and, if `timeoutMs > 0`, after
    * `timeoutMs` at the latest; `0` = wake only). */
   private sleepPullFor(state: SessionPullState, timeoutMs: number) {
-    if (state.closed) return Promise.resolve();
+    if (state.closed || this.disposed) return Promise.resolve();
     state.sleeping = true;
     return new Promise<void>((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1065,17 +1163,21 @@ export class SessionManager {
       readText()
         .catch(() => "")
         .then(async (text) => {
+          // `dispose()` may have run while the clipboard promise was
+          // pending; the entry's terminal is already disposed and removed.
+          if (this.disposed) return;
           if (text) {
             entry.term.paste(text);
             return;
           }
           const image = await readImage().catch(() => null);
-          if (!image) return;
+          if (!image || this.disposed) return;
           const [rgba, size] = await Promise.all([image.rgba(), image.size()]);
           const png = await rgbaToPng(rgba, size.width, size.height);
           const path = await invoke("save_pasted_image", {
             bytes: Array.from(png),
           });
+          if (this.disposed) return;
           entry.term.paste(`"${path}" `);
         })
         .catch((err) => showError({ title: "Couldn't paste", output: err }));
@@ -1128,7 +1230,8 @@ export class SessionManager {
    * often than the mid-turn interleaving it was meant to prevent.)
    */
   private setupDragDrop() {
-    getCurrentWebview().onDragDropEvent((event) => {
+    const pending = getCurrentWebview().onDragDropEvent((event) => {
+      if (this.disposed) return;
       if (event.payload.type === "drop") {
         this.termsEl.classList.remove("drag-over");
         this.handleDrop(event.payload.paths, event.payload.position);
@@ -1141,6 +1244,20 @@ export class SessionManager {
         this.termsEl.classList.remove("drag-over");
       }
     });
+    // The real Tauri API returns a Promise<UnlistenFn>; tests stub the call
+    // with a bare `vi.fn()` (no return value), so guard the promise shape.
+    void Promise.resolve(pending).then(
+      (unlisten) => {
+        if (typeof unlisten !== "function") return;
+        if (this.disposed) unlisten();
+        else this.disposers.push(unlisten);
+      },
+      (err) => {
+        // Registration failure (permission/plugin missing) would otherwise
+        // leave file-drop silently dead; warn so it's diagnosable.
+        console.warn("drag-drop unavailable:", err);
+      },
+    );
   }
 
   private overTerminal(position: { x: number; y: number }): boolean {
@@ -1201,6 +1318,7 @@ export class SessionManager {
    * paints over the top of it. An attach already in flight is ignored by
    * `createTerminal` when its reply names the old spawn. */
   trackSession(id: string, seq?: number) {
+    if (this.disposed) return;
     this.resetStream(id, seq);
     if (this.usePullTransport) {
       // A fresh spawn's stream starts at offset 0 with its own seq. The
@@ -1248,6 +1366,9 @@ export class SessionManager {
 
   /** Make `id`'s terminal the visible one, creating + attaching if needed. */
   async show(id: string) {
+    // A disposed manager is unusable: `show` would otherwise create an xterm
+    // in the container and attach a session `dispose()` already tore down.
+    if (this.disposed) return;
     // Flip visibility *before* awaiting the attach below. `createTerminal`
     // registers its entry synchronously, so a second `show()` in this window
     // already finds it — but it awaits `attach_session`, and callers don't
@@ -1393,6 +1514,10 @@ export class SessionManager {
     state.closed = true;
     state.wake?.();
     this.pullLoops.delete(id);
+    // Drop from `allPullLoops` too (not just via `runPullLoop`'s `.finally`
+    // in `ensurePullLoop`), so normally-stopped loops don't linger in the
+    // set until `dispose()`.
+    this.allPullLoops.delete(state);
   }
 
   /** The session exited: wake its pull loop (it may be asleep) and let it
@@ -1427,11 +1552,16 @@ export class SessionManager {
   /** Stop every session's pull loop (used when the manager is going away —
    * the `#terminals` container unmounting, or tests tearing one down). */
   stopAllPullLoops() {
-    for (const state of this.pullLoops.values()) {
+    // Close and wake every loop ever started — including ones already
+    // removed from `pullLoops` while parked in `waitPull`/`resyncPull` —
+    // before dropping them, so none keeps its timer/poll alive after the
+    // map (and `allPullLoops`) is cleared.
+    for (const state of this.allPullLoops) {
       state.closed = true;
       state.wake?.();
     }
     this.pullLoops.clear();
+    this.allPullLoops.clear();
   }
 
   /** Scan a decoded output chunk for known opencode2 upstream errors and, on
@@ -1844,6 +1974,10 @@ export class SessionManager {
         receivedAtCall = before?.received ?? 0;
         const callSeq = before?.seq;
         attach = await invoke("attach_session", { id });
+        // `dispose()` ran while the attach was in flight: the entry it was
+        // attaching (if any) is already disposed and removed, so don't write
+        // into it or re-register stream/loop state.
+        if (this.disposed) return;
         attachSeq = attach.info?.session_seq;
         const trackedNow = this.live.get(id)?.seq;
         // The reply describes whichever spawn the backend held when it was

@@ -11,6 +11,7 @@ vi.mock("../session", () => ({
       show: vi.fn(),
       hideAll: vi.fn(),
       has: vi.fn().mockReturnValue(false),
+      dispose: vi.fn(),
     };
   }),
   THEME: {

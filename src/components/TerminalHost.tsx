@@ -77,6 +77,11 @@ export function TerminalHost() {
       },
     });
     useStore.setState({ sessionMgr });
+    // The manager is otherwise an app-lifetime singleton, but if this host
+    // ever unmounts (HMR, a future "restart terminal host") let go of its
+    // listeners and terminals instead of leaking them past the DOM node it
+    // was mounted in.
+    return () => sessionMgr.dispose();
   }, []);
 
   // `terminalsVersion` is in the deps list but not read syntactically: the
