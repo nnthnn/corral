@@ -603,6 +603,31 @@ for itself, not for the test.
   from a loose binary makes macOS hand the notification's click to the
   *installed* copy, so unbundled builds use Terminal, the same attribution
   tauri-plugin-notification uses in dev.
+- **The macOS notification banner icon is cached by bundle id + version, and
+  can go stale after a local build** ("again"!). `NSUserNotification`'s private
+  `_identityImage` (`mac-notification-sys`'s `app_icon`) is ignored on current
+  macOS: the banner's left-side tile is resolved through LaunchServices by
+  bundle identifier and drawn from IconServices' cache. Two things went wrong
+  and both must stay fixed:
+  1. **Stale LaunchServices records.** Months of local `tauri build`s, worktree
+     bundles and mounted DMGs left ~106 `dev.corral.desktop` records, including
+     mounted `/Volumes/dmg.*` copies from before the red-tile icon (v0.7 with
+     the old transparent Buck cut-out). A lookup could land on one of those and
+     show the old icon. `lib.rs` now runs `notification_registration` at
+     startup: `lsregister -f` on the running bundle, then `lsregister -u` for
+     every *other* record with our identifier.
+  2. **The icon cache is keyed on the bundle version.** Even with the stale
+     records gone, Notification Center keeps the corrupt/old cached bitmap
+     for `dev.corral.desktop` at the same `CFBundleVersion` (it logs
+     `iconservice… Failed to read bitmap image from cache data` and falls back).
+     `src-tauri/tauri.macos.conf.json` therefore carries
+     `bundle.macOS.bundleVersion` (→ `CFBundleVersion`), and
+     `scripts/bump-version.sh` bumps it with the app version — a fresh version
+     forces IconServices to re-resolve the bundle's icon. Dev never hit this
+     because a loose binary (`just run`) posts as `com.apple.Terminal`.
+  If a release still shows the old icon after a bundle-version bump, clear the
+  system icon cache once: `sudo rm -rf /Library/Caches/com.apple.iconservices.store`
+  and `killall NotificationCenter` (rebuilds automatically).
 - **The macOS Dock badge tracks *notifications*, not session state.** It is set
   in `notify()` (`lib/notifications.ts`), so anything that sends a notification
   badges the icon. It is a boolean, and it clears in exactly one place:
