@@ -49,6 +49,11 @@ done
 cargo_toml="Cargo.toml"
 pkg_json="package.json"
 tauri_conf="src-tauri/tauri.conf.json"
+# macOS bundle version (CFBundleVersion). Kept in step with the app version so
+# every release gets a fresh CFBundleVersion — macOS caches a notification icon
+# per bundle identifier and only re-resolves it when the version changes; a
+# release that kept the old one would keep showing the stale cached icon.
+macos_conf="src-tauri/tauri.macos.conf.json"
 
 # --- read the current version (source of truth: the workspace package version) ---
 cargo_version() {
@@ -69,6 +74,12 @@ json_version() {
   sed -n 's/^  "version": "\([^"]*\)".*/\1/p' "$1" | head -n1
 }
 
+# The macOS config's `bundleVersion` (CFBundleVersion) — nested two levels under
+# `bundle.macOS`, so it can't use `json_version`'s two-space "version" pattern.
+macos_bundle_version() {
+  sed -n 's/^      "bundleVersion": "\([^"]*\)".*/\1/p' "$1" | head -n1
+}
+
 # --- fail loudly if the three files have drifted apart ---
 for f in "$pkg_json" "$tauri_conf"; do
   v="$(json_version "$f")"
@@ -77,6 +88,9 @@ for f in "$pkg_json" "$tauri_conf"; do
     exit 1
   fi
 done
+# `bundleVersion` is not part of the drift check: it only has to *change* on a
+# bump so macOS re-resolves the icon. A branch whose macOS config predates it
+# (or carries a different value) is still bumpable — it gets set to $next.
 
 # --- compute the next version ---
 IFS='.' read -r major minor patch <<< "$current"
@@ -115,6 +129,29 @@ replace_first "$cargo_toml" "version = \"$current\"" "version = \"$next\""
 for f in "$pkg_json" "$tauri_conf"; do
   replace_first "$f" "\"version\": \"$current\"" "\"version\": \"$next\""
 done
+# macOS bundleVersion: rewrite whatever value is there (or add the key when
+# the branch predates it), so every bump yields a fresh CFBundleVersion
+# regardless of the starting value.
+bundle_version="$(macos_bundle_version "$macos_conf")"
+if [[ -n "$bundle_version" ]]; then
+  replace_first "$macos_conf" "\"bundleVersion\": \"$bundle_version\"" "\"bundleVersion\": \"$next\""
+else
+  # Insert after the `signingIdentity` line, keeping the file's 6-space indent.
+  # Add the comma the previous last member needs if it doesn't have one.
+  tmp="$(mktemp "${TMPDIR:-/tmp}/corral-bump.XXXXXX")"
+  awk -v line="      \"bundleVersion\": \"$next\"" '
+    !done && /"signingIdentity":/ {
+      if ($0 !~ /,[[:space:]]*$/) $0 = $0 ","
+      print
+      print line
+      done = 1
+      next
+    }
+    { print }
+  ' "$macos_conf" >"$tmp"
+  cat "$tmp" >"$macos_conf"
+  rm -f "$tmp"
+fi
 
 # --- confirm the edits landed (a no-op replacement would otherwise only show
 # up much later, as a tag on the old version) ---
@@ -128,6 +165,10 @@ for f in "$pkg_json" "$tauri_conf"; do
     exit 1
   fi
 done
+if [[ "$(macos_bundle_version "$macos_conf")" != "$next" ]]; then
+  echo "error: failed to bump $macos_conf bundleVersion to $next" >&2
+  exit 1
+fi
 
 # --- refresh Cargo.lock (cargo metadata rewrites the three workspace-member
 # version entries so a `cargo build --locked` on the tag stays reproducible) ---
@@ -142,7 +183,7 @@ if (( no_commit )); then
   exit 0
 fi
 
-git add "$cargo_toml" "$pkg_json" "$tauri_conf" "Cargo.lock"
+git add "$cargo_toml" "$pkg_json" "$tauri_conf" "$macos_conf" "Cargo.lock"
 git commit -m "chore: bump version to $tag"
 
 if (( no_tag )); then

@@ -9,6 +9,7 @@ mod files_cache;
 mod hook_listener;
 mod idle_timeout;
 mod logging;
+mod notification_registration;
 mod opencode_events;
 mod pr_poll;
 mod watch;
@@ -406,6 +407,14 @@ pub fn run() {
             }
 
             builder.build()?;
+
+            // macOS resolves a notification's identity icon through
+            // LaunchServices by bundle id, and months of local builds left
+            // dozens of stale `dev.corral.desktop` records around (mounted old
+            // DMG copies with the pre-Tahoe icon included). Refresh ours and
+            // drop the rest, off the startup path — see
+            // `notification_registration`.
+            std::thread::spawn(notification_registration::repair_after_icon_change);
 
             // Self-healing: a worktree removed out-of-band (not through
             // corral's own `worktree::remove`) leaves orphaned entries in the
