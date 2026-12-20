@@ -148,6 +148,31 @@ describe("CommandPalette", () => {
     expect(useStore.getState().paletteOpen).toBe(false);
   });
 
+  it("opens the keyboard shortcuts sheet from the list", () => {
+    useStore.setState({
+      paletteOpen: true,
+      projects: ["corral"],
+      worktrees: [],
+    });
+    render(<CommandPalette />);
+    fireEvent.change(input(), { target: { value: "keyboard" } });
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(useStore.getState().shortcutsOpen).toBe(true);
+    expect(useStore.getState().paletteOpen).toBe(false);
+  });
+
+  it("writes the Home hint the way the shortcuts sheet does", () => {
+    useStore.setState({
+      paletteOpen: true,
+      projects: ["corral"],
+      worktrees: [],
+    });
+    render(<CommandPalette />);
+    fireEvent.change(input(), { target: { value: "home" } });
+    // jsdom isn't a Mac: Ctrl first, Shift spelled out.
+    expect(screen.getByText("Ctrl+Shift+H")).toBeTruthy();
+  });
+
   it("runs Home from the list", () => {
     useStore.setState({
       paletteOpen: true,

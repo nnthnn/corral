@@ -598,14 +598,21 @@ export function worktreeMarks(input: {
   };
 }
 
-/** A global shortcut as the platform writes it: `⌘1` on macOS, `Ctrl+1`
- * elsewhere (`useGlobalShortcuts` takes either modifier). */
-export function shortcutLabel(key: string): string {
+/** Whether the app runs on macOS, where shortcuts are written with ⌘ and ⇧
+ * rather than Ctrl and Shift. */
+export function isMacPlatform(): boolean {
   const platform =
     typeof navigator === "undefined"
       ? ""
       : `${navigator.platform} ${navigator.userAgent}`;
-  return /Mac|iPhone|iPad/.test(platform) ? `⌘${key}` : `Ctrl+${key}`;
+  return /Mac|iPhone|iPad/.test(platform);
+}
+
+/** A global shortcut as the platform writes it: `⌘1` on macOS, `Ctrl+1`
+ * elsewhere (`useGlobalShortcuts` takes either modifier). For a chord with
+ * Shift, use `chordText` in `lib/shortcuts`, which orders it per platform. */
+export function shortcutLabel(key: string): string {
+  return isMacPlatform() ? `⌘${key}` : `Ctrl+${key}`;
 }
 
 /** The last segment of a `/`-separated path: `decks/wick/deck.json` →

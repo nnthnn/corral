@@ -10,6 +10,7 @@ import { ProjectSettingsDialog } from "./components/ProjectSettingsDialog";
 import { RemoveProjectDialog } from "./components/RemoveProjectDialog";
 import { RenameDialog } from "./components/RenameDialog";
 import { SettingsPanel } from "./components/SettingsPanel";
+import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { Sidebar } from "./components/Sidebar";
 import { ToastHost } from "./components/ToastHost";
 import { WindowControls } from "./components/WindowControls";
@@ -155,6 +156,7 @@ export function App() {
       <RemoveProjectDialog />
       <NewProjectDialog />
       <LinearIssueDialog />
+      <ShortcutsDialog />
       <CommandPalette />
       <ToastHost />
       <WindowControls />

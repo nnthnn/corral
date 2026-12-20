@@ -1166,6 +1166,9 @@ export function SettingsForm() {
     function onKeyDown(e: KeyboardEvent) {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
       if (e.key.toLowerCase() !== "s") return;
+      // Not from under the shortcuts sheet, a modal over Settings (whose
+      // global guard claims the chord there).
+      if (useStore.getState().shortcutsOpen) return;
       e.preventDefault();
       void save();
     }

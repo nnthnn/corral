@@ -930,6 +930,13 @@ body.suspend-hover * {
   #linear-issue-dialog {
     width: min(640px, 92vw);
   }
+  /* Pinned near the top rather than centred: filtering changes its height
+   * with every keystroke, and a centred dialog would move the field being
+   * typed in. */
+  #shortcuts-dialog {
+    width: min(760px, 92vw);
+    margin: 10vh auto auto;
+  }
   dialog form {
     @apply p-5 flex flex-col gap-4;
   }

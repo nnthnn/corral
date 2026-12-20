@@ -1026,6 +1026,17 @@ describe("SettingsPanel", () => {
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
   });
 
+  it("doesn't save from under the shortcuts sheet", async () => {
+    useStore.setState({ settingsOpen: true, shortcutsOpen: true });
+    const save = vi.fn(async () => undefined);
+    mockInvoke({ save_settings: save });
+    render(<SettingsPanel />);
+
+    fireEvent.keyDown(window, { key: "s", metaKey: true });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it("shows the error message when a save fails", async () => {
     useStore.setState({ settingsOpen: true });
     mockInvoke({
