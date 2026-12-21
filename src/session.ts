@@ -127,6 +127,15 @@ interface PullState {
    * `resyncPull`): a reply to a pull issued before the bump was computed from
    * a different baseline and is discarded (see `runPullLoop`). */
   generation: number;
+  /** A wake-up arrived while the loop was NOT sleeping — i.e. a pull was in
+   * flight. That pull's reply was computed before the new bytes landed, so it
+   * may come back empty; without this the loop would go to sleep and wait out
+   * the idle tick (up to PULL_IDLE_MS) with fresh output already sitting in
+   * the backend. Cleared when the loop acts on it (re-pull) or as soon as the
+   * next pull is issued (a pull computed after the wake-up covers it — which
+   * also keeps wake-ups seen while parked in `waitPull` from causing a
+   * redundant re-pull once the attach settles). */
+  wakePending: boolean;
 }
 
 interface ExitEvent {
@@ -893,11 +902,19 @@ export class SessionManager {
     this.onOutput?.(id);
   }
 
-  /** Wake the pull loop for `id` (if one exists and is sleeping) so it polls
-   * the backend now rather than waiting for its idle timer. */
+  /** Wake the pull loop for `id` so it polls the backend now rather than
+   * waiting for its idle timer. A loop that is sleeping is woken straight
+   * away; one that is mid-pull has a reply in flight computed before this
+   * wake-up's bytes were queued, so the flag makes it re-pull instead of
+   * sleeping on an empty reply (see `PullState.wakePending`). */
   private wakePull(id: string) {
     const state = this.pullLoops.get(id);
-    if (state?.sleeping) state.wake?.();
+    if (!state) return;
+    state.wakePending = true;
+    if (state.sleeping) {
+      state.wakePending = false;
+      state.wake?.();
+    }
   }
 
   /** Start a pull loop for `id` if there isn't one. Called by `trackSession`
@@ -917,6 +934,7 @@ export class SessionManager {
       closed: false,
       draining: false,
       generation: 0,
+      wakePending: false,
     };
     this.pullLoops.set(id, state);
     this.allPullLoops.add(state);
@@ -960,6 +978,11 @@ export class SessionManager {
       }
       const generation = state.generation;
       const requestedAt = state.offset;
+      // This pull will be computed after every wake-up seen so far, so
+      // any pending one is satisfied by its reply (no need for the
+      // empty-reply re-pull). Only a wake-up that lands while it is in
+      // flight sets wakePending again.
+      state.wakePending = false;
       let reply: SessionOutputChunk;
       try {
         reply = await invoke("read_session_output", {
@@ -982,6 +1005,10 @@ export class SessionManager {
       }
       if (state.closed) return;
       if (!reply) {
+        if (state.wakePending) {
+          state.wakePending = false;
+          continue;
+        }
         await this.sleepPull(state);
         continue;
       }
@@ -1017,6 +1044,13 @@ export class SessionManager {
           // The exit's last bytes are all out: end the loop.
           this.stopPullLoop(id);
           return;
+        }
+        if (state.wakePending) {
+          // A wake-up landed while this (empty) reply was in flight — new
+          // bytes are queued in the backend; re-pull right away instead of
+          // sleeping until the idle tick.
+          state.wakePending = false;
+          continue;
         }
         // Caught up.
         await this.sleepPull(state);
@@ -2231,6 +2265,7 @@ function loadRenderer(term: Terminal): WebglAddon | undefined {
       webgl.dispose();
     });
     term.loadAddon(webgl);
+    narrowSyncOutputRefresh(term);
     console.info("[corral] webgl renderer active");
     return webgl;
   } catch (err) {
@@ -2240,6 +2275,159 @@ function loadRenderer(term: Terminal): WebglAddon | undefined {
     );
     return undefined;
   }
+}
+
+/** TUI frames wrapped in DEC private mode 2026 (synchronized output) repaint
+ * the WHOLE viewport on their closing `CSI ? 2026 l`. Each frame is just
+ * `?2026h ?25l <cursor> <glyph> ?25h ?2026l` — one character — yet xterm's
+ * InputHandler answers the close with `refresh(0, rows - 1)`, which merges
+ * with any rows buffered for the frame and turns a 1-row diff into an
+ * all-rows render. opencode emits one such frame per keystroke (echo), and
+ * at a 57-row WebGL grid that all-rows repaint per key is the typing lag.
+ *
+ * The rows the frame actually changed are known when the close arrives (the
+ * InputHandler's DirtyRowTracker has the printed rows, the synchronized-
+ * output buffer holds rows from earlier chunks of the frame) plus the cursor
+ * row. Narrow the full-viewport refresh to those, redraw-only, so the
+ * WebGL renderer repaints only the diff rows.
+ *
+ * A `refresh(0, rows - 1)` from any other source (alt-screen switch, reset,
+ * resize, manual repaint) does not follow a sync-mode close and is left
+ * alone. xterm exposes none of this (`refreshRows`, `_syncOutputHandler`,
+ * `_inputHandler`, `_dirtyRowTracker`, `decPrivateModes` are internal), so
+ * this wraps the live instances on the terminal's private core; if a future
+ * xterm renames them, it degrades to the old behaviour (no narrowing) rather
+ * than breaking. */
+export function narrowSyncOutputRefresh(term: Terminal) {
+  type DirtyRange = { start?: number; end?: number };
+  const core = (
+    term as unknown as {
+      _core?: {
+        _renderService?: Record<string, unknown> & {
+          refreshRows?: (
+            start: number,
+            end: number,
+            isRedrawOnly?: boolean,
+          ) => void;
+          _syncOutputHandler?: {
+            _isBuffering?: boolean;
+            _start?: number;
+            _end?: number;
+          };
+        };
+        _inputHandler?: Record<string, unknown> & {
+          parse?: (...args: unknown[]) => unknown;
+          _dirtyRowTracker?: DirtyRange;
+        };
+        _bufferService?: {
+          buffer?: { ybase?: number; ydisp?: number };
+        };
+        coreService?: {
+          decPrivateModes?: Record<string, unknown>;
+          reset?: () => void;
+        };
+      };
+    }
+  )._core;
+  const rs = core?._renderService;
+  const ih = core?._inputHandler;
+  const dp = core?.coreService?.decPrivateModes;
+  const buf = core?._bufferService?.buffer;
+  if (
+    !rs ||
+    typeof rs.refreshRows !== "function" ||
+    !ih ||
+    typeof ih.parse !== "function" ||
+    !dp ||
+    !buf
+  ) {
+    return;
+  }
+  const sync = rs._syncOutputHandler;
+
+  // `?2026l` flips decPrivateModes.synchronizedOutput true -> false and then
+  // fires the full refresh, so watch that property to tell a sync-mode
+  // close apart from any other full refresh.
+  let syncOn = Boolean(dp.synchronizedOutput);
+  let syncClosed = false;
+  const watchSyncMode = (modes: Record<string, unknown>) => {
+    syncOn = Boolean(modes.synchronizedOutput);
+    Object.defineProperty(modes, "synchronizedOutput", {
+      configurable: true,
+      enumerable: true,
+      get: () => syncOn,
+      set: (value: unknown) => {
+        const next = Boolean(value);
+        if (syncOn && !next) syncClosed = true;
+        syncOn = next;
+      },
+    });
+  };
+  watchSyncMode(dp);
+  // `reset()` swaps in a fresh decPrivateModes object; watch that one too.
+  const cs = core?.coreService;
+  if (cs && typeof cs.reset === "function") {
+    const origReset = cs.reset.bind(cs);
+    cs.reset = () => {
+      origReset();
+      if (cs.decPrivateModes) watchSyncMode(cs.decPrivateModes);
+    };
+  }
+
+  let inParse = false;
+  const origParse = ih.parse.bind(ih);
+  ih.parse = (...args: unknown[]) => {
+    inParse = true;
+    try {
+      return origParse(...args);
+    } finally {
+      inParse = false;
+    }
+  };
+
+  // Last cursor row drawn before the current sync frame: the WebGL renderer
+  // paints the cursor as a separate quad and only clears the row the cursor
+  // leaves if that row is repainted, so a frame that moves the cursor off a
+  // row it does not dirty must repaint the old row too.
+  let lastCursorRow = term.buffer.active.cursorY;
+
+  const origRefreshRows = rs.refreshRows.bind(rs);
+  rs.refreshRows = (
+    start: number,
+    end: number,
+    isRedrawOnly: boolean = false,
+  ) => {
+    const fullViewport = !isRedrawOnly && start === 0 && end === term.rows - 1;
+    if (fullViewport && syncClosed) {
+      syncClosed = false;
+      const rows = term.rows - 1;
+      const cursorRow = term.buffer.active.cursorY;
+      // The frame can move the cursor off a row it doesn't dirty; WebGL draws
+      // the cursor as its own quad, so repaint where it was as well as where
+      // it is. (The dirty tracker alone isn't enough: its range starts at the
+      // parse-start cursor row, which for a multi-chunk frame is already the
+      // new position.)
+      let a = Math.min(cursorRow, lastCursorRow);
+      let b = Math.max(cursorRow, lastCursorRow);
+      lastCursorRow = cursorRow;
+      const tracker = inParse ? ih._dirtyRowTracker : undefined;
+      if (tracker && tracker.start != null && tracker.end != null) {
+        const offset = (buf.ybase ?? 0) - (buf.ydisp ?? 0);
+        const s0 = Math.max(0, Math.min(rows, tracker.start + offset));
+        const e0 = Math.max(0, Math.min(rows, tracker.end + offset));
+        a = Math.min(a, s0);
+        b = Math.max(b, e0);
+      }
+      if (sync?._isBuffering) {
+        a = Math.min(a, sync._start ?? 0);
+        b = Math.max(b, sync._end ?? rows);
+      }
+      origRefreshRows(a, b, true);
+      return;
+    }
+    lastCursorRow = term.buffer.active.cursorY;
+    origRefreshRows(start, end, isRedrawOnly);
+  };
 }
 
 /** Encode raw RGBA pixels (as returned by the clipboard plugin) to PNG bytes via canvas. */

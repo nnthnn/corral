@@ -2668,6 +2668,48 @@ describe("SessionManager pull transport (macOS)", () => {
     mgr.forgetSession("corral/hulling");
   });
 
+  it("a push that lands mid-pull re-pulls at once instead of waiting out the idle tick", async () => {
+    // The race: the loop has a read_session_output in flight (already
+    // computed, so it comes back empty); while it is in flight the backend
+    // pushes a session-output wake-up for fresh bytes. The wake-up must not
+    // be lost — the loop should issue another pull immediately rather than
+    // going to sleep for PULL_IDLE_MS.
+    let resolveFirst: ((v: unknown) => void) | undefined;
+    readSessionOutput.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+    readSessionOutput.mockResolvedValue({
+      session_seq: 1,
+      cursor: 0,
+      contiguous: true,
+      data: "",
+    });
+    vi.useFakeTimers();
+    try {
+      const mgr = newManager({ container, fontSize: 13 });
+      mgr.trackSession("corral/hulling", 1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readSessionOutput).toHaveBeenCalledTimes(1);
+      // The loop is now parked on the first (in-flight) pull.
+      fire("session-output", {
+        id: "corral/hulling",
+        session_seq: 1,
+        data: b64("hi"),
+      });
+      // The in-flight pull answers empty — computed before the new bytes.
+      resolveFirst?.({ session_seq: 1, cursor: 0, contiguous: true, data: "" });
+      await vi.advanceTimersByTimeAsync(0);
+      // Re-pulled immediately, without needing the 250 ms idle tick.
+      expect(readSessionOutput.mock.calls.length).toBeGreaterThanOrEqual(2);
+      mgr.forgetSession("corral/hulling");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stops polling a session the backend no longer knows", async () => {
     vi.useFakeTimers();
     try {
