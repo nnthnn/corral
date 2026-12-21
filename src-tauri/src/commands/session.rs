@@ -1673,9 +1673,11 @@ const PTY_COALESCE_MAX_BATCH: usize = 256 * 1024;
 /// the read report" is the safe interpretation, and a genuinely closed/hung-up
 /// fd still reads `Ok(0)`/`EIO` next, ending the session normally.
 /// Push one chunk into a session's pull backlog the way `spawn_reader` does
-/// and return whether the caller should also emit `session-output` events
-/// (only when the frontend hasn't switched to pulls). Kept as the single
-/// push path so tests can exercise the backlog arithmetic without a PTY.
+/// and return whether the `session-output` event should carry the bytes:
+/// `true` in event mode, `false` in pull mode, where the event is only a
+/// wake-up and the bytes are fetched with `read_session_output`. Kept as the
+/// single push path so tests can exercise the backlog arithmetic without a
+/// PTY.
 fn record_output(session: &Session, transport: &FrontendTransport, chunk: &[u8]) -> bool {
     let mut inner = session.inner.lock();
     let start = inner.total_output;
@@ -1895,13 +1897,25 @@ fn spawn_reader(
                 // thread is busy (a remounted page, layout), leaving random
                 // holes in the stream. The pull is a command reply — one
                 // in-order batch — so nothing is lost.
-                if push_events && is_current_session(&registry, &session.id, session.session_seq) {
+                //
+                // The event is still emitted in pull mode, with an empty
+                // payload: the frontend uses it purely as a wake-up for the
+                // session's pull loop (`wakePull`), which otherwise only runs
+                // when its idle poll timer fires (PULL_IDLE_MS = 250 ms —
+                // that tick, not the render, was the typing latency). A
+                // dropped wake-up is harmless: the poll tick is the safety
+                // net, and the bytes stay in `pending_pulls` until pulled.
+                if is_current_session(&registry, &session.id, session.session_seq) {
                     let _ = app.emit(
                         "session-output",
                         OutputEvent {
                             id: session.id.clone(),
                             session_seq: session.session_seq,
-                            data: chunk.to_vec(),
+                            data: if push_events {
+                                chunk.to_vec()
+                            } else {
+                                Vec::new()
+                            },
                         },
                     );
                 }
