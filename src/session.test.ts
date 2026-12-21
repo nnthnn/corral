@@ -1,5 +1,13 @@
 import { fireEvent } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { useStore } from "./store";
 
 const listeners = new Map<string, (event: { payload: unknown }) => void>();
@@ -30,6 +38,7 @@ const writeSession = vi.fn().mockResolvedValue(undefined);
 const resizeSession = vi.fn().mockResolvedValue(undefined);
 const readSessionOutput = vi.fn();
 const setOutputTransport = vi.fn().mockResolvedValue(undefined);
+const savePastedImage = vi.fn();
 vi.mock("./lib/tauri", () => ({
   invoke: (cmd: string, ...args: unknown[]) => {
     if (cmd === "attach_session") return attachSession(...args);
@@ -40,6 +49,7 @@ vi.mock("./lib/tauri", () => ({
       return readSessionOutput(...args);
     }
     if (cmd === "set_output_transport") return setOutputTransport(...args);
+    if (cmd === "save_pasted_image") return savePastedImage(...args);
     return Promise.resolve();
   },
 }));
@@ -121,22 +131,38 @@ useStore.setState({
     cli_link_supported: false,
     co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
     session_output_pull: false,
+    is_macos: false,
   },
 });
 const { SessionManager } = await import("./session");
+const { setPlatformIsMac } = await import("./lib/window-chrome");
 const { readImage, readText, writeText } = await import(
   "@tauri-apps/plugin-clipboard-manager"
 );
 
-function keyEvent(key: string): KeyboardEvent {
+function keyEvent(
+  key: string,
+  modifiers: Partial<
+    Pick<KeyboardEvent, "ctrlKey" | "metaKey" | "altKey" | "shiftKey">
+  > = {},
+): KeyboardEvent {
   return {
     type: "keydown",
     key,
     ctrlKey: true,
     altKey: false,
     metaKey: false,
+    shiftKey: false,
+    ...modifiers,
     preventDefault: vi.fn(),
   } as unknown as KeyboardEvent;
+}
+
+/** Record the backend's macOS answer (what `platform_defaults.is_macos` sets
+ * in production) and register cleanup to reset it after the test. */
+function setMacPlatform(): void {
+  setPlatformIsMac(true);
+  onTestFinished(() => setPlatformIsMac(null));
 }
 
 /** `term.write` takes a string (synthesized markers) or bytes; tests that
@@ -202,6 +228,7 @@ describe("SessionManager dispose", () => {
     useStore.setState({
       platform: {
         cli_link_supported: false,
+        is_macos: false,
         co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
         session_output_pull: true,
       },
@@ -225,6 +252,7 @@ describe("SessionManager dispose", () => {
       useStore.setState({
         platform: {
           cli_link_supported: false,
+          is_macos: false,
           co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
           session_output_pull: false,
         },
@@ -236,6 +264,7 @@ describe("SessionManager dispose", () => {
     useStore.setState({
       platform: {
         cli_link_supported: false,
+        is_macos: false,
         co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
         session_output_pull: true,
       },
@@ -297,6 +326,7 @@ describe("SessionManager dispose", () => {
       useStore.setState({
         platform: {
           cli_link_supported: false,
+          is_macos: false,
           co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
           session_output_pull: false,
         },
@@ -308,6 +338,7 @@ describe("SessionManager dispose", () => {
     useStore.setState({
       platform: {
         cli_link_supported: false,
+        is_macos: false,
         co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
         session_output_pull: true,
       },
@@ -337,6 +368,7 @@ describe("SessionManager dispose", () => {
       useStore.setState({
         platform: {
           cli_link_supported: false,
+          is_macos: false,
           co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
           session_output_pull: false,
         },
@@ -348,6 +380,7 @@ describe("SessionManager dispose", () => {
     useStore.setState({
       platform: {
         cli_link_supported: false,
+        is_macos: false,
         co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
         session_output_pull: true,
       },
@@ -406,6 +439,7 @@ describe("SessionManager dispose", () => {
       useStore.setState({
         platform: {
           cli_link_supported: false,
+          is_macos: false,
           co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
           session_output_pull: false,
         },
@@ -798,9 +832,9 @@ describe("SessionManager copy/paste key handling", () => {
     attachSession.mockReset();
     attachSession.mockResolvedValue({ info: {}, buffer: [] });
     FakeTerminal.instances.length = 0;
-    vi.mocked(readText).mockReset();
-    vi.mocked(readImage).mockReset();
-    vi.mocked(writeText).mockReset();
+    vi.mocked(readText).mockReset().mockResolvedValue("");
+    vi.mocked(readImage).mockReset().mockRejectedValue(new Error("none"));
+    vi.mocked(writeText).mockReset().mockResolvedValue(undefined);
     container = document.createElement("div");
     document.body.appendChild(container);
   });
@@ -832,6 +866,147 @@ describe("SessionManager copy/paste key handling", () => {
     await vi.waitFor(() => expect(readImage).toHaveBeenCalled());
 
     expect(term.paste).not.toHaveBeenCalled();
+  });
+
+  /** Make the clipboard hold an image with no text, and stub the canvas
+   * encoding `rgbaToPng` uses (jsdom has no canvas implementation). */
+  function stubClipboardImage(): void {
+    vi.mocked(readText).mockRejectedValue(new Error("no text on clipboard"));
+    vi.mocked(readImage).mockResolvedValue({
+      rgba: async () => new Uint8Array(4),
+      size: async () => ({ width: 1, height: 1 }),
+    } as never);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      putImageData: vi.fn(),
+    } as never);
+    // jsdom doesn't define `ImageData`; the encoder only needs a value it
+    // hands straight to `putImageData` (stubbed above).
+    vi.stubGlobal("ImageData", class {});
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(
+      (cb: BlobCallback) => {
+        cb(new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }));
+      },
+    );
+    savePastedImage.mockReset().mockResolvedValue("/tmp/corral-paste-1.png");
+  }
+
+  /** `toBlob`/`getContext` spies are restored after every test so the next
+   * image test starts clean. */
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("saves a clipboard image to a temp file and pastes its quoted path (Ctrl+V)", async () => {
+    stubClipboardImage();
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    const term = FakeTerminal.instances[0];
+
+    term.keyHandler?.(keyEvent("v"));
+    await vi.waitFor(() =>
+      expect(term.paste).toHaveBeenCalledWith('"/tmp/corral-paste-1.png" '),
+    );
+    expect(savePastedImage).toHaveBeenCalledWith({
+      bytes: expect.any(Array),
+    });
+  });
+
+  it("pastes text with ⌘V on macOS", async () => {
+    setMacPlatform();
+    vi.mocked(readText).mockResolvedValue("from cmd-v");
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    const term = FakeTerminal.instances[0];
+
+    const event = keyEvent("v", { ctrlKey: false, metaKey: true });
+    term.keyHandler?.(event);
+    await vi.waitFor(() =>
+      expect(term.paste).toHaveBeenCalledWith("from cmd-v"),
+    );
+    expect(event.preventDefault).toHaveBeenCalled();
+  });
+
+  it("on macOS, ⌘V falls back to a clipboard image like Ctrl+V", async () => {
+    setMacPlatform();
+    stubClipboardImage();
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    const term = FakeTerminal.instances[0];
+
+    term.keyHandler?.(keyEvent("v", { ctrlKey: false, metaKey: true }));
+    await vi.waitFor(() =>
+      expect(term.paste).toHaveBeenCalledWith('"/tmp/corral-paste-1.png" '),
+    );
+  });
+
+  it("on macOS, Ctrl+V still pastes text and images", async () => {
+    setMacPlatform();
+    vi.mocked(readText).mockResolvedValue("from ctrl-v");
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    const term = FakeTerminal.instances[0];
+
+    term.keyHandler?.(keyEvent("v"));
+    await vi.waitFor(() =>
+      expect(term.paste).toHaveBeenCalledWith("from ctrl-v"),
+    );
+  });
+
+  it("on macOS, Ctrl+V still falls back to a clipboard image", async () => {
+    setMacPlatform();
+    stubClipboardImage();
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    const term = FakeTerminal.instances[0];
+
+    term.keyHandler?.(keyEvent("v"));
+    await vi.waitFor(() =>
+      expect(term.paste).toHaveBeenCalledWith('"/tmp/corral-paste-1.png" '),
+    );
+  });
+
+  it("on macOS, ⌘C with a selection is left to the platform (no writeText)", async () => {
+    setMacPlatform();
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    const term = FakeTerminal.instances[0];
+    term.hasSelection.mockReturnValue(true);
+    term.getSelection.mockReturnValue("selected text");
+
+    const event = keyEvent("c", { ctrlKey: false, metaKey: true });
+    expect(term.keyHandler?.(event)).toBe(true);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it("on non-macOS, ⌘V is left to the platform", async () => {
+    setPlatformIsMac(false);
+    onTestFinished(() => setPlatformIsMac(null));
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    const term = FakeTerminal.instances[0];
+
+    const event = keyEvent("v", { ctrlKey: false, metaKey: true });
+    expect(term.keyHandler?.(event)).toBe(true);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(readText).not.toHaveBeenCalled();
+  });
+
+  it("on macOS, Ctrl+⌘V is left to the platform's native paste", async () => {
+    setMacPlatform();
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    const term = FakeTerminal.instances[0];
+
+    const event = keyEvent("v", { ctrlKey: true, metaKey: true });
+    expect(term.keyHandler?.(event)).toBe(true);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(readText).not.toHaveBeenCalled();
   });
 
   it("prevents the native copy event when a selection is copied", async () => {
@@ -2209,6 +2384,7 @@ describe("SessionManager UTF-8 chunk carry", () => {
 
 const PULL_PLATFORM = {
   cli_link_supported: true,
+  is_macos: false,
   co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
   session_output_pull: true,
 };

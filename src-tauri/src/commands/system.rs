@@ -495,6 +495,11 @@ pub struct PlatformDefaults {
     /// platform — the build's command-registration check wants one list —
     /// and on non-macOS the flag is simply false and nothing calls them.)
     session_output_pull: bool,
+    /// Whether this is macOS, where ⌘ is the copy/paste modifier: the agent
+    /// terminal treats ⌘V as a paste (with the clipboard-image fallback),
+    /// and the shortcuts sheet renders chords with ⌘/⇧. A compile-time fact so
+    /// the frontend never guesses it from the user agent.
+    is_macos: bool,
 }
 
 #[tauri::command]
@@ -503,6 +508,7 @@ pub fn platform_defaults() -> PlatformDefaults {
         cli_link_supported: corral_core::cli_install::supported(),
         co_author_trailer: corral_core::onboarding::CO_AUTHOR_TRAILER,
         session_output_pull: cfg!(target_os = "macos"),
+        is_macos: cfg!(target_os = "macos"),
     }
 }
 

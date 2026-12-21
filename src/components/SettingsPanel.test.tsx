@@ -26,11 +26,15 @@ function mockInvoke(
 const PLATFORM_DEFAULTS = {
   cli_link_supported: false,
   co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+  session_output_pull: false,
+  is_macos: false,
 };
 
 const MACOS_DEFAULTS = {
   cli_link_supported: true,
   co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+  session_output_pull: true,
+  is_macos: true,
 };
 
 beforeEach(() => {

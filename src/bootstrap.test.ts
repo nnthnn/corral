@@ -6,7 +6,11 @@ import {
 } from "@tauri-apps/plugin-notification";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { bootstrap } from "./bootstrap";
-import { windowChromeKind } from "./lib/window-chrome";
+import {
+  platformIsMac,
+  setPlatformIsMac,
+  windowChromeKind,
+} from "./lib/window-chrome";
 import { useStore } from "./store";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -15,7 +19,10 @@ vi.mock("@tauri-apps/plugin-notification", () => ({
   isPermissionGranted: vi.fn(),
   requestPermission: vi.fn(),
 }));
-vi.mock("./lib/window-chrome", () => ({ windowChromeKind: vi.fn() }));
+vi.mock("./lib/window-chrome", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./lib/window-chrome")>();
+  return { ...actual, windowChromeKind: vi.fn() };
+});
 
 beforeEach(() => {
   useStore.setState(useStore.getInitialState());
@@ -29,6 +36,8 @@ beforeEach(() => {
 const MACOS_PLATFORM = {
   cli_link_supported: true,
   co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+  session_output_pull: true,
+  is_macos: true,
 };
 
 describe("bootstrap", () => {
@@ -45,6 +54,8 @@ describe("bootstrap", () => {
       .mockResolvedValueOnce({
         cli_link_supported: false,
         co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+        session_output_pull: false,
+        is_macos: false,
       }) // platform_defaults
       .mockResolvedValueOnce("/home/alice") // home_dir
       .mockResolvedValueOnce("/tmp/icon.png") // notify_icon
@@ -95,6 +106,9 @@ describe("bootstrap", () => {
         "getcorral.app",
       ),
     );
+    // The backend's macOS answer lands for synchronous callers too.
+    expect(platformIsMac()).toBe(true);
+    setPlatformIsMac(null);
   });
 
   it("sets needsCustomChrome from the window-chrome check", async () => {
@@ -110,6 +124,8 @@ describe("bootstrap", () => {
       .mockResolvedValueOnce({
         cli_link_supported: false,
         co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+        session_output_pull: false,
+        is_macos: false,
       }) // platform_defaults
       .mockResolvedValueOnce("/home/alice") // home_dir
       .mockResolvedValueOnce("/tmp/icon.png") // notify_icon

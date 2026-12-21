@@ -88,10 +88,10 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
         keys: ["mod", "+", "−", "0"],
       },
       { label: "New line without sending", keys: ["shift", "Enter"] },
-      // Corral's own copy/paste is Ctrl-only everywhere (`session.ts` handles
-      // Ctrl+C/Ctrl+V and leaves Meta to the platform). On macOS the default
-      // Edit menu's ⌘C/⌘V go through xterm's native textarea — text only, so
-      // a copied image isn't one of them.
+      // Copy is Ctrl-only everywhere (`session.ts` leaves ⌘C to the platform's
+      // Edit menu). Paste is Ctrl+V on every platform plus ⌘V on macOS, where
+      // the native paste path only carries text; both reach the same handler,
+      // which also saves a copied image to a temp file and pastes its path.
       {
         label: "Copy the selection",
         keys: ["Ctrl", "C"],
@@ -100,6 +100,11 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       {
         label: "Paste text, or a copied image as a file path",
         keys: ["Ctrl", "V"],
+      },
+      {
+        label: "Paste text or a copied image, on macOS",
+        keys: ["mod", "V"],
+        only: "mac",
       },
       { label: "Redraw the terminal", keys: ["shift", "mod", "R"] },
       { label: "Save a diagnostic report", keys: ["shift", "mod", "D"] },
