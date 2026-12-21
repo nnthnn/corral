@@ -48,14 +48,15 @@ describe("visibleShortcutGroups", () => {
     );
   });
 
-  it("lists one Ctrl paste on every platform", () => {
-    const paste = (mac: boolean) => labels(visibleShortcutGroups("paste", mac));
-    expect(paste(true)).toEqual([
-      "Agent terminal: Paste text, or a copied image as a file path",
-    ]);
-    expect(paste(false)).toEqual([
-      "Agent terminal: Paste text, or a copied image as a file path",
-    ]);
+  it("lists the paste shortcut on each platform, including ⌘V on macOS", () => {
+    const paste = (mac: boolean) =>
+      visibleShortcutGroups("paste", mac).flatMap((g) =>
+        g.shortcuts.flatMap((s) =>
+          s.label.includes("Paste") ? [s.keys.join("+")] : [],
+        ),
+      );
+    expect(paste(true)).toEqual(["Ctrl+V", "mod+V"]);
+    expect(paste(false)).toEqual(["Ctrl+V"]);
   });
 
   it("narrows to matching rows, case-insensitively, and drops empty groups", () => {

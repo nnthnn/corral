@@ -585,6 +585,10 @@ export interface PlatformDefaults {
    * WKWebView drops per-event `evaluateJavaScript` calls while the main
    * thread is busy. Compile-time fact from Rust. */
   session_output_pull: boolean;
+  /** Whether this is macOS: ⌘ is the copy/paste modifier (the agent terminal
+   * treats ⌘V as paste, with the clipboard-image fallback) and shortcuts are
+   * rendered with ⌘/⇧. Compile-time fact from Rust — never guessed from a UA. */
+  is_macos: boolean;
 }
 
 /** State of the macOS `/usr/local/bin/corral` symlink, from

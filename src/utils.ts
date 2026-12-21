@@ -1,3 +1,4 @@
+import { platformIsMac } from "./lib/window-chrome";
 import type { ChecksSummary, GitStatus, PrInfo, Worktree } from "./types";
 
 export function clampWidth(value: number, min: number, max: number): number {
@@ -599,13 +600,15 @@ export function worktreeMarks(input: {
 }
 
 /** Whether the app runs on macOS, where shortcuts are written with ⌘ and ⇧
- * rather than Ctrl and Shift. */
+ * rather than Ctrl and Shift. The backend's compile-time answer
+ * (`platform_defaults.is_macos`, set by `bootstrap()`) is the only source:
+ * it never guesses from `navigator` (AGENTS.md records that this WebKit's
+ * Darwin detection is unreliable). Until the answer lands — the brief window
+ * before the invoke resolves — the conservative answer is "not macOS", which
+ * leaves ⌘ to the platform's native handling rather than claiming it as a
+ * terminal paste chord. */
 export function isMacPlatform(): boolean {
-  const platform =
-    typeof navigator === "undefined"
-      ? ""
-      : `${navigator.platform} ${navigator.userAgent}`;
-  return /Mac|iPhone|iPad/.test(platform);
+  return platformIsMac() === true;
 }
 
 /** A global shortcut as the platform writes it: `⌘1` on macOS, `Ctrl+1`

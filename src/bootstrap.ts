@@ -7,7 +7,7 @@ import { initProvisioning } from "./lib/provisioning-events";
 import { initRun } from "./lib/run-events";
 import { loadSettings } from "./lib/settings";
 import { invoke } from "./lib/tauri";
-import { windowChromeKind } from "./lib/window-chrome";
+import { setPlatformIsMac, windowChromeKind } from "./lib/window-chrome";
 import { initWorktreeWatch } from "./lib/worktree-watch-events";
 import { useStore } from "./store";
 
@@ -36,7 +36,13 @@ export async function bootstrap(): Promise<void> {
   // like `home_dir` below: a slow call must not hold up the watcher/listener
   // setup or the first worktree load.
   invoke("platform_defaults")
-    .then((platform) => useStore.setState({ platform }))
+    .then((platform) => {
+      useStore.setState({ platform });
+      // Recorded outside the store too: `isMacPlatform()` (used by the
+      // terminal's ⌘V handling and shortcut rendering) reads it synchronously
+      // and isn't React state.
+      setPlatformIsMac(platform.is_macos);
+    })
     .catch(() => {});
   invoke("home_dir")
     .then((homeDir) => useStore.setState({ homeDir: homeDir ?? undefined }))

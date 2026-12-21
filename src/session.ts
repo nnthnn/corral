@@ -18,6 +18,7 @@ import {
 import { isTextEntryTarget } from "./lib/text-entry";
 import { showError, showInfo, showSuccess, showWarning } from "./lib/toasts";
 import { useStore } from "./store";
+import { isMacPlatform } from "./utils";
 import "@xterm/xterm/css/xterm.css";
 
 /** The byte every line-feed-equivalent binding sends: Ctrl+J in xterm, and
@@ -1146,12 +1147,22 @@ export class SessionManager {
       this.send(id, NEWLINE_KEY);
       return false;
     }
-    if (!e.ctrlKey || e.altKey || e.metaKey) return true;
+    // Copy is Ctrl-only. Paste is Ctrl+V, plus ⌘V on macOS where ⌘ is the
+    // copy/paste modifier: the platform's Edit-menu paste reaches xterm's
+    // textarea as a native `paste` event carrying only text, so a screenshot
+    // on the clipboard has nothing to paste through that path. Handling ⌘V
+    // here sends both text and images through the same clipboard read.
+    // Ctrl+V is handled on every platform; anything else with Meta is left
+    // to the platform (so Ctrl+⌘V keeps going to xterm's native text paste).
+    const mod = e.ctrlKey || (e.metaKey && isMacPlatform());
+    if (!mod || e.altKey) return true;
+    if (e.ctrlKey && e.metaKey) return true;
+
     const entry = this.entries.get(id);
     if (!entry) return true;
 
     const key = e.key.toLowerCase();
-    if (key === "c" && entry.term.hasSelection()) {
+    if (e.ctrlKey && key === "c" && entry.term.hasSelection()) {
       e.preventDefault();
       writeText(entry.term.getSelection()).catch((err) =>
         showError({ title: "Couldn't copy the selection", output: err }),
@@ -1160,30 +1171,38 @@ export class SessionManager {
     }
     if (key === "v") {
       e.preventDefault();
-      readText()
-        .catch(() => "")
-        .then(async (text) => {
-          // `dispose()` may have run while the clipboard promise was
-          // pending; the entry's terminal is already disposed and removed.
-          if (this.disposed) return;
-          if (text) {
-            entry.term.paste(text);
-            return;
-          }
-          const image = await readImage().catch(() => null);
-          if (!image || this.disposed) return;
-          const [rgba, size] = await Promise.all([image.rgba(), image.size()]);
-          const png = await rgbaToPng(rgba, size.width, size.height);
-          const path = await invoke("save_pasted_image", {
-            bytes: Array.from(png),
-          });
-          if (this.disposed) return;
-          entry.term.paste(`"${path}" `);
-        })
-        .catch((err) => showError({ title: "Couldn't paste", output: err }));
+      this.pasteFromClipboard(entry);
       return false;
     }
     return true;
+  }
+
+  /** Paste the system clipboard into `entry`'s terminal: text as-is, or a
+   * clipboard image (e.g. a copied screenshot) saved to a temp file and
+   * pasted as its quoted path, like a file drop. Shared by Ctrl+V and, on
+   * macOS, ⌘V. */
+  private pasteFromClipboard(entry: TermEntry) {
+    readText()
+      .catch(() => "")
+      .then(async (text) => {
+        // `dispose()` may have run while the clipboard promise was
+        // pending; the entry's terminal is already disposed and removed.
+        if (this.disposed) return;
+        if (text) {
+          entry.term.paste(text);
+          return;
+        }
+        const image = await readImage().catch(() => null);
+        if (!image || this.disposed) return;
+        const [rgba, size] = await Promise.all([image.rgba(), image.size()]);
+        const png = await rgbaToPng(rgba, size.width, size.height);
+        const path = await invoke("save_pasted_image", {
+          bytes: Array.from(png),
+        });
+        if (this.disposed) return;
+        entry.term.paste(`"${path}" `);
+      })
+      .catch((err) => showError({ title: "Couldn't paste", output: err }));
   }
 
   /** Write `data` to session `id`'s PTY as if xterm had produced it: the same

@@ -55,3 +55,23 @@ export async function windowChromeKind(): Promise<WindowChromeKind | null> {
 export async function closeWindow(): Promise<void> {
   await getCurrentWindow().close();
 }
+
+/** The backend's compile-time answer to "is this macOS?" (from
+ * `platform_defaults.is_macos`), set by `bootstrap()` the moment it lands so
+ * `isMacPlatform()` / shortcut rendering can stop guessing from the UA. A
+ * plain module variable rather than store state so a non-React, synchronous
+ * caller like `SessionManager.handleKeyEvent` can read it. `null` before the
+ * answer arrives (or if the backend can't answer) — `isMacPlatform()` then
+ * conservatively answers false rather than falling back to a UA guess. */
+let backendIsMac: boolean | null = null;
+
+/** Record the backend's macOS answer. Called from `bootstrap()`; tests call
+ * it directly to simulate a platform. */
+export function setPlatformIsMac(isMac: boolean | null): void {
+  backendIsMac = isMac;
+}
+
+/** The backend's macOS answer if it has landed, else `null`. */
+export function platformIsMac(): boolean | null {
+  return backendIsMac;
+}
