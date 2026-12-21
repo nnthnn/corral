@@ -12,7 +12,9 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 vi.mock("@tauri-apps/api/webview", () => ({
-  getCurrentWebview: vi.fn(() => ({ onDragDropEvent: vi.fn() })),
+  getCurrentWebview: vi.fn(() => ({
+    onDragDropEvent: vi.fn(() => Promise.resolve(() => {})),
+  })),
 }));
 
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
@@ -148,6 +150,364 @@ function textOf(arg: unknown): string {
 function fire(name: string, payload: unknown) {
   listeners.get(name)?.({ payload });
 }
+
+describe("SessionManager dispose", () => {
+  let container: HTMLDivElement;
+  const originalResizeObserver = globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    listeners.clear();
+    attachSession.mockReset();
+    attachSession.mockResolvedValue({ info: {}, buffer: [] });
+    resizeSession.mockClear();
+    useStore.setState({ sessionMgr: null });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = originalResizeObserver;
+  });
+
+  it("disposes every terminal and clears the store's sessionMgr slot", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    useStore.setState({ sessionMgr: mgr });
+    await mgr.show("corral/hulling");
+    const term = FakeTerminal.instances[FakeTerminal.instances.length - 1];
+    expect(mgr.has("corral/hulling")).toBe(true);
+
+    mgr.dispose();
+
+    expect(term.dispose).toHaveBeenCalled();
+    expect(mgr.has("corral/hulling")).toBe(false);
+    expect(container.children.length).toBe(0);
+    expect(useStore.getState().sessionMgr).toBeNull();
+    // A second dispose is a no-op (doesn't throw or re-run teardown).
+    expect(() => mgr.dispose()).not.toThrow();
+  });
+
+  it("refuses to create or attach terminals once disposed", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    mgr.dispose();
+    attachSession.mockClear();
+
+    await mgr.show("corral/hulling");
+
+    expect(attachSession).not.toHaveBeenCalled();
+    expect(mgr.has("corral/hulling")).toBe(false);
+    expect(container.children.length).toBe(0);
+  });
+
+  it("does not start a pull loop for trackSession() after dispose", async () => {
+    useStore.setState({
+      platform: {
+        cli_link_supported: false,
+        co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+        session_output_pull: true,
+      },
+    });
+    readSessionOutput.mockReset();
+    readSessionOutput.mockResolvedValue({
+      session_seq: 1,
+      cursor: 0,
+      contiguous: true,
+      data: "",
+    });
+    try {
+      const mgr = new SessionManager({ container, fontSize: 13 });
+      mgr.dispose();
+
+      mgr.trackSession("corral/hulling", 1);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(readSessionOutput).not.toHaveBeenCalled();
+    } finally {
+      useStore.setState({
+        platform: {
+          cli_link_supported: false,
+          co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+          session_output_pull: false,
+        },
+      });
+    }
+  });
+
+  it("closes and wakes a pull loop parked in waitPull after it left the map", async () => {
+    useStore.setState({
+      platform: {
+        cli_link_supported: false,
+        co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+        session_output_pull: true,
+      },
+    });
+    attachSession.mockReset();
+    let releaseAttach: (() => void) | undefined;
+    attachSession
+      .mockResolvedValueOnce({
+        info: { session_seq: 1 },
+        buffer: [],
+        total_output: 0,
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseAttach = () =>
+              resolve({
+                info: { session_seq: 2 },
+                buffer: [],
+                total_output: 0,
+              });
+          }),
+      );
+    readSessionOutput.mockReset();
+    readSessionOutput.mockResolvedValue({
+      session_seq: 1,
+      cursor: 0,
+      contiguous: true,
+      data: "",
+    });
+    try {
+      const mgr = new SessionManager({ container, fontSize: 13 });
+      await mgr.show("corral/hulling");
+      await new Promise((r) => setTimeout(r, 10));
+      // A re-attach on the shown terminal parks the loop in waitPull (no
+      // timer; only `state.wake()` ends it).
+      mgr.trackSession("corral/hulling", 2);
+      await new Promise((r) => setTimeout(r, 0));
+      const self = mgr as unknown as {
+        pullLoops: Map<
+          string,
+          { closed: boolean; sleeping: boolean; wake?: () => void }
+        >;
+        allPullLoops: Set<{ closed: boolean }>;
+      };
+      const state = self.pullLoops.get("corral/hulling");
+      expect(state?.sleeping).toBe(true);
+      // Simulate the gone-session `stopPullLoop` race: the loop is gone from
+      // `pullLoops` but still parked in waitPull.
+      self.pullLoops.clear();
+      readSessionOutput.mockClear();
+
+      mgr.dispose();
+      expect(state?.closed).toBe(true);
+      releaseAttach?.();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(self.allPullLoops.size).toBe(0);
+    } finally {
+      useStore.setState({
+        platform: {
+          cli_link_supported: false,
+          co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+          session_output_pull: false,
+        },
+      });
+    }
+  });
+
+  it("removes a normally-stopped loop from allPullLoops", async () => {
+    useStore.setState({
+      platform: {
+        cli_link_supported: false,
+        co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+        session_output_pull: true,
+      },
+    });
+    attachSession.mockReset();
+    attachSession.mockResolvedValue({ info: {}, buffer: [] });
+    readSessionOutput.mockReset();
+    readSessionOutput.mockResolvedValue({
+      session_seq: 1,
+      cursor: 0,
+      contiguous: true,
+      data: "",
+    });
+    try {
+      const mgr = new SessionManager({ container, fontSize: 13 });
+      mgr.trackSession("corral/hulling", 1);
+      await new Promise((r) => setTimeout(r, 10));
+      const self = mgr as unknown as {
+        allPullLoops: Set<{ closed: boolean }>;
+      };
+      expect(self.allPullLoops.size).toBe(1);
+
+      // `closeTerminal` stops the session's loop via `stopPullLoop`.
+      mgr.closeTerminal("corral/hulling");
+      expect(self.allPullLoops.size).toBe(0);
+    } finally {
+      useStore.setState({
+        platform: {
+          cli_link_supported: false,
+          co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+          session_output_pull: false,
+        },
+      });
+    }
+  });
+
+  it("stopAllPullLoops closes and wakes loops parked off the map, so dispose() is clean", async () => {
+    useStore.setState({
+      platform: {
+        cli_link_supported: false,
+        co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+        session_output_pull: true,
+      },
+    });
+    attachSession.mockReset();
+    let releaseAttach: (() => void) | undefined;
+    attachSession
+      .mockResolvedValueOnce({
+        info: { session_seq: 1 },
+        buffer: [],
+        total_output: 0,
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseAttach = () =>
+              resolve({
+                info: { session_seq: 2 },
+                buffer: [],
+                total_output: 0,
+              });
+          }),
+      );
+    readSessionOutput.mockReset();
+    readSessionOutput.mockResolvedValue({
+      session_seq: 1,
+      cursor: 0,
+      contiguous: true,
+      data: "",
+    });
+    try {
+      const mgr = new SessionManager({ container, fontSize: 13 });
+      await mgr.show("corral/hulling");
+      await new Promise((r) => setTimeout(r, 10));
+      mgr.trackSession("corral/hulling", 2);
+      await new Promise((r) => setTimeout(r, 0));
+      const self = mgr as unknown as {
+        pullLoops: Map<string, { closed: boolean; sleeping: boolean }>;
+        allPullLoops: Set<{ closed: boolean }>;
+      };
+      const state = self.pullLoops.get("corral/hulling");
+      expect(state?.sleeping).toBe(true);
+      // Off-map while parked: only `allPullLoops` still knows the loop.
+      self.pullLoops.clear();
+
+      mgr.stopAllPullLoops();
+      expect(state?.closed).toBe(true);
+      expect(self.allPullLoops.size).toBe(0);
+
+      releaseAttach?.();
+      mgr.dispose();
+      readSessionOutput.mockClear();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(readSessionOutput).not.toHaveBeenCalled();
+    } finally {
+      useStore.setState({
+        platform: {
+          cli_link_supported: false,
+          co_author_trailer: "Co-Authored-By: Corral <noreply@getcorral.app>",
+          session_output_pull: false,
+        },
+      });
+    }
+  });
+
+  it("ignores a session event delivered after dispose()", async () => {
+    const onExit = vi.fn();
+    const onOutput = vi.fn();
+    const mgr = new SessionManager({
+      container,
+      fontSize: 13,
+      onExit,
+      onOutput,
+    });
+    mgr.dispose();
+
+    // The listener is still registered in the test's map (the unlisten is a
+    // promise); a late event must not reach the torn-down manager.
+    fire("session-exit", {
+      id: "corral/hulling",
+      code: 1,
+      killed: false,
+    });
+    fire("session-output", { id: "corral/hulling", data: "" });
+
+    expect(onExit).not.toHaveBeenCalled();
+    expect(onOutput).not.toHaveBeenCalled();
+  });
+
+  it("leaves a newer manager in sessionMgr alone", async () => {
+    const old = new SessionManager({ container, fontSize: 13 });
+    const newer = new SessionManager({ container, fontSize: 13 });
+    useStore.setState({ sessionMgr: newer });
+
+    old.dispose();
+
+    expect(useStore.getState().sessionMgr).toBe(newer);
+    newer.dispose();
+  });
+
+  it("calls every unlisten handle and disconnects the ResizeObserver", async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    const original = vi.mocked(listen).getMockImplementation();
+    const unlistens = [vi.fn(), vi.fn(), vi.fn()];
+    let next = 0;
+    vi.mocked(listen).mockImplementation((name, cb) => {
+      listeners.set(name, cb as (event: { payload: unknown }) => void);
+      const unlisten = unlistens[next] ?? vi.fn();
+      next += 1;
+      return Promise.resolve(unlisten);
+    });
+    let disconnected = false;
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {
+        disconnected = true;
+      }
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      const mgr = new SessionManager({ container, fontSize: 13 });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      mgr.dispose();
+
+      for (const u of unlistens) expect(u).toHaveBeenCalled();
+      expect(disconnected).toBe(true);
+    } finally {
+      if (original) vi.mocked(listen).mockImplementation(original);
+    }
+  });
+
+  it("ignores a late listen handle that resolves after dispose()", async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    const original = vi.mocked(listen).getMockImplementation();
+    const resolvers: Array<(fn: () => void) => void> = [];
+    vi.mocked(listen).mockImplementation(
+      () =>
+        new Promise<() => void>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    try {
+      const mgr = new SessionManager({ container, fontSize: 13 });
+      const lateUnlistens = [vi.fn(), vi.fn(), vi.fn()];
+      mgr.dispose();
+      for (const [i, resolve] of resolvers.entries()) {
+        resolve(lateUnlistens[i]);
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+
+      for (const u of lateUnlistens) expect(u).toHaveBeenCalled();
+    } finally {
+      if (original) vi.mocked(listen).mockImplementation(original);
+    }
+  });
+});
 
 describe("SessionManager restart overlay", () => {
   let container: HTMLDivElement;
@@ -489,6 +849,26 @@ describe("SessionManager copy/paste key handling", () => {
     );
 
     expect(event.preventDefault).toHaveBeenCalled();
+  });
+
+  it("does not paste into the terminal if disposed while the clipboard read is pending", async () => {
+    let resolveText: ((text: string) => void) | undefined;
+    vi.mocked(readText).mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveText = resolve;
+        }),
+    );
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    const term = FakeTerminal.instances[0];
+
+    term.keyHandler?.(keyEvent("v"));
+    mgr.dispose();
+    resolveText?.("late text");
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(term.paste).not.toHaveBeenCalled();
   });
 });
 

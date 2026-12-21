@@ -7,6 +7,7 @@ import { TerminalHost } from "./TerminalHost";
 const show = vi.fn();
 const hideAll = vi.fn();
 const has = vi.fn();
+const dispose = vi.fn();
 const sessionManagerCtor = vi.fn();
 
 vi.mock("../lib/agent-actions", () => ({
@@ -19,7 +20,7 @@ vi.mock("../session", () => ({
     ...args: unknown[]
   ) {
     sessionManagerCtor(...args);
-    return { show, hideAll, has };
+    return { show, hideAll, has, dispose };
   }),
 }));
 
@@ -28,6 +29,7 @@ beforeEach(() => {
   show.mockReset();
   hideAll.mockReset();
   has.mockReset();
+  dispose.mockReset();
   sessionManagerCtor.mockReset();
 });
 
@@ -156,5 +158,14 @@ describe("TerminalHost", () => {
     expect(sessionManagerCtor).toHaveBeenCalledWith(
       expect.objectContaining({ onResumeFailed: restartFresh }),
     );
+  });
+
+  it("disposes the SessionManager when it unmounts", () => {
+    const { unmount } = render(<TerminalHost />);
+    expect(dispose).not.toHaveBeenCalled();
+
+    unmount();
+
+    expect(dispose).toHaveBeenCalled();
   });
 });
