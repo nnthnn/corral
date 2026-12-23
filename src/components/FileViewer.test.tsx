@@ -805,6 +805,9 @@ describe("FileViewer", () => {
     it("ignores j/k typed into an input", () => {
       selectWithComments();
       render(<FileViewer />);
+      // Opening the diff reads the worktree's copy for the folds; only what
+      // the keystroke does counts here.
+      vi.mocked(invoke).mockClear();
       const input = document.createElement("input");
       document.body.appendChild(input);
       fireEvent.keyDown(input, { key: "j" });
@@ -1007,5 +1010,248 @@ describe("FileViewer find-in-file (DEV-83)", () => {
     render(<FileViewer />);
     pressCmdF();
     expect(screen.queryByLabelText("Find in file")).not.toBeInTheDocument();
+  });
+});
+
+describe("FileViewer folds and split view", () => {
+  // A 30-line file, "l1" … "l30", with line 12 rewritten.
+  const copyText = `${Array.from({ length: 30 }, (_, i) =>
+    i === 11 ? "twelve" : `l${i + 1}`,
+  ).join("\n")}\n`;
+  const diff = [
+    "@@ -9,7 +9,7 @@",
+    " l9",
+    " l10",
+    " l11",
+    "-l12",
+    "+twelve",
+    " l13",
+    " l14",
+    " l15",
+  ].join("\n");
+
+  function open(
+    opts: { copy?: string; split?: boolean; content?: string } = {},
+  ) {
+    vi.mocked(invoke).mockImplementation(async (cmd) =>
+      cmd === "read_worktree_file"
+        ? { kind: "text", text: opts.copy ?? copyText }
+        : undefined,
+    );
+    useStore.setState({
+      worktrees: [wt],
+      selectedId: "corral/hulling",
+      activeTab: "file",
+      fileTab: { path: "src/main.rs" },
+      diffContent: opts.content ?? diff,
+      settings: {
+        ...useStore.getState().settings,
+        diff_split: opts.split ?? false,
+      },
+    });
+    return render(<FileViewer />);
+  }
+
+  const lineNumbers = (container: HTMLElement) =>
+    [...container.querySelectorAll(".diff-line.shown")].map(
+      (el) => el.querySelector("button.diff-lineno")?.textContent,
+    );
+
+  it("opens a fold shorter than a step all at once", async () => {
+    const { container } = open();
+    // Lines 1–8, above the first change.
+    const all = await screen.findByRole("button", { name: "Show all 8" });
+    expect(screen.getByText("8 unchanged lines")).toBeInTheDocument();
+    fireEvent.click(all);
+    expect(lineNumbers(container)).toEqual([
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+    ]);
+    expect(screen.queryByText("8 unchanged lines")).not.toBeInTheDocument();
+  });
+
+  it("opens the first fold only toward the change below it", async () => {
+    // The same change, eight lines further down: lines 1–16 are folded.
+    const lines = copyText.split("\n");
+    const shifted = `${[...Array.from({ length: 8 }, (_, i) => `x${i}`), ...lines].join("\n")}`;
+    const { container } = open({
+      copy: shifted,
+      content: diff.replace("@@ -9,7 +9,7 @@", "@@ -17,7 +17,7 @@"),
+    });
+    const up = await screen.findByRole("button", {
+      name: "Show 10 more lines above the change below",
+    });
+    // Nothing above it to grow down from.
+    const first = container.querySelector(".diff-fold");
+    expect(first?.textContent).toContain("16 unchanged lines");
+    expect(first?.querySelectorAll("button")).toHaveLength(2);
+    fireEvent.click(up);
+    expect(lineNumbers(container)).toEqual(
+      Array.from({ length: 10 }, (_, i) => String(7 + i)),
+    );
+    expect(screen.getByText("6 unchanged lines")).toBeInTheDocument();
+  });
+
+  it("folds the lines after the last change, opening toward it", async () => {
+    const { container } = open();
+    expect(
+      await screen.findByText("15 lines more to the end"),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Show 10 more lines below the change above",
+      }),
+    );
+    expect(lineNumbers(container)).toEqual(
+      Array.from({ length: 10 }, (_, i) => String(16 + i)),
+    );
+    expect(screen.getByText("5 lines more to the end")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show all 5" }));
+    expect(screen.queryByText(/more to the end/)).not.toBeInTheDocument();
+    expect(lineNumbers(container)).toHaveLength(15);
+  });
+
+  it("reads git's trailing newline as no line at all", async () => {
+    const { container } = open({ content: `${diff}\n` });
+    // No blank line 16 after the change, and the copy still matches.
+    expect(
+      await screen.findByText("15 lines more to the end"),
+    ).toBeInTheDocument();
+    const numbers = [...container.querySelectorAll("button.diff-lineno")].map(
+      (b) => b.textContent,
+    );
+    expect(numbers[numbers.length - 1]).toBe("15");
+  });
+
+  it("leaves the folds as counts when the copy has moved on since the diff", async () => {
+    open({ copy: copyText.replace("l13", "thirteen") });
+    expect(screen.getByText("8 unchanged lines")).toBeInTheDocument();
+    // Let the read land, then check nothing offers to open.
+    await act(async () => {});
+    expect(
+      screen.queryByRole("button", { name: /more lines/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/more to the end/)).not.toBeInTheDocument();
+  });
+
+  it("sets a deletion beside the line that replaced it in split view", async () => {
+    const { container } = open({ split: true });
+    await screen.findByText("15 lines more to the end");
+    const pair = [...container.querySelectorAll(".diff-split")].find((row) =>
+      row.querySelector(".diff-line.del"),
+    );
+    expect(pair?.querySelector(".diff-line.del")?.textContent).toContain("l12");
+    expect(pair?.querySelector(".diff-line.add")?.textContent).toContain(
+      "twelve",
+    );
+    // A context line sits on both sides, numbered on each.
+    const ctx = container.querySelector(".diff-split");
+    expect(ctx?.querySelectorAll(".diff-line.ctx")).toHaveLength(2);
+  });
+
+  it("doesn't let one file's copy open another's folds", async () => {
+    const { container } = open();
+    await screen.findByText("15 lines more to the end");
+    // Same diff text, different file, whose own read hasn't landed.
+    vi.mocked(invoke).mockImplementation(() => new Promise(() => {}));
+    act(() => useStore.setState({ fileTab: { path: "src/other.rs" } }));
+    expect(screen.queryByText(/more to the end/)).not.toBeInTheDocument();
+    expect(screen.getByText("8 unchanged lines")).toBeInTheDocument();
+    // An end fold can't be placed without a copy that matches.
+    expect(container.querySelector(".diff-fold-btn")).toBeNull();
+  });
+
+  it("closes the folds when a reloaded diff no longer matches the copy", async () => {
+    // First the copy read refuses (the file moved on); then the diff
+    // reloads to the same shape with a different line.
+    open({ copy: copyText.replace("l13", "thirteen") });
+    await act(async () => {});
+    act(() =>
+      useStore.setState({
+        diffContent: diff.replace(" l13", " thirteen"),
+      }),
+    );
+    expect(screen.getByText("8 unchanged lines")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /more lines/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("marks the active match on the pair's row in split view", () => {
+    const { container } = open({ split: true });
+    fireEvent.keyDown(window, { key: "f", metaKey: true });
+    fireEvent.change(screen.getByLabelText("Find in file"), {
+      target: { value: "twelve" },
+    });
+    const row = container.querySelector(".diff-row.find-current");
+    expect(row?.querySelector(".diff-split .diff-line.add mark")).toBeTruthy();
+  });
+
+  it("copies only the worktree number in split view, or a deletion's base one", async () => {
+    const { container } = open({ split: true });
+    await screen.findByText("15 lines more to the end");
+    const pair = [...container.querySelectorAll(".diff-split")].find((row) =>
+      row.querySelector(".diff-line.del"),
+    );
+    const del = pair?.querySelector(".diff-line.del");
+    expect(del?.querySelectorAll("button.diff-lineno").length).toBe(1);
+    expect(
+      del?.querySelector("button.diff-lineno")?.getAttribute("aria-label"),
+    ).toContain(":12");
+    // Only the worktree's number copies on the addition; the base side is
+    // bare text, as in the unified gutter.
+    const add = pair?.querySelector(".diff-line.add");
+    expect(add?.querySelectorAll("button.diff-lineno")).toHaveLength(1);
+    // A context line copies on the right, not on the left.
+    const left = container.querySelector(".diff-split .diff-line.ctx");
+    const right = container.querySelectorAll(".diff-split .diff-line.ctx")[1];
+    expect(left?.querySelectorAll("button.diff-lineno")).toHaveLength(0);
+    expect(right?.querySelectorAll("button.diff-lineno")).toHaveLength(1);
+  });
+
+  it("pads the short side of an uneven run", () => {
+    const { container } = open({
+      split: true,
+      content: "@@ -1,2 +1,3 @@\n a\n-b\n+B\n+C",
+    });
+    expect(container.querySelectorAll(".diff-line.pad")).toHaveLength(1);
+  });
+
+  it("switches layout from the toolbar, for every file", () => {
+    open();
+    fireEvent.click(screen.getByRole("button", { name: "Split" }));
+    expect(useStore.getState().settings.diff_split).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Unified" }));
+    expect(useStore.getState().settings.diff_split).toBe(false);
+  });
+
+  it("shows unified in a pane too narrow for two columns, and says so", () => {
+    const Original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private cb: ResizeObserverCallback) {}
+      observe() {
+        this.cb(
+          [{ contentRect: { width: 600 } } as ResizeObserverEntry],
+          this as unknown as ResizeObserver,
+        );
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      const { container } = open({ split: true });
+      expect(container.querySelector(".diff-split")).toBeNull();
+      expect(screen.getByRole("button", { name: "Split" })).toBeDisabled();
+      // Still chosen: a wider pane splits again.
+      expect(useStore.getState().settings.diff_split).toBe(true);
+    } finally {
+      globalThis.ResizeObserver = Original;
+    }
   });
 });

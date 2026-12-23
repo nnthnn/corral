@@ -492,6 +492,57 @@
       color-mix(in srgb, var(--color-border) 45%, transparent) 6px 7px
     );
   }
+  .diff-fold-label {
+    min-width: 11em;
+  }
+  .diff-fold-actions {
+    @apply inline-flex items-center gap-0.5 rounded-sm bg-bg;
+  }
+  .diff-fold-btn {
+    @apply inline-flex cursor-pointer items-center gap-1 rounded-sm border-0 bg-transparent px-1.5 text-muted;
+    font: inherit;
+  }
+  .diff-fold-btn:hover {
+    @apply bg-surface-2 text-text;
+  }
+  /* A line a fold let out: a quiet rule tells it from git's own context. */
+  .diff-line.shown {
+    box-shadow: inset 2px 0 0 var(--color-border);
+  }
+  /* Split view: the base on the left, the worktree on the right. Lines wrap
+   * rather than scroll sideways, so the two halves of a pair stay level. */
+  .diff-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .diff-split > .diff-line {
+    display: flex;
+    /* A wrapped line keeps its number on its first row. */
+    align-items: flex-start;
+    min-width: 0;
+    padding-right: 8px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .diff-split > .diff-line + .diff-line {
+    @apply border-l border-border;
+  }
+  .diff-split .diff-lineno,
+  .diff-split .diff-sign {
+    flex: none;
+  }
+  .diff-code {
+    min-width: 0;
+    flex: 1;
+  }
+  /* The short side of an uneven run of changes. */
+  .diff-line.pad {
+    background: repeating-linear-gradient(
+      -45deg,
+      transparent 0 6px,
+      color-mix(in srgb, var(--color-border) 45%, transparent) 6px 7px
+    );
+  }
   .diff-large {
     @apply mx-4 mb-2 flex items-center gap-2.5 rounded-md border border-border bg-surface px-3 py-2 text-muted whitespace-normal;
     font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);

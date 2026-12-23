@@ -42,6 +42,14 @@ describe("splitDiff", () => {
       { text: " c", kind: "ctx" },
     ]);
   });
+
+  it("reads git's final newline as ending the last line", () => {
+    expect(splitDiff("@@ -1 +1 @@\n-a\n+b\n")).toEqual([
+      { text: "@@ -1 +1 @@", kind: "hunk" },
+      { text: "-a", kind: "del" },
+      { text: "+b", kind: "add" },
+    ]);
+  });
 });
 
 describe("languageForPath", () => {

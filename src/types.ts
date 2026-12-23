@@ -381,6 +381,8 @@ export interface Settings {
   changes_collapsed: boolean;
   /** The Changes list as a folder tree (true) or a flat list of paths. */
   changes_tree: boolean;
+  /** Whether the diff viewer shows base and worktree side by side. */
+  diff_split: boolean;
   sidebar_width: number;
   changes_width: number;
   extra_instructions: string;
