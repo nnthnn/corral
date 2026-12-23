@@ -28,6 +28,7 @@ export const DEFAULT_SETTINGS: Settings = {
   sidebar_collapsed: false,
   changes_collapsed: false,
   changes_tree: true,
+  diff_split: false,
   sidebar_width: 320,
   changes_width: 384,
   extra_instructions: "",

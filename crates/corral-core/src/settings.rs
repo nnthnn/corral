@@ -56,6 +56,10 @@ pub struct Settings {
     /// list of paths. On by default: with many files the folders are what
     /// tell same-named files apart.
     pub changes_tree: bool,
+    /// Whether the diff viewer shows the base and the worktree side by side
+    /// (true) or as one unified diff. Off by default: unified fits any pane,
+    /// and the File tab falls back to it below a split's width anyway.
+    pub diff_split: bool,
     /// Sidebar width in pixels, adjustable via a drag handle. Clamped and
     /// rounded to whole pixels in the frontend before it ever reaches here —
     /// the `u32` type is only as reliable as that caller (a fractional value
@@ -196,6 +200,7 @@ impl Default for Settings {
             sidebar_collapsed: false,
             changes_collapsed: false,
             changes_tree: true,
+            diff_split: false,
             sidebar_width: 320,
             changes_width: 384,
             extra_instructions: String::new(),
@@ -522,6 +527,7 @@ mod tests {
     fn new_fields_default_to_conservative_values() {
         let s = Settings::default();
         assert!(s.changes_tree);
+        assert!(!s.diff_split);
         assert!(!s.skip_permissions);
         assert!(!s.co_author_trailer);
         assert!(!s.sound_enabled);
@@ -665,6 +671,7 @@ mod tests {
             sidebar_collapsed: true,
             changes_collapsed: true,
             changes_tree: false,
+            diff_split: true,
             sidebar_width: 280,
             changes_width: 500,
             extra_instructions: "always use pnpm".into(),
@@ -706,6 +713,7 @@ mod tests {
         assert_eq!(loaded.sidebar_collapsed, s.sidebar_collapsed);
         assert_eq!(loaded.changes_collapsed, s.changes_collapsed);
         assert_eq!(loaded.changes_tree, s.changes_tree);
+        assert_eq!(loaded.diff_split, s.diff_split);
         assert_eq!(loaded.sidebar_width, s.sidebar_width);
         assert_eq!(loaded.changes_width, s.changes_width);
         assert_eq!(loaded.extra_instructions, s.extra_instructions);

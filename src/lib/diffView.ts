@@ -24,11 +24,14 @@ export function classifyDiffLine(line: string): DiffLineKind {
   return "ctx";
 }
 
-/** Splits a unified diff into classified lines. */
+/** Splits a unified diff into classified lines. git ends its output with a
+ * newline; that ends the last line rather than starting an empty one, which
+ * would otherwise draw as a blank, numbered context line after the last
+ * change (and a line the file doesn't have). */
 export function splitDiff(diff: string): DiffLine[] {
-  return diff
-    .split("\n")
-    .map((text) => ({ text, kind: classifyDiffLine(text) }));
+  const lines = diff.split("\n");
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  return lines.map((text) => ({ text, kind: classifyDiffLine(text) }));
 }
 
 const EXT_LANGUAGE: Record<string, string> = {

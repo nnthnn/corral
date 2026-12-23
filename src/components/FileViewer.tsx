@@ -7,16 +7,35 @@ import {
   ChevronDown,
   ChevronUp,
   CircleX,
+  Columns2,
   FileImage,
   FoldVertical,
   MessageSquare,
   Minus,
   Plus,
+  Rows2,
+  UnfoldVertical,
   X,
   Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openDiff } from "../lib/diff";
+import {
+  diffGaps,
+  FOLD_STEP,
+  foldParts,
+  type Gap,
+  matchesWorkingCopy,
+  NOTHING_REVEALED,
+  pairForSplit,
+  type Reveal,
+  type RevealedLine,
+  type RevealStep,
+  revealMore,
+  SPLIT_MIN_WIDTH,
+  splitRole,
+  workingCopyLines,
+} from "../lib/diffFolds";
 import { zoomDiffFont } from "../lib/diffFont";
 import {
   changedSpan,
@@ -38,6 +57,8 @@ import {
   dismissReviewFinding,
   visibleFindings,
 } from "../lib/review";
+import { toggleSetting } from "../lib/settings";
+import { invoke } from "../lib/tauri";
 import { showError } from "../lib/toasts";
 import { useStore } from "../store";
 import type { ReviewFinding, Worktree } from "../types";
@@ -92,9 +113,14 @@ type Row = {
   newNo?: number;
   /** A hunk row: its position among the file's changes, and its header. */
   hunk?: { index: number; header: HunkHeader };
-  /** A fold row: how many unchanged lines the diff leaves out here. */
-  fold?: number;
+  /** A fold row: the unchanged lines it stands for, how many of them it
+   * still hides, and whether it can let them out (see `FoldRow`). */
+  fold?: { gap: Gap; hidden: number; open: boolean };
+  /** A line a fold has let out, drawn apart from git's own context. */
+  shown?: boolean;
 };
+
+const NO_REVEALS: ReadonlyMap<number, Reveal> = new Map();
 
 /** A finding together with the id it was given (see `findingIds`), so the
  * render sites and dismissal handler share one stable identity. */
@@ -248,25 +274,18 @@ export function FileViewer() {
   const jumpTargets = useMemo(() => {
     const order: string[] = [];
     let newNo = 0;
-    let oldNo = 0;
     for (const line of splitDiff(diffContent ?? "")) {
       if (line.kind === "hunk") {
         const header = parseHunkHeader(line.text);
-        if (header) {
-          oldNo = header.oldStart;
-          newNo = header.newStart;
-        }
+        if (header) newNo = header.newStart;
         continue;
       }
-      if (line.kind === "meta") continue;
-      let lineNo: number;
-      if (line.kind === "add") lineNo = newNo++;
-      else if (line.kind === "del") lineNo = oldNo++;
-      else {
-        lineNo = newNo;
-        oldNo++;
-        newNo++;
-      }
+      if (line.kind === "meta" || line.kind === "del") continue;
+      // Comments sit on the worktree's numbering, as the rows' `newNo`
+      // does: a deletion has no new-side line in the worktree, so a finding
+      // it carries is left to the "not shown" bucket below, not tied to
+      // whichever line happens to hold its old number now.
+      const lineNo = newNo++;
       for (const item of findingsByLine.get(lineNo) ?? []) {
         order.push(item.id);
       }
@@ -343,6 +362,79 @@ export function FileViewer() {
     () => (diffContent === null ? null : summarizeDiff(splitDiff(diffContent))),
     [diffContent],
   );
+  // ----- Folds that open -----
+  // The worktree's copy of the file, read beside the diff: the lines a fold
+  // hides are the same on both sides, so this copy is all it takes to let
+  // them out, and its length places the fold after the last change. Kept
+  // only while it matches the diff's new side (`matchesWorkingCopy`); a
+  // copy that doesn't, or a file that can't be read as text, leaves the
+  // folds as counts.
+  // Tagged with the file and diff it was read for: a copy only ever opens
+  // the folds of that file's diff.
+  const [copy, setCopy] = useState<{
+    key: string;
+    diff: string;
+    lines: string[];
+  } | null>(null);
+  const project = wt?.project;
+  const feature = wt?.feature;
+  const copyKey = `${project}/${feature}:${path}`;
+  const copyWanted =
+    !preview &&
+    diffLines !== null &&
+    summary !== null &&
+    (summary.status === "modified" || summary.status === "renamed");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `diffLines` is derived from `diffContent`, which is listed; a new diff is what re-reads the copy.
+  useEffect(() => {
+    if (!copyWanted || !project || !feature || diffContent === null) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const content = await invoke("read_worktree_file", {
+          project,
+          feature,
+          path,
+        });
+        if (cancelled || content?.kind !== "text" || !diffLines) return;
+        const lines = workingCopyLines(content.text);
+        if (matchesWorkingCopy(diffLines, lines)) {
+          setCopy({ key: copyKey, diff: diffContent, lines });
+        }
+      } catch {
+        // Nothing to report: the folds stay counts, as they were.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [copyWanted, project, feature, path, diffContent]);
+  const copyLines =
+    copy && copy.key === copyKey && copy.diff === diffContent
+      ? copy.lines
+      : null;
+  const gaps = useMemo(
+    () => (diffLines ? diffGaps(diffLines, copyLines?.length ?? null) : []),
+    [diffLines, copyLines],
+  );
+  // How far each fold has been opened, by gap, for the open file. Kept
+  // across a reload of the same file (the agent saving it), so reading
+  // around a change doesn't snap shut; `foldParts` clamps a gap that shrank.
+  const [reveals, setReveals] = useState<{
+    path: string;
+    byGap: ReadonlyMap<number, Reveal>;
+  }>({ path: "", byGap: NO_REVEALS });
+  const revealsHere = reveals.path === path ? reveals.byGap : NO_REVEALS;
+  function openFold(gap: Gap, step: RevealStep) {
+    setReveals((r) => {
+      const byGap = new Map(r.path === path ? r.byGap : NO_REVEALS);
+      byGap.set(
+        gap.id,
+        revealMore(gap, byGap.get(gap.id) ?? NOTHING_REVEALED, step),
+      );
+      return { path, byGap };
+    });
+  }
+
   // Past MAX_HIGHLIGHT_LINES colours are off unless asked for; reset per file.
   const [forceHighlight, setForceHighlight] = useState<string | null>(null);
   const largeDiff =
@@ -399,12 +491,61 @@ export function FileViewer() {
     };
 
     const out: Row[] = [];
+    // A gap's fold, with whatever of it has been let out above and below.
+    // "Changed lines only" hides context, so there its folds stay counts.
+    const gapById = new Map(gaps.map((g) => [g.id, g]));
+    // A copy read once still has to be the file the diff shows right now:
+    // an agent saving the file mid-read makes the two disagree, and then the
+    // folds stay counts rather than let out lines of another version.
+    const usableCopy =
+      copyLines !== null &&
+      diffLines !== null &&
+      matchesWorkingCopy(diffLines, copyLines)
+        ? copyLines
+        : null;
+    const canOpen = usableCopy !== null && !hideUnchanged;
+    const shownRow = (l: RevealedLine): Row => {
+      const base: Row = {
+        kind: "plain",
+        cls: "ctx",
+        text: ` ${l.text}`,
+        prefix: "",
+        html: "",
+        oldNo: l.oldNo,
+        newNo: l.newNo,
+        shown: true,
+      };
+      return highlight
+        ? { ...base, kind: "code", prefix: " ", html: codeHtml(l.text) }
+        : base;
+    };
+    const pushGap = (gap: Gap | undefined) => {
+      if (!gap) return;
+      const parts =
+        canOpen && usableCopy
+          ? foldParts(
+              gap,
+              revealsHere.get(gap.id) ?? NOTHING_REVEALED,
+              usableCopy,
+            )
+          : { top: [], hidden: gap.length, bottom: [] };
+      for (const l of parts.top) out.push(shownRow(l));
+      if (parts.hidden > 0) {
+        out.push({
+          kind: "plain",
+          cls: "meta",
+          text: "",
+          prefix: "",
+          html: "",
+          fold: { gap, hidden: parts.hidden, open: canOpen },
+        });
+      }
+      for (const l of parts.bottom) out.push(shownRow(l));
+    };
     // Old/new counters from each hunk header: context lines take both,
     // additions only the new side, deletions only the old.
     let oldNo = 0;
     let newNo = 0;
-    // Where the previous hunk ended on the old side, for the fold count.
-    let oldEnd = 1;
     let hunkIndex = 0;
     lines.forEach((l, i) => {
       if (hideUnchanged && l.kind === "ctx") {
@@ -423,15 +564,11 @@ export function FileViewer() {
       if (l.kind === "hunk") {
         const header = parseHunkHeader(l.text);
         if (header) {
-          // A new file's hunk starts at old line 0: nothing was left out.
-          const skipped = header.oldStart - oldEnd;
-          if (header.oldStart > 0 && skipped > 0) {
-            out.push({ ...row, cls: "meta", text: "", fold: skipped });
-          }
-          oldEnd = header.oldStart + header.oldLen;
+          hunkIndex++;
+          // The unchanged lines above this change (see `diffGaps`).
+          pushGap(gapById.get(hunkIndex));
           oldNo = header.oldStart;
           newNo = header.newStart;
-          hunkIndex++;
           row.hunk = { index: hunkIndex, header };
           out.push(row);
         }
@@ -460,8 +597,40 @@ export function FileViewer() {
         html: codeHtml(l.text.slice(1), spans.get(i)),
       });
     });
+    // And the ones after the last change, when the file's length is known.
+    pushGap(gapById.get(hunkIndex + 1));
     return out;
-  }, [diffLines, hideUnchanged, language, largeDiff, forceHighlight, path]);
+  }, [
+    diffLines,
+    hideUnchanged,
+    language,
+    largeDiff,
+    forceHighlight,
+    path,
+    gaps,
+    copyLines,
+    revealsHere,
+  ]);
+  // ----- Split view -----
+  // Chosen once for every file (a setting), and drawn only where two columns
+  // of code fit: below `SPLIT_MIN_WIDTH` the pane shows unified and the
+  // Split button says why. Starts as fitting, so a test (with no layout) and
+  // the first frame before the observer reports both draw what was chosen.
+  const splitChosen = useStore((s) => s.settings.diff_split);
+  const [paneWidth, setPaneWidth] = useState(Number.POSITIVE_INFINITY);
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width;
+      if (width) setPaneWidth(width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const splitFits = paneWidth >= SPLIT_MIN_WIDTH;
+  const split = splitChosen && splitFits;
+
   // Counted from the rows themselves, so it agrees with the `data-hunk`
   // bands `jumpHunk` looks for.
   const hunkCount = useMemo(
@@ -681,6 +850,198 @@ export function FileViewer() {
     );
   }
 
+  /** A row drawn across the whole body, in either layout: a fold or a
+   * change's band. `null` for a line of code. */
+  function bandRow(row: Row, i: number): React.ReactNode {
+    if (row.fold) {
+      const { gap } = row.fold;
+      return (
+        <FoldRow
+          key={i}
+          fold={row.fold}
+          onOpen={(step) => openFold(gap, step)}
+        />
+      );
+    }
+    if (row.hunk) {
+      const { header, index } = row.hunk;
+      // The new side's range, or the old side's for a deletion.
+      const [start, len] =
+        header.newLen > 0
+          ? [header.newStart, header.newLen]
+          : [header.oldStart, header.oldLen];
+      return (
+        <span
+          key={i}
+          className={clsx(
+            "diff-hunk",
+            index === currentHunk && hunkCount > 1 && "current",
+          )}
+          data-hunk={index}
+          data-find-line={i}
+        >
+          <span className="diff-hunk-range">
+            {len <= 1 ? `Line ${start}` : `Lines ${start}–${start + len - 1}`}
+          </span>
+          {header.section && (
+            <span className="diff-hunk-section">{header.section}</span>
+          )}
+          {hunkCount > 1 && (
+            <span className="diff-hunk-pos">
+              Change {index} of {hunkCount}
+            </span>
+          )}
+        </span>
+      );
+    }
+    return null;
+  }
+
+  /** A line's code, after its gutter and sign. A row that matches the find
+   * query renders plain with `<mark>`s; every other row keeps its syntax
+   * highlighting. */
+  function lineText(row: Row): React.ReactNode {
+    const text = row.cls === "meta" ? row.text : row.text.slice(1);
+    if (marked(row.text)) return marked(text);
+    if (row.kind === "plain") return text;
+    return (
+      <span
+        // biome-ignore lint/security/noDangerouslySetInnerHtml: hljs output is fully HTML-escaped (see highlight.ts), and the only markup added is a fixed `diff-word` span.
+        dangerouslySetInnerHTML={{ __html: row.html }}
+      />
+    );
+  }
+
+  /** The review comments drawn under a line. */
+  function inlineFindings(row: Row | null): React.ReactNode[] {
+    const line = row ? (row.newNo ?? row.oldNo) : undefined;
+    if (!row || row.cls === "hunk" || line === undefined) return [];
+    return (findingsByLine.get(line) ?? []).map(({ finding, id }) => (
+      <FindingRow
+        key={id}
+        id={id}
+        finding={finding}
+        wt={wt}
+        flash={flashId === id}
+        onDismiss={() => wt && dismissReviewFinding(wt, id)}
+      />
+    ));
+  }
+
+  function sign(row: Row): string {
+    return row.cls === "add" ? "+" : row.cls === "del" ? "−" : " ";
+  }
+
+  // Rows are keyed by index: the list is rebuilt wholesale on every new diff
+  // (or fold opened), never reordered.
+  function unifiedRow(row: Row, i: number): React.ReactNode {
+    const band = bandRow(row, i);
+    if (band) return band;
+    return (
+      <span
+        key={i}
+        className={clsx("diff-row", i === activeLine && "find-current")}
+        data-find-line={i}
+      >
+        <span className={clsx("diff-line", row.cls, row.shown && "shown")}>
+          <DiffGutter row={row} path={path} onCopy={copyLineRef} />
+          {row.cls !== "meta" && (
+            <span className="diff-sign" aria-hidden>
+              {sign(row)}
+            </span>
+          )}
+          {lineText(row)}
+        </span>
+        {inlineFindings(row)}
+      </span>
+    );
+  }
+
+  /** One side of a split line: the base's number on the left, the
+   * worktree's on the right. The number a reference would use (the
+   * worktree's, or the base's for a deletion) copies `path:line`, as in the
+   * unified gutter. An empty side is hatched. */
+  function splitCell(
+    row: Row | null,
+    i: number | null,
+    side: "old" | "new",
+  ): React.ReactNode {
+    if (!row || i === null) {
+      return <span className="diff-line pad" aria-hidden />;
+    }
+    const no = side === "old" ? row.oldNo : row.newNo;
+    // As in the unified gutter: an addition or context line copies its
+    // worktree number, a deletion its base number; a deletion has no
+    // worktree number, and the base's slot on an addition copies nothing.
+    const copyable = row.cls === "del" ? side === "old" : side === "new";
+    return (
+      <span
+        className={clsx(
+          "diff-line",
+          row.cls,
+          row.shown && "shown",
+          i === activeLine && "find-current",
+        )}
+        data-find-line={i}
+      >
+        {copyable && no !== undefined ? (
+          <button
+            type="button"
+            className="diff-lineno"
+            aria-label={`Copy ${path}:${no}`}
+            onClick={() => void copyLineRef(row)}
+          >
+            {no}
+          </button>
+        ) : (
+          <span className="diff-lineno old" aria-hidden>
+            {no ?? ""}
+          </span>
+        )}
+        <span className="diff-sign" aria-hidden>
+          {sign(row)}
+        </span>
+        <span className="diff-code">{lineText(row)}</span>
+      </span>
+    );
+  }
+
+  /** The rows in two columns (see `pairForSplit`). Bands, folds and git's
+   * notes span both; a context line sits on both sides; a deletion sits
+   * beside the addition that follows it. A line's comments run under the
+   * pair, across both columns. */
+  function splitBody(): React.ReactNode[] {
+    const all = rows ?? [];
+    const roles = all.map((r) =>
+      r.fold || r.hunk || r.cls === "meta" ? ("span" as const) : splitRole(r),
+    );
+    return pairForSplit(roles).map((pair) => {
+      if ("span" in pair) return unifiedRow(all[pair.span], pair.span);
+      const left = pair.left === null ? null : all[pair.left];
+      const right = pair.right === null ? null : all[pair.right];
+      const comments =
+        left === right
+          ? inlineFindings(left)
+          : [...inlineFindings(left), ...inlineFindings(right)];
+      return (
+        <span
+          key={`${pair.left}:${pair.right}`}
+          className={clsx(
+            "diff-row",
+            (pair.left === activeLine || pair.right === activeLine) &&
+              "find-current",
+          )}
+        >
+          <span className="diff-split">
+            {splitCell(left, pair.left, "old")}
+            {splitCell(right, pair.right, "new")}
+          </span>
+          {comments}
+        </span>
+      );
+    });
+  }
+
   return (
     <div
       ref={scrollerRef}
@@ -798,6 +1159,11 @@ export function FileViewer() {
                 <FoldVertical size={14} />
                 Changed lines only
               </Button>
+              <LayoutToggle
+                split={split}
+                fits={splitFits}
+                onChange={(next) => toggleSetting("diff_split", next)}
+              />
             </>
           )}
           {preview && renderKind !== null && fileContent?.kind === "text" && (
@@ -969,113 +1335,7 @@ export function FileViewer() {
                   </span>
                 );
               })()}
-              {rows?.map((row, i) => {
-                if (row.fold !== undefined) {
-                  return (
-                    // biome-ignore lint/suspicious/noArrayIndexKey: whole list is replaced wholesale on every new diff load, never reordered.
-                    <span key={i} className="diff-fold">
-                      <FoldVertical size={13} aria-hidden />
-                      {row.fold.toLocaleString()} unchanged line
-                      {row.fold === 1 ? "" : "s"}
-                    </span>
-                  );
-                }
-                if (row.hunk) {
-                  const { header, index } = row.hunk;
-                  // The new side's range, or the old side's for a deletion.
-                  const [start, len] =
-                    header.newLen > 0
-                      ? [header.newStart, header.newLen]
-                      : [header.oldStart, header.oldLen];
-                  return (
-                    <span
-                      // biome-ignore lint/suspicious/noArrayIndexKey: see above.
-                      key={i}
-                      className={clsx(
-                        "diff-hunk",
-                        index === currentHunk && hunkCount > 1 && "current",
-                      )}
-                      data-hunk={index}
-                      data-find-line={i}
-                    >
-                      <span className="diff-hunk-range">
-                        {len <= 1
-                          ? `Line ${start}`
-                          : `Lines ${start}–${start + len - 1}`}
-                      </span>
-                      {header.section && (
-                        <span className="diff-hunk-section">
-                          {header.section}
-                        </span>
-                      )}
-                      {hunkCount > 1 && (
-                        <span className="diff-hunk-pos">
-                          Change {index} of {hunkCount}
-                        </span>
-                      )}
-                    </span>
-                  );
-                }
-                const line = row.newNo ?? row.oldNo;
-                const inline =
-                  row.cls !== "hunk" && line !== undefined
-                    ? findingsByLine.get(line)
-                    : undefined;
-                // A row that matches the find query renders plain with
-                // `<mark>`s; every other row keeps its syntax highlighting.
-                // The diff prefix (`+`/`-`/space) is prepended to the marked
-                // segments so it sits before the first `<mark>`, exactly as
-                // it does in the highlighted path.
-                const marks = marked(row.text);
-                const sign =
-                  row.cls === "add" ? "+" : row.cls === "del" ? "−" : " ";
-                return (
-                  <span
-                    // biome-ignore lint/suspicious/noArrayIndexKey: whole list is replaced wholesale on every new diff load, never reordered.
-                    key={i}
-                    className={clsx(
-                      "diff-row",
-                      i === activeLine && "find-current",
-                    )}
-                    data-find-line={i}
-                  >
-                    <span className={clsx("diff-line", row.cls)}>
-                      <DiffGutter row={row} path={path} onCopy={copyLineRef} />
-                      {row.cls !== "meta" && (
-                        <span className="diff-sign" aria-hidden>
-                          {sign}
-                        </span>
-                      )}
-                      {marks ? (
-                        marked(
-                          row.cls === "meta" ? row.text : row.text.slice(1),
-                        )
-                      ) : row.kind === "plain" ? (
-                        row.cls === "meta" ? (
-                          row.text
-                        ) : (
-                          row.text.slice(1)
-                        )
-                      ) : (
-                        <span
-                          // biome-ignore lint/security/noDangerouslySetInnerHtml: hljs output is fully HTML-escaped (see highlight.ts), and the only markup added is a fixed `diff-word` span.
-                          dangerouslySetInnerHTML={{ __html: row.html }}
-                        />
-                      )}
-                    </span>
-                    {inline?.map(({ finding, id }) => (
-                      <FindingRow
-                        key={id}
-                        id={id}
-                        finding={finding}
-                        wt={wt}
-                        flash={flashId === id}
-                        onDismiss={() => wt && dismissReviewFinding(wt, id)}
-                      />
-                    ))}
-                  </span>
-                );
-              })}
+              {split ? splitBody() : rows?.map(unifiedRow)}
             </>
           )}
         </pre>
@@ -1186,5 +1446,142 @@ function FileCommentCount({ count }: { count: number }) {
       <MessageSquare size={14} aria-hidden />
       {count} comment{count === 1 ? "" : "s"}
     </span>
+  );
+}
+
+/** A run of unchanged lines the diff leaves out. When the worktree's copy
+ * of the file is at hand it opens: a step at a time from either edge, each
+ * step growing toward the change it borders, or all at once. The first
+ * fold has no change above it and the last none below, so each offers only
+ * the one way. */
+function FoldRow({
+  fold,
+  onOpen,
+}: {
+  fold: { gap: Gap; hidden: number; open: boolean };
+  onOpen: (step: RevealStep) => void;
+}) {
+  const { gap, hidden, open } = fold;
+  const lines = `${hidden.toLocaleString()} ${hidden === 1 ? "line" : "lines"}`;
+  const label = gap.end
+    ? `${lines} more to the end`
+    : `${hidden.toLocaleString()} unchanged ${hidden === 1 ? "line" : "lines"}`;
+  return (
+    <span className="diff-fold">
+      <FoldVertical size={13} aria-hidden />
+      <span className="diff-fold-label">{label}</span>
+      {open && (
+        <span className="diff-fold-actions">
+          {hidden <= FOLD_STEP ? (
+            <button
+              type="button"
+              className="diff-fold-btn"
+              onClick={() => onOpen("all")}
+            >
+              <UnfoldVertical size={12} aria-hidden />
+              Show {hidden === 1 ? "it" : `all ${hidden}`}
+            </button>
+          ) : (
+            <>
+              {!gap.end && (
+                <Tooltip
+                  label={`Show ${FOLD_STEP} more above the change below`}
+                >
+                  <button
+                    type="button"
+                    className="diff-fold-btn"
+                    aria-label={`Show ${FOLD_STEP} more lines above the change below`}
+                    onClick={() => onOpen("up")}
+                  >
+                    <ArrowUp size={12} aria-hidden />
+                    {FOLD_STEP} more
+                  </button>
+                </Tooltip>
+              )}
+              {!gap.first && (
+                <Tooltip
+                  label={`Show ${FOLD_STEP} more below the change above`}
+                >
+                  <button
+                    type="button"
+                    className="diff-fold-btn"
+                    aria-label={`Show ${FOLD_STEP} more lines below the change above`}
+                    onClick={() => onOpen("down")}
+                  >
+                    <ArrowDown size={12} aria-hidden />
+                    {FOLD_STEP} more
+                  </button>
+                </Tooltip>
+              )}
+              <button
+                type="button"
+                className="diff-fold-btn"
+                onClick={() => onOpen("all")}
+              >
+                <UnfoldVertical size={12} aria-hidden />
+                All {hidden.toLocaleString()}
+              </button>
+            </>
+          )}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Unified or Split, beside "Changed lines only". Split is a setting, the
+ * same for every file. In a pane too narrow for two columns the diff shows
+ * unified whatever was chosen, and the Split button, disabled, says why. */
+function LayoutToggle({
+  split,
+  fits,
+  onChange,
+}: {
+  split: boolean;
+  fits: boolean;
+  onChange: (split: boolean) => void;
+}) {
+  const option = (selected: boolean) =>
+    clsx(
+      "inline-flex items-center gap-1.5 rounded-sm px-2 py-1 text-label font-medium transition-colors duration-150",
+      selected
+        ? "bg-surface-2 text-text"
+        : "text-muted enabled:cursor-pointer enabled:hover:text-text disabled:opacity-50",
+    );
+  const splitButton = (
+    <button
+      type="button"
+      className={option(split)}
+      aria-pressed={split}
+      disabled={!fits}
+      onClick={() => onChange(true)}
+    >
+      <Columns2 size={13} aria-hidden />
+      Split
+    </button>
+  );
+  return (
+    <nav
+      className="flex items-center gap-0.5 rounded-md bg-bg p-0.5"
+      aria-label="Diff layout"
+    >
+      <button
+        type="button"
+        className={option(!split)}
+        aria-pressed={!split}
+        onClick={() => onChange(false)}
+      >
+        <Rows2 size={13} aria-hidden />
+        Unified
+      </button>
+      {fits ? (
+        splitButton
+      ) : (
+        <Tooltip label="Too narrow for two columns. Widen the pane to split it.">
+          {/* A disabled button gets no pointer events; the span takes the hover. */}
+          <span className="inline-flex">{splitButton}</span>
+        </Tooltip>
+      )}
+    </nav>
   );
 }
