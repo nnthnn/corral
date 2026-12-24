@@ -71,6 +71,8 @@ fn main() {
             "file_diff",
             "is_image_file",
             "revert_file",
+            "stage_file",
+            "unstage_file",
             "list_worktree_dir",
             "read_worktree_file",
             "create_worktree",

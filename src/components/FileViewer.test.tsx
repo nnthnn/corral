@@ -675,6 +675,7 @@ describe("FileViewer", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "uncommitted",
             dirty: true,
             added: 1,

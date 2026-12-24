@@ -11,11 +11,13 @@ import {
   FolderTree,
   List,
   MessageSquare,
+  Minus,
+  Plus,
   ScanSearch,
   Undo2,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { revertFile } from "../lib/changes";
+import { revertFile, stageFile, unstageFile } from "../lib/changes";
 import { buildChangeTree, type ChangeNode } from "../lib/changeTree";
 import { mergePr } from "../lib/checks";
 import { openFileView } from "../lib/diff";
@@ -331,6 +333,14 @@ export function ChangesPane() {
   /** Path of the file whose discard confirmation is currently open. */
   const [revertPath, setRevertPath] = useState<string | null>(null);
   const [reverting, setReverting] = useState(false);
+  /** Path of the file whose stage/unstage call is in flight, so every row's
+   * action is disabled until the refresh lands. Held per worktree id (like
+   * `revertPath` above is reset on a switch) so a call still in flight for
+   * worktree A doesn't leave worktree B's buttons dead after switching. */
+  const [indexBusy, setIndexBusy] = useState<{
+    worktreeId: string;
+    path: string;
+  } | null>(null);
   const justMerged = useStore((s) =>
     worktreeId ? s.justMergedIds.has(worktreeId) : false,
   );
@@ -341,6 +351,10 @@ export function ChangesPane() {
    * made *after* the merge keeps the worktree out of this state entirely
    * (`isMergeComplete`'s dirty veto), so it still offers Discard. */
   const merged = wt ? isMergeComplete(wt.status, prInfo, justMerged) : false;
+  /** Whether this worktree has a stage/unstage call in flight (disables its
+   * rows' actions; another worktree's call doesn't). */
+  const indexBusyHere =
+    indexBusy !== null && indexBusy.worktreeId === worktreeId;
 
   // A discard confirmation belongs to a file *in one worktree*, but the pane
   // isn't keyed by worktree — switching while one is open would leave it
@@ -380,6 +394,36 @@ export function ChangesPane() {
       });
     } finally {
       setReverting(false);
+    }
+  }
+
+  /** Stage or unstage one file's whole change. A conflict has no meaningful
+   * single side to stage, so the button isn't offered for it; a clean file
+   * has nothing to do. */
+  async function moveIndex(f: ChangedFile) {
+    if (!wt) return;
+    const owner = wtId(wt);
+    // One index write at a time per worktree: every row's buttons are
+    // disabled while a call is in flight for this worktree (not just the
+    // clicked row's), so this guard is only a backstop.
+    const busyHere = indexBusy !== null && indexBusy.worktreeId === owner;
+    if (merged || busyHere) return;
+    setIndexBusy({ worktreeId: owner, path: f.path });
+    const staging = f.index_state === "unstaged" || f.index_state === "mixed";
+    try {
+      if (staging) await stageFile(wt, f.path, f.old_path);
+      else await unstageFile(wt, f.path, f.old_path);
+    } catch (err) {
+      showError({
+        title: `${staging ? "Couldn't stage" : "Couldn't unstage"} ${basename(f.path)}`,
+        detail: f.path,
+        subject: owner,
+        output: err,
+      });
+    } finally {
+      setIndexBusy((cur) =>
+        cur && cur.worktreeId === owner && cur.path === f.path ? null : cur,
+      );
     }
   }
 
@@ -545,6 +589,27 @@ export function ChangesPane() {
                 <span className="change-stat flex flex-none gap-1.5 whitespace-nowrap font-mono text-label">
                   <ChangeStat file={f} />
                 </span>
+                {/* Part or all of this file's uncommitted change is in the
+                    index. Shown on the stat layer (not only as a hover
+                    action) so "is this staged?" is readable without
+                    hovering; the hover action toggles it. */}
+                {(f.index_state === "staged" || f.index_state === "mixed") &&
+                  f.status !== "conflict" && (
+                    <span
+                      role="img"
+                      aria-label={
+                        f.index_state === "staged" ? "Staged" : "Partly staged"
+                      }
+                      title={
+                        f.index_state === "staged"
+                          ? "Staged"
+                          : "Partly staged — some changes are still unstaged"
+                      }
+                      className="change-staged flex-none text-success"
+                    >
+                      <Check size={12} />
+                    </span>
+                  )}
                 {/* The group says where the file stands, so
                     the row no longer needs a per-file sync
                     icon; the conflict keeps its marker, since
@@ -568,6 +633,52 @@ export function ChangesPane() {
                 folder row's 25px. Coupled: py-1 row + 24px buttons →
                 -my-1.5; change one, recheck the row heights. */}
               <span className="change-action-layer col-start-1 row-start-1 -my-1.5 flex items-center gap-1 invisible group-hover:visible group-focus-within:visible">
+                {!merged &&
+                  f.status !== "conflict" &&
+                  (f.index_state === "staged" ||
+                    f.index_state === "unstaged" ||
+                    f.index_state === "mixed") && (
+                    <>
+                      {(f.index_state === "unstaged" ||
+                        f.index_state === "mixed") && (
+                        <Tooltip label={`Stage: ${f.path}`}>
+                          <Button
+                            variant="ghost"
+                            square
+                            className="size-6"
+                            disabled={indexBusyHere}
+                            aria-label={`Stage ${f.path}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              void moveIndex(f);
+                            }}
+                          >
+                            <Plus size={13} />
+                          </Button>
+                        </Tooltip>
+                      )}
+                      {(f.index_state === "staged" ||
+                        f.index_state === "mixed") && (
+                        <Tooltip label={`Unstage: ${f.path}`}>
+                          <Button
+                            variant="ghost"
+                            square
+                            className="size-6"
+                            disabled={indexBusyHere}
+                            aria-label={`Unstage ${f.path}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              void moveIndex(f);
+                            }}
+                          >
+                            <Minus size={13} />
+                          </Button>
+                        </Tooltip>
+                      )}
+                    </>
+                  )}
                 {wt && <CopyPathMenu wt={wt} path={f.path} />}
                 {!merged && f.dirty && (
                   <Tooltip label={`Discard changes: ${f.path}`}>

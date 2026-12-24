@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   act,
   fireEvent,
@@ -19,6 +20,7 @@ import styles from "./RunPanel.module.css";
 const bytes = (...values: number[]) => Uint8Array.from(values);
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
 // jsdom has no real layout/canvas, so xterm.js can't render meaningfully in
 // tests — mock it and assert against what was written rather than rendered
@@ -135,6 +137,8 @@ beforeEach(() => {
   useStore.setState(useStore.getInitialState());
   vi.mocked(invoke).mockReset();
   vi.mocked(invoke).mockResolvedValue(undefined);
+  vi.mocked(openUrl).mockReset();
+  vi.mocked(openUrl).mockResolvedValue(undefined);
   writes.length = 0;
   disposeMock.mockClear();
   resetMock.mockClear();
@@ -250,6 +254,112 @@ describe("RunPanel", () => {
     // The Stop button lives inside the command `<form>`; it must stay
     // `type="button"`, or clicking it would submit the form and start a run.
     expect(invoke).not.toHaveBeenCalledWith("start_run", expect.anything());
+  });
+
+  describe("local dev-server URL", () => {
+    const encoder = new TextEncoder();
+    const asOutput = (text: string) => encoder.encode(text);
+    const seedRun = (text: string, running = true) => {
+      useStore.setState({
+        run: new Map([
+          [
+            "corral/weeding",
+            { output: asOutput(text), running, exit_code: null },
+          ],
+        ]),
+      });
+    };
+
+    it("offers Open for a loopback URL the run printed, and opens it", async () => {
+      seedRun("  ➜  Local:   http://localhost:5173/\n");
+      render(<RunPanel wt={wt} />);
+
+      const open = await screen.findByRole("button", {
+        name: "Open localhost:5173",
+      });
+      fireEvent.click(open);
+      await waitFor(() =>
+        expect(openUrl).toHaveBeenCalledWith("http://localhost:5173/"),
+      );
+    });
+
+    it("prefers the most recently printed URL when the banner lists several", async () => {
+      seedRun(
+        "  ➜  Local:   http://localhost:5173/\n  ➜  Network: use --host to expose\n  ➜  Local:   http://127.0.0.1:5174/\n",
+      );
+      render(<RunPanel wt={wt} />);
+
+      expect(
+        await screen.findByRole("button", { name: "Open 127.0.0.1:5174" }),
+      ).toBeInTheDocument();
+    });
+
+    it("shows no Open button when the log has no local URL", () => {
+      seedRun("compiled successfully\n");
+      render(<RunPanel wt={wt} />);
+      expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
+    });
+
+    it("re-scans the retained window after the buffer front-trims (dropped > 0)", async () => {
+      // A run long enough to hit the 1 MB cap: `dropped` grows while the
+      // window stays at the cap. The scan's cursor must follow the absolute
+      // stream position (dropped + length), not the window length — a trim
+      // moves the boundary the carried tail sat at.
+      const pad = "x".repeat(200);
+      const line = `${pad}\n`;
+      seedRun(line.repeat(3), true);
+      const { rerender } = render(<RunPanel wt={wt} />);
+      expect(
+        screen.queryByRole("button", { name: /^Open / }),
+      ).not.toBeInTheDocument();
+
+      // Same retained window length (trimmed), different start: the old
+      // `line.repeat(3)` is gone, replaced by `line.repeat(3)` with a URL in
+      // the middle, and `dropped` has advanced.
+      const trimmed = `${line}Local: http://localhost:4321/\n${line}`;
+      useStore.setState({
+        run: new Map([
+          [
+            "corral/weeding",
+            {
+              output: asOutput(trimmed),
+              dropped: 2048,
+              running: true,
+              exit_code: null,
+            },
+          ],
+        ]),
+      });
+      rerender(<RunPanel wt={wt} />);
+      expect(
+        await screen.findByRole("button", { name: "Open localhost:4321" }),
+      ).toBeInTheDocument();
+    });
+
+    it("drops the button when a fresh run replaces the old buffer", async () => {
+      seedRun("Local: http://localhost:5173/\n");
+      const { rerender } = render(<RunPanel wt={wt} />);
+      expect(
+        await screen.findByRole("button", { name: "Open localhost:5173" }),
+      ).toBeInTheDocument();
+
+      // A fresh start replaces the retained buffer with an empty one, then
+      // new output arrives without a URL.
+      useStore.setState({
+        run: new Map([
+          [
+            "corral/weeding",
+            {
+              output: asOutput("starting…\n"),
+              running: true,
+              exit_code: null,
+            },
+          ],
+        ]),
+      });
+      rerender(<RunPanel wt={wt} />);
+      expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
+    });
   });
 
   it("starts a run on Enter in the command box", async () => {

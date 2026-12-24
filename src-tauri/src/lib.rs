@@ -284,6 +284,8 @@ pub fn run() {
             commands::worktrees::file_diff,
             commands::worktrees::is_image_file,
             commands::worktrees::revert_file,
+            commands::worktrees::stage_file,
+            commands::worktrees::unstage_file,
             commands::worktrees::list_worktree_dir,
             commands::worktrees::read_worktree_file,
             commands::worktrees::create_worktree,
