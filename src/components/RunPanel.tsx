@@ -1,14 +1,16 @@
 import type { FitAddon } from "@xterm/addon-fit";
 import type { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { clsx } from "clsx";
-import { Play, Square, SquareTerminal } from "lucide-react";
+import { ExternalLink, Play, Square, SquareTerminal } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   useEffect,
   useRef,
   useState,
 } from "react";
+import { incrementalLocalUrlScan, type LocalUrl } from "../lib/local-urls";
 import { NaturalLog } from "../lib/log-scroll";
 import {
   decodeSnapshot,
@@ -129,6 +131,30 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   /** The log viewer's box, for Escape to hand focus back to. */
   const logRef = useRef<HTMLDivElement | null>(null);
+  // Local dev-server URLs printed by the run, for the "Open" button in the
+  // toolbar. Derived from the retained log text rather than a dedicated
+  // backend port sniffer: a dev server announces its URL in its banner, and
+  // the text is already here. `scanRef` keeps an incremental scanner per
+  // worktree (see `incrementalLocalUrlScan`) so each output chunk costs the
+  // chunk, not the whole log; the latest URL is kept in state for the
+  // button and dropped when a fresh run replaces the buffer.
+  const [localUrl, setLocalUrl] = useState<LocalUrl | null>(null);
+  const scanRef = useRef<{
+    id: string;
+    /** How many bytes the retained window had dropped when the scan last
+     * ran (`state.dropped`). Once the 1 MB cap trims, the window's start
+     * moves (`dropped` grows) while `output.length` stays at the cap; the
+     * scan restarts then, because its carried tail sat at the old boundary. */
+    dropped: number;
+    /** How many bytes of the current retained window the scan has already
+     * been fed (index into `state.output`). Normally the window's length. */
+    fed: number;
+    scan: (chunk: string) => LocalUrl | null;
+    /** Persistent UTF-8 decoder for the scan: a multi-byte character split
+     * across two PTY reads has to be decoded as one sequence, not as two
+     * replacement characters (which would corrupt a non-ASCII URL path). */
+    decoder: TextDecoder;
+  } | null>(null);
   const termRef = useRef<{
     term: Terminal;
     fit: FitAddon;
@@ -137,6 +163,9 @@ export function RunPanel({ wt }: { wt: Worktree }) {
      * natural-width layout measures to decide how wide the terminal must
      * be. */
     source: string;
+    /** Persistent UTF-8 decoder for `source`, so a multi-byte character
+     * split across two reads isn't turned into two replacement characters. */
+    decoder: TextDecoder;
     /** Built by the resize effect below, not here: it needs the scroller
      * element that effect also observes. */
     layout: NaturalLog | null;
@@ -232,7 +261,14 @@ export function RunPanel({ wt }: { wt: Worktree }) {
       // The retained bytes the terminal currently holds, so the natural-width
       // layout can measure them when it adds new output (see
       // `NaturalLog`).
-      termRef.current = { term, fit, written: 0, source: "", layout: null };
+      termRef.current = {
+        term,
+        fit,
+        written: 0,
+        source: "",
+        decoder: new TextDecoder(),
+        layout: null,
+      };
     }
 
     const entry = termRef.current;
@@ -245,16 +281,92 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     if (delta.reset) {
       entry.term.reset();
       entry.source = "";
+      entry.decoder = new TextDecoder();
       entry.written = 0;
     }
     if (delta.data.length > 0) {
-      entry.source += new TextDecoder().decode(delta.data);
+      entry.source += entry.decoder.decode(delta.data, { stream: true });
       entry.term.write(delta.data);
     }
     entry.written = delta.next;
     // New output may contain a line wider than anything seen so far; a pass
     // whose target is unchanged is an arithmetic early-out in `NaturalLog`.
     entry.layout?.apply();
+
+    // URL scan, kept separate from the terminal's cursor: a rewind (a fresh
+    // run's empty buffer replacing the old one), a different worktree, or a
+    // front-trimmed buffer all restart it from the full retained text.
+    // Otherwise only the newly-arrived tail goes through (the retained
+    // buffer is append-only between trims, so the old prefix is unchanged).
+    const dropped = state.dropped ?? 0;
+    // How far into the retained window this render has already fed the scan.
+    // Normally the window is append-only, so that's the carried offset; when
+    // the buffer front-trimmed (`dropped` moved) the retained bytes are a
+    // different span and the scan restarts on the whole window.
+    const previous = scanRef.current;
+    let scan = previous;
+    const freshScan = () => {
+      // A fresh scan gets a fresh decoder so a replayed prefix decodes as
+      // one sequence (no stale partial character carried in). It has read
+      // nothing yet, so the window prefix starts at 0.
+      scan = {
+        id,
+        dropped,
+        fed: 0,
+        scan: incrementalLocalUrlScan(),
+        decoder: new TextDecoder(),
+      };
+      scanRef.current = scan;
+      setLocalUrl(null);
+    };
+    // The retained window's start moved since the last scan (front-trimmed
+    // at the 1 MB cap): the scanner's carried tail sits at the old boundary.
+    const trimmed = previous !== null && previous.dropped !== dropped;
+    let scanText = "";
+    if (delta.reset) {
+      // A fresh run replaced the buffer with an empty one. `delta.data` may
+      // carry that new run's first chunk, which belongs to the *new* scan.
+      freshScan();
+      scanText = scan?.decoder.decode(delta.data, { stream: true }) ?? "";
+      if (scan) scan.fed = delta.data.length;
+    } else if (!previous || previous.id !== id) {
+      // A worktree switch (or the first render): replay the retained text
+      // (bounded by the buffer cap) so a URL already in it is found.
+      freshScan();
+      scanText = scan?.decoder.decode(state.output, { stream: true }) ?? "";
+      if (scan) scan.fed = state.output.length;
+    } else if (trimmed && scan) {
+      // Front-trimmed: the retained window is a fresh span the scanner hasn't
+      // read from its new start. Restart on the whole window once; the tail
+      // (this render's `delta.data`) is already part of `state.output`, and
+      // `fed` remembers that so it isn't read twice.
+      freshScan();
+      scanText = scan?.decoder.decode(state.output, { stream: true }) ?? "";
+      if (scan) scan.fed = state.output.length;
+    } else if (scan) {
+      // Only the bytes the scan hasn't read yet: normally just this render's
+      // `delta.data` (the window is append-only); after a `drainOutput` that
+      // skipped trimmed bytes, whatever tail the window holds past `fed`.
+      const pending = state.output.subarray(
+        Math.min(scan.fed, state.output.length),
+      );
+      if (pending.length > 0) {
+        // The persistent decoder keeps a split multi-byte character intact.
+        scanText = scan.decoder.decode(pending, { stream: true });
+      }
+      scan.fed = state.output.length;
+    }
+    if (scan && scanText) {
+      const found = scan.scan(scanText);
+      if (found) {
+        setLocalUrl((prev) =>
+          prev && prev.href === found.href && prev.label === found.label
+            ? prev
+            : found,
+        );
+      }
+    }
+    if (scan) scan.dropped = dropped;
   }, [id, state]);
 
   // A plain `window resize` listener misses the case that actually bit us:
@@ -337,6 +449,7 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     if (!entry) return;
     entry.term.reset();
     entry.source = "";
+    entry.decoder = new TextDecoder();
     entry.written = 0;
     entry.layout?.apply();
   }
@@ -494,6 +607,20 @@ export function RunPanel({ wt }: { wt: Worktree }) {
     await stopRun(id);
   }
 
+  /** Open a local URL the run printed in the system browser. `openUrl` is
+   * the same Tauri opener the terminal's link clicks and the PR pane use. */
+  function handleOpenUrl(url: LocalUrl) {
+    clearPaneError("run", id);
+    void openUrl(url.href).catch((err) =>
+      reportPaneError("run", id, {
+        kind: "warning",
+        title: "Couldn't open the browser",
+        detail: url.href,
+        output: err,
+      }),
+    );
+  }
+
   /** The banner's retry, matched to what failed. Resolved at render, so it
    * always runs this mount's handlers. */
   function retry(error: PaneError): (() => void) | undefined {
@@ -551,6 +678,19 @@ export function RunPanel({ wt }: { wt: Worktree }) {
   return (
     <div className="flex flex-col h-full">
       <PaneToolbar state={runState}>
+        {localUrl && (
+          <Tooltip label={`Open ${localUrl.href}`}>
+            <Button
+              variant="ghost"
+              className={PANE_BUTTON}
+              aria-label={`Open ${localUrl.label}`}
+              onClick={() => handleOpenUrl(localUrl)}
+            >
+              <ExternalLink size={14} />
+              Open {localUrl.label}
+            </Button>
+          </Tooltip>
+        )}
         {running ? (
           <Button className={PANE_BUTTON} onClick={handleStop}>
             <Square size={14} />
