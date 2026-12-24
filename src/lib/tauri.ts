@@ -79,6 +79,24 @@ interface CommandMap {
     };
     result: undefined;
   };
+  stage_file: {
+    args: {
+      project: string;
+      feature: string;
+      path: string;
+      oldPath: string | null;
+    };
+    result: undefined;
+  };
+  unstage_file: {
+    args: {
+      project: string;
+      feature: string;
+      path: string;
+      oldPath: string | null;
+    };
+    result: undefined;
+  };
   list_worktree_dir: {
     args: { project: string; feature: string; path: string };
     result: FileEntry[];

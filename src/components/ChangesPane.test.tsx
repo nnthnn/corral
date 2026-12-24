@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { checksBlockedNote } from "../lib/checks";
 import { statusOnlyRead } from "../lib/pr";
 import { useStore } from "../store";
-import type { Worktree } from "../types";
+import type { ChangedFile, Worktree } from "../types";
 import { ChangesPane, changeGroup, groupLabel } from "./ChangesPane";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -151,6 +151,7 @@ describe("ChangesPane", () => {
               status: "modified",
               old_path: null,
               staged: false,
+              index_state: "unstaged" as const,
               sync_state: "uncommitted",
               dirty: true,
               added: 3,
@@ -161,6 +162,7 @@ describe("ChangesPane", () => {
               status: "modified",
               old_path: null,
               staged: false,
+              index_state: "unstaged" as const,
               sync_state: "uncommitted",
               dirty: true,
               added: 1,
@@ -272,6 +274,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "uncommitted",
             dirty: true,
             added: 3,
@@ -282,6 +285,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "uncommitted",
             dirty: true,
             added: 1,
@@ -308,6 +312,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "uncommitted",
             dirty: true,
             added: 3,
@@ -342,6 +347,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "uncommitted",
             dirty: true,
             added: 3,
@@ -352,6 +358,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "uncommitted",
             dirty: true,
             added: 1,
@@ -387,6 +394,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "uncommitted",
             dirty: true,
             added: 0,
@@ -435,6 +443,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "uncommitted",
             dirty: true,
             added: 3,
@@ -473,6 +482,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "uncommitted",
             dirty: true,
             added: 3,
@@ -505,6 +515,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "uncommitted",
             dirty: true,
             added: 3,
@@ -544,6 +555,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "uncommitted",
             dirty: true,
             added: 3,
@@ -588,6 +600,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "uncommitted",
             dirty: true,
             added: 3,
@@ -607,6 +620,230 @@ describe("ChangesPane", () => {
     expect(screen.queryByText("Discard changes?")).not.toBeInTheDocument();
   });
 
+  describe("Stage / unstage", () => {
+    const staged = (
+      path: string,
+      index_state: "clean" | "staged" | "unstaged" | "mixed",
+      extra: Partial<ChangedFile> = {},
+    ): ChangedFile => ({
+      path,
+      status: "modified",
+      old_path: null,
+      staged: index_state === "staged" || index_state === "mixed",
+      index_state,
+      sync_state: "uncommitted",
+      dirty: index_state !== "clean",
+      added: 1,
+      removed: 0,
+      ...extra,
+    });
+    const show = (files: ChangedFile[]) => {
+      useStore.setState({
+        worktrees: [wt],
+        selectedId: "corral/hulling",
+        changes: { base: "main", files },
+      });
+      vi.mocked(invoke).mockResolvedValue(undefined);
+      render(<ChangesPane />);
+    };
+
+    it("disables every row's stage/unstage button while a call is in flight", async () => {
+      let resolveStage: (value: unknown) => void = () => {};
+      useStore.setState({
+        worktrees: [wt],
+        selectedId: "corral/hulling",
+        changes: {
+          base: "main",
+          files: [
+            staged("src/main.rs", "unstaged"),
+            staged("src/other.rs", "staged"),
+          ],
+        },
+      });
+      vi.mocked(invoke).mockImplementation((cmd) =>
+        cmd === "stage_file"
+          ? new Promise((resolve) => {
+              resolveStage = resolve;
+            })
+          : cmd === "branch_changes"
+            ? Promise.resolve({
+                base: "main",
+                files: [
+                  staged("src/main.rs", "staged"),
+                  staged("src/other.rs", "staged"),
+                ],
+              })
+            : Promise.resolve(undefined),
+      );
+      render(<ChangesPane />);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Stage src/main.rs" }),
+      );
+      expect(
+        screen.getByRole("button", { name: "Stage src/main.rs" }),
+      ).toBeDisabled();
+      // Another row's button is disabled too, not silently ignored on click.
+      expect(
+        screen.getByRole("button", { name: "Unstage src/other.rs" }),
+      ).toBeDisabled();
+
+      await act(async () => {
+        resolveStage(undefined);
+      });
+      // After the refresh lands, the buttons come back.
+      await vi.waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Unstage src/other.rs" }),
+        ).toBeEnabled(),
+      );
+    });
+
+    it("reports a failed stage in a toast instead of failing silently", async () => {
+      useStore.setState({
+        worktrees: [wt],
+        selectedId: "corral/hulling",
+        changes: {
+          base: "main",
+          files: [staged("src/main.rs", "unstaged")],
+        },
+      });
+      vi.mocked(invoke).mockRejectedValueOnce(new Error("boom"));
+      render(<ChangesPane />);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Stage src/main.rs" }),
+      );
+      await vi.waitFor(() =>
+        expect(
+          useStore
+            .getState()
+            .toasts.some((t) => t.title.includes("Couldn't stage")),
+        ).toBe(true),
+      );
+      // The row's button is usable again after the failure.
+      expect(
+        screen.getByRole("button", { name: "Stage src/main.rs" }),
+      ).toBeEnabled();
+    });
+
+    it("stages an unstaged file and refreshes the list", async () => {
+      show([staged("src/main.rs", "unstaged")]);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Stage src/main.rs" }),
+      );
+      await vi.waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("stage_file", {
+          project: "corral",
+          feature: "hulling",
+          path: "src/main.rs",
+          oldPath: null,
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("branch_changes", {
+          project: "corral",
+          feature: "hulling",
+        }),
+      );
+      // Clicking the action must not open the row's diff.
+      expect(invoke).not.toHaveBeenCalledWith("file_diff", expect.anything());
+    });
+
+    it("unstages a staged file, leaving the working-tree change to the backend", async () => {
+      show([staged("src/main.rs", "staged")]);
+      // The stat layer has a visible staged marker.
+      expect(screen.getByRole("img", { name: "Staged" })).toBeInTheDocument();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Unstage src/main.rs" }),
+      );
+      await vi.waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("unstage_file", {
+          project: "corral",
+          feature: "hulling",
+          path: "src/main.rs",
+          oldPath: null,
+        }),
+      );
+    });
+
+    it("offers both stage and unstage for a partly staged file", async () => {
+      show([staged("src/main.rs", "mixed")]);
+      expect(
+        screen.getByRole("img", { name: "Partly staged" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Stage src/main.rs" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Unstage src/main.rs" }),
+      ).toBeInTheDocument();
+    });
+
+    it("passes a rename's old path along when staging it", async () => {
+      show([
+        staged("src/new.rs", "unstaged", {
+          status: "renamed",
+          old_path: "src/old.rs",
+        }),
+      ]);
+      fireEvent.click(screen.getByRole("button", { name: "Stage src/new.rs" }));
+      await vi.waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("stage_file", {
+          project: "corral",
+          feature: "hulling",
+          path: "src/new.rs",
+          oldPath: "src/old.rs",
+        }),
+      );
+    });
+
+    it("offers no stage action for a clean file or a conflict", () => {
+      show([
+        staged("committed.rs", "clean"),
+        staged("conflict.rs", "mixed", { status: "conflict" }),
+      ]);
+      expect(
+        screen.queryByRole("button", { name: /Stage/ }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("img", { name: /staged/ })).toBeNull();
+    });
+
+    it("offers no stage action on a merged worktree's read-only list", () => {
+      const mergedWt: Worktree = {
+        ...wt,
+        status: {
+          branch: "feat/hulling",
+          ahead: 0,
+          behind: 0,
+          staged: 0,
+          modified: 0,
+          untracked: 0,
+          added: 0,
+          removed: 0,
+          conflicts: 0,
+          commits_ahead_of_base: 1,
+          merged_into_base: true,
+          conflicts_with_base: false,
+          has_remote: false,
+          last_commit_message: "",
+          last_commit_time: 0,
+          base_added: 0,
+          base_removed: 0,
+        },
+      };
+      useStore.setState({
+        worktrees: [mergedWt],
+        selectedId: "corral/hulling",
+        changes: { base: "main", files: [staged("src/main.rs", "unstaged")] },
+      });
+      render(<ChangesPane />);
+      expect(
+        screen.queryByRole("button", { name: /Stage/ }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
   it("does not offer discard for a file with no uncommitted changes", () => {
     useStore.setState({
       worktrees: [wt],
@@ -619,6 +856,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "pushed",
             dirty: false,
             added: 3,
@@ -645,6 +883,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "pushed",
             dirty: true,
             added: 3,
@@ -709,6 +948,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "pushed",
             dirty: false,
             added: 3,
@@ -781,6 +1021,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "pushed",
             dirty: true,
             added: 3,
@@ -830,6 +1071,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "pushed",
             dirty: true,
             added: 3,
@@ -879,6 +1121,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "pushed",
             dirty: false,
             added: 3,
@@ -889,6 +1132,7 @@ describe("ChangesPane", () => {
             status: "modified",
             old_path: null,
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "uncommitted",
             dirty: true,
             added: 1,
@@ -922,6 +1166,7 @@ describe("ChangesPane", () => {
             status: "conflict",
             old_path: null,
             staged: true,
+            index_state: "staged" as const,
             sync_state: "uncommitted",
             dirty: true,
             added: 3,
@@ -952,6 +1197,7 @@ describe("ChangesPane", () => {
             status: "renamed",
             old_path: "src/components/old.tsx",
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "uncommitted",
             dirty: true,
             added: 0,
@@ -982,6 +1228,7 @@ describe("ChangesPane", () => {
             status: "renamed",
             old_path: "src/lib/oldutils.ts",
             staged: false,
+            index_state: "unstaged" as const,
             sync_state: "uncommitted",
             dirty: true,
             added: 0,
@@ -1163,6 +1410,7 @@ describe("ChangesPane header", () => {
     status: "modified" as const,
     old_path: null,
     staged: false,
+    index_state: "unstaged" as const,
     sync_state,
     dirty,
     added: 1,
@@ -1418,6 +1666,7 @@ describe("changeGroup", () => {
     status,
     old_path: null,
     staged: false,
+    index_state: "unstaged" as const,
     sync_state,
     dirty,
     added: 1,
@@ -1456,6 +1705,7 @@ describe("ChangesPane folder tree", () => {
     status: "added",
     old_path: null,
     staged: false,
+    index_state: "unstaged" as const,
     sync_state: "pushed" as const,
     dirty: false,
     added,

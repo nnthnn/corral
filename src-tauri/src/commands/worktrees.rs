@@ -162,6 +162,41 @@ pub async fn revert_file(
     .map_err(|e| e.to_string())?
 }
 
+/// Stage a single file's whole working-tree change into the index (new,
+/// modified, deleted, or a rename whose `old_path` is passed along). `async` +
+/// `spawn_blocking` like `revert_file`: it writes to the repo via `git`.
+#[tauri::command]
+pub async fn stage_file(
+    project: String,
+    feature: String,
+    path: String,
+    old_path: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let wt = resolve(&project, &feature)?;
+        corral_core::git::stage_file(&wt, &path, old_path.as_deref()).str_err()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Unstage a single file: put its index entry back to `HEAD`, leaving the
+/// working-tree change alone. `async` + `spawn_blocking` like `stage_file`.
+#[tauri::command]
+pub async fn unstage_file(
+    project: String,
+    feature: String,
+    path: String,
+    old_path: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let wt = resolve(&project, &feature)?;
+        corral_core::git::unstage_file(&wt, &path, old_path.as_deref()).str_err()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// `async` + `spawn_blocking` (see `merge_worktree`): beyond listing the
 /// directory, building the [`crate::files_cache::FilesIndexCache`] entry runs
 /// `git` over the whole worktree, which is too much for the GTK main thread.

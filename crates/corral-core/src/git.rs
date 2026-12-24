@@ -307,6 +307,23 @@ pub enum SyncState {
     Pushed,
 }
 
+/// Where a file's uncommitted changes sit relative to the index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexState {
+    /// No uncommitted changes: nothing to stage or unstage.
+    Clean,
+    /// Every uncommitted change is in the index (staging it would be a no-op;
+    /// unstaging it leaves the change in the working tree).
+    Staged,
+    /// At least one uncommitted change is not in the index (staging it would
+    /// move something into the index; unstaging it is a full unstage).
+    Unstaged,
+    /// Part in the index, part still in the working tree. Staging moves the
+    /// rest of the change in; unstaging empties the index entry entirely.
+    Mixed,
+}
+
 /// A single changed file in the working tree.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChangedFile {
@@ -316,8 +333,17 @@ pub struct ChangedFile {
     /// The file's path before the rename/copy, if `status` is "renamed" or
     /// "copied". `None` otherwise.
     pub old_path: Option<String>,
-    /// True if the change is staged.
+    /// True if the change is staged in the index.
     pub staged: bool,
+    /// How the file's uncommitted changes sit in the index vs. the working
+    /// tree, for the Changes pane's per-file stage/unstage action.
+    ///
+    /// Distinct from [`Self::staged`], which only says whether the index
+    /// column of `git status` is non-empty (true for a partially staged file
+    /// too, and for every conflict). This answers "is there anything left in
+    /// the working tree, in the index only, or both", and is maintained on the
+    /// base-diff path of [`branch_changes`] as well as the no-base one.
+    pub index_state: IndexState,
     /// The state of the file's committed copy relative to the branch's
     /// upstream. Always `Uncommitted` for `changed_files()`; computed by
     /// cross-referencing the committed branch diff and the upstream branch for
@@ -369,11 +395,13 @@ pub fn changed_files(dir: &Path) -> Result<Vec<ChangedFile>> {
         path = unquote_path(&path);
 
         let (status, staged) = classify(x, y);
+        let index_state = index_state(x, y);
         files.push(ChangedFile {
             path,
             status: status.to_string(),
             old_path,
             staged,
+            index_state,
             sync_state: SyncState::Uncommitted,
             dirty: true,
             added: 0,
@@ -509,6 +537,33 @@ fn classify(x: char, y: char) -> (&'static str, bool) {
         _ => "modified",
     };
     (status, staged)
+}
+
+/// Split `git status --porcelain=v1`'s two columns into a [`IndexState`].
+///
+/// `?` (untracked) has nothing in the index, so it's only a working-tree
+/// change. An unmerged `XY` (note `DD` and `AA` carry no `U`) counts as
+/// both: the index holds conflict stages (not the resolved content) and the
+/// working tree isn't settled either. Otherwise `X` is the index column and
+/// `Y` the working-tree column, independently: `MM` is `Mixed`, `M ` is
+/// `Staged`, ` M` is `Unstaged`.
+fn index_state(x: char, y: char) -> IndexState {
+    if x == '?' {
+        return IndexState::Unstaged;
+    }
+    let unmerged = matches!(
+        (x, y),
+        ('A', 'A') | ('D', 'D') | ('A', 'U') | ('U', 'A') | ('D', 'U') | ('U', 'D') | ('U', 'U')
+    );
+    if unmerged {
+        return IndexState::Mixed;
+    }
+    match (x != ' ', y != ' ') {
+        (true, true) => IndexState::Mixed,
+        (true, false) => IndexState::Staged,
+        (false, true) => IndexState::Unstaged,
+        (false, false) => IndexState::Clean,
+    }
 }
 
 /// Run a `git diff` invocation, tolerating exit code 1 ("differences found").
@@ -745,6 +800,7 @@ fn parse_name_status(out: &str) -> Vec<ChangedFile> {
             status: status.to_string(),
             old_path,
             staged: false,
+            index_state: IndexState::Clean,
             sync_state: SyncState::Committed,
             dirty: false,
             added: 0,
@@ -969,13 +1025,26 @@ pub fn branch_changes(dir: &Path) -> Result<BranchChanges> {
             // neither tree being compared), so a brand-new file wouldn't
             // otherwise show up until `git add`. Merge them in directly,
             // counting their lines as all-added like `working_tree_counts`
-            // does for the no-base case.
+            // does for the no-base case. A path that *is* committed on the
+            // branch (or listed by the diff) but whose worktree copy is
+            // untracked is the committed row's change to carry — handled
+            // below via `index_states` — not a new row of its own.
             let working = changed_files(dir)?;
             let existing: std::collections::HashSet<String> =
                 files.iter().map(|f| f.path.clone()).collect();
             for mut f in working
                 .iter()
-                .filter(|f| f.status == "untracked" && !existing.contains(&f.path))
+                .filter(|f| {
+                    // Only a kind of untracked entry that isn't a tracked
+                    // change: a staged-new entry (`A `) at the same path is
+                    // already a diff row, not a new one. An untracked `??` at
+                    // a path the diff also lists is that row's worktree change
+                    // (handled below).
+                    f.status == "untracked"
+                        && (f.index_state == IndexState::Unstaged
+                            || f.index_state == IndexState::Mixed)
+                        && !existing.contains(&f.path)
+                })
                 .cloned()
             {
                 if let Some(lines) = count_lines(&dir.join(&f.path)) {
@@ -983,6 +1052,14 @@ pub fn branch_changes(dir: &Path) -> Result<BranchChanges> {
                 }
                 files.push(f);
             }
+            // The committed-vs-HEAD question for the diff rows: is the path in
+            // HEAD? A path that is, whose porcelain entry is only `??` (the
+            // worktree copy was replaced after the change landed) is an
+            // unstaged change to that row, not evidence the file never
+            // existed. One `git cat-file --batch-check` for the whole list —
+            // `branch_changes` runs on every watcher event and pane refresh,
+            // so a per-path `cat-file` spawn doesn't scale to big branches.
+            let in_head_set = head_set(dir, files.iter().map(|f| f.path.as_str()));
 
             // The diff above mixes already-committed changes with anything
             // still uncommitted. `sync_state` describes the *committed* copy
@@ -993,6 +1070,66 @@ pub fn branch_changes(dir: &Path) -> Result<BranchChanges> {
             // it's part of the branch's shipped work.
             let dirty: std::collections::HashSet<String> =
                 working.iter().map(|f| f.path.clone()).collect();
+            // Index-vs-working-tree state comes straight from porcelain status:
+            // `parse_name_status` above (diff vs. merge-base) has no index
+            // columns, and a file whose committed copy changed on the branch
+            // can still have (part of) the same change uncommitted.
+            //
+            // A plain untracked entry (`?? path`, state Unstaged) only says a
+            // file exists at `path`; it never carries index state for another
+            // row. It's a change to *some* row only when that row has no
+            // tracked porcelain entry: a worktree-only rename's destination
+            // (old path deleted, ` R` never staged), or a committed file
+            // replaced by an untracked one. In the no-base branch a staged-new
+            // entry (`A `, after a later `unstage`) is just an untracked row.
+            // Porcelain rename/copy entries are the pair `git restore
+            // --staged` and `git add` need, so they win over the diff's
+            // committed rename for `old_path`.
+            let untracked_paths: std::collections::HashSet<&str> = working
+                .iter()
+                .filter(|w| w.status == "untracked")
+                .map(|w| w.path.as_str())
+                .collect();
+            let mut index_states: std::collections::HashMap<String, ChangedFile> =
+                std::collections::HashMap::new();
+            for f in working.iter().filter(|f| f.status != "untracked") {
+                index_states
+                    .entry(f.path.clone())
+                    .or_insert_with(|| f.clone());
+            }
+            // Porcelain reports a rename the index knows as `R old -> new`, but
+            // the branch diff vs. `merge_base` shows a rename that isn't in
+            // the index yet as ` D old` + untracked `new` (it doesn't pair them
+            // without the index — a worktree-only `mv`, or a rename staged and
+            // then unstaged). Pair them here: for each untracked new file,
+            // look for a diff-listed deletion of a committed path whose HEAD
+            // content matches the new file exactly (rename detection against
+            // HEAD — `git diff -M` can't see an untracked destination). The
+            // new row gets the old path as `old_path`, so staging it moves the
+            // deletion with the addition instead of splitting the rename in
+            // two. Only for stage/unstage's pathspecs — `status` and
+            // `index_state` keep coming from the diff/untracked entry.
+            let mut rename_pairs: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            let deleted_in_diff: Vec<&str> = files
+                .iter()
+                .filter(|f| f.status == "deleted")
+                .map(|f| f.path.as_str())
+                .collect();
+            if !deleted_in_diff.is_empty() {
+                let untracked_rows: Vec<&str> = working
+                    .iter()
+                    .filter(|w| w.status == "untracked" && files.iter().any(|d| d.path == w.path))
+                    .map(|w| w.path.as_str())
+                    .collect();
+                for (old, new) in pair_worktree_renames(dir, &deleted_in_diff, &untracked_rows) {
+                    rename_pairs.insert(new, old);
+                }
+            }
+            // Rows with a worktree file but nothing tracked in porcelain (the
+            // untracked entry is that file, not index state): their index
+            // state is Unstaged when the file is there to stage.
+            let replaced = untracked_paths.clone();
             // Paths currently unmerged (mid-rebase/merge). The name-status
             // diff above reports them as a plain "M" — only porcelain status
             // exposes the conflict — so overwrite their `status` below, or the
@@ -1028,11 +1165,66 @@ pub fn branch_changes(dir: &Path) -> Result<BranchChanges> {
             } else {
                 std::collections::HashSet::new()
             };
+            // The porcelain rename pair attached above (worktree-only rename)
+            // only contributes an `old_path`; the row's index state comes from
+            // the diff's own entries (a new untracked file is Unstaged).
             for f in &mut files {
+                let is_in_head = in_head_set.contains(f.path.as_str());
                 if conflict_paths.contains(&f.path) {
                     f.status = "conflict".to_string();
                 }
-                f.dirty = dirty.contains(&f.path);
+                // A committed branch entry whose worktree copy is now untracked
+                // (deleted and replaced): the file is still dirty even though
+                // porcelain no longer lists it as a tracked change.
+                f.dirty =
+                    dirty.contains(&f.path) || (is_in_head && replaced.contains(f.path.as_str()));
+                match index_states.get(&f.path) {
+                    Some(entry) => {
+                        f.index_state = entry.index_state;
+                        // `old_path` is the path `stage_file` / `unstage_file`
+                        // pass to git, so it has to be the rename/copy pair the
+                        // *index* knows: porcelain's `R`/`C` is authoritative
+                        // for uncommitted renames. Anything else is only the
+                        // branch diff's committed rename — kept for
+                        // `revert_file` when the path is committed in HEAD, and
+                        // cleared otherwise so `git restore --staged -- old new`
+                        // / `git add -A -- old new` never get a pathspec that
+                        // doesn't match the index (a rename committed earlier
+                        // and edited again has no `old` in HEAD left to name).
+                        f.old_path = if entry.status == "renamed" || entry.status == "copied" {
+                            entry.old_path.clone()
+                        } else if is_in_head {
+                            f.old_path.clone()
+                        } else {
+                            None
+                        };
+                    }
+                    None => {
+                        // No tracked porcelain entry for this row: a
+                        // committed file replaced by an untracked one (or a
+                        // deleted one absent from the worktree). A worktree file
+                        // is a change to stage; nothing is in the index for it,
+                        // and porcelain's `??` entry is a file, not a rename.
+                        f.index_state = if replaced.contains(f.path.as_str()) {
+                            IndexState::Unstaged
+                        } else {
+                            IndexState::Clean
+                        };
+                    }
+                }
+                // A rename the index knows but the branch diff didn't pair
+                // (worktree-only `mv`, or stage-then-unstage): give the row
+                // the porcelain pair so stage/unstage move the deletion and
+                // the addition together. Kept only when git will accept the
+                // pathspec: the old path must still exist in HEAD (it does
+                // when HEAD holds it; a committed rename's source is gone
+                // from HEAD and is handled above).
+                if f.old_path.is_none()
+                    && let Some(old) = rename_pairs.get(&f.path)
+                    && exists_in_head(dir, old)
+                {
+                    f.old_path = Some(old.clone());
+                }
                 f.sync_state = if new_paths.contains(&f.path) {
                     SyncState::Uncommitted
                 } else {
@@ -1100,6 +1292,150 @@ fn exists_in_head(dir: &Path, path: &str) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
+/// Pair a worktree-only rename's pieces: each untracked file `new` whose
+/// content hashes equal to the `HEAD` blob of a diff-listed deletion `old`.
+/// The branch diff vs. `merge_base` lists a rename that isn't in the index as
+/// a deletion plus an untracked file (it doesn't pair untracked paths); this
+/// recovers the pair so staging the new row moves the old path's deletion
+/// with it. Exact-content match only (a rename with edits is left as two
+/// rows), and one deletion pairs with at most one new file.
+///
+/// One `git hash-object --stdin-paths` for all untracked candidates and one
+/// `git cat-file --batch-check` (with `%(*objectname)` peeled from the tree
+/// entry) for the deletions — a fixed two processes, not one per pair, so a
+/// large untracked/deleted set on a big branch doesn't make `branch_changes`
+/// (which runs on every watcher event) scale with it.
+fn pair_worktree_renames(
+    dir: &Path,
+    deleted: &[&str],
+    untracked: &[&str],
+) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    if deleted.is_empty() || untracked.is_empty() {
+        return pairs;
+    }
+    // Hashes of the worktree candidates: `git hash-object --stdin-paths` on
+    // the relative paths, one per line.
+    let Some(untracked_oids) = git_hash_objects(dir, untracked) else {
+        return pairs;
+    };
+    // Blob oids of the deleted paths at HEAD: `HEAD:<path>` is a *tree entry*,
+    // whose oid is the entry itself; `%(objectname)` on the entry gives the
+    // blob, same as `git cat-file blob HEAD:<path>` would.
+    let specs: Vec<String> = deleted.iter().map(|p| format!("HEAD:{p}")).collect();
+    let Some(lines) = git_cat_file_batch_check(dir, &specs, "%(objectname)") else {
+        return pairs;
+    };
+    let mut by_oid: std::collections::HashMap<String, Vec<&str>> = std::collections::HashMap::new();
+    for (old, line) in deleted.iter().zip(lines.iter()) {
+        if let Some(oid) = line.split(' ').next()
+            && line != &format!("HEAD:{old} missing")
+        {
+            by_oid.entry(oid.to_string()).or_default().push(old);
+        }
+    }
+    let mut used: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for (new, oid) in untracked.iter().zip(untracked_oids.iter()) {
+        if let Some(candidates) = by_oid.get(oid) {
+            for old in candidates {
+                if !used.contains(old) {
+                    pairs.push(((*old).to_string(), (*new).to_string()));
+                    used.insert(old);
+                    break;
+                }
+            }
+        }
+    }
+    pairs
+}
+
+/// Object ids of the worktree files at `paths` (`git hash-object`), one per
+/// path, in one process. `None` if git fails (the caller then skips pairing).
+fn git_hash_objects(dir: &Path, paths: &[&str]) -> Option<Vec<String>> {
+    if paths.is_empty() {
+        return Some(Vec::new());
+    }
+    let child = Command::new("git")
+        .args(["hash-object", "--stdin-paths"])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    write_then_read(child, &paths.join("\n"), |out| {
+        out.lines().map(|l| l.to_string()).collect()
+    })
+}
+
+/// Run `git cat-file --batch-check=<format>` over `specs` (`HEAD:<path>`),
+/// returning one line per spec, in order. One process, however many specs.
+fn git_cat_file_batch_check(dir: &Path, specs: &[String], format: &str) -> Option<Vec<String>> {
+    if specs.is_empty() {
+        return Some(Vec::new());
+    }
+    let child = Command::new("git")
+        .args(["cat-file", &format!("--batch-check={format}")])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    write_then_read(child, &specs.join("\n"), |out| {
+        out.lines().map(|l| l.to_string()).collect()
+    })
+}
+
+/// Feed `input` to a child's stdin on a helper thread (so a long input can't
+/// deadlock against the child's stdout pipe filling first), wait for it, and
+/// parse stdout with `parse` when it exits successfully.
+fn write_then_read<T>(
+    mut child: std::process::Child,
+    input: &str,
+    parse: impl FnOnce(&str) -> T,
+) -> Option<T> {
+    use std::io::Write;
+    let mut stdin = child.stdin.take()?;
+    let input = input.to_string();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(input.as_bytes());
+        let _ = stdin.write_all(b"\n");
+    });
+    let output = child.wait_with_output().ok();
+    let _ = writer.join();
+    let output = output?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(parse(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Which of `paths` exist at `HEAD`, in one `git cat-file --batch-check`
+/// process rather than one spawn per path. `branch_changes` asks this of
+/// every diff row on every refresh; a branch touching hundreds of files
+/// mustn't spawn hundreds of git processes for it.
+fn head_set<'a>(
+    dir: &Path,
+    paths: impl Iterator<Item = &'a str>,
+) -> std::collections::HashSet<String> {
+    let listed: Vec<&str> = paths.collect();
+    if listed.is_empty() {
+        return std::collections::HashSet::new();
+    }
+    let specs: Vec<String> = listed.iter().map(|p| format!("HEAD:{p}")).collect();
+    let Some(lines) = git_cat_file_batch_check(dir, &specs, "%(objectname)") else {
+        return std::collections::HashSet::new();
+    };
+    let mut present = std::collections::HashSet::new();
+    for (path, line) in listed.iter().zip(lines.iter()) {
+        if line != &format!("HEAD:{path} missing") {
+            present.insert((*path).to_string());
+        }
+    }
+    present
+}
+
 /// Discard uncommitted changes to a single file, restoring it to `HEAD` (or
 /// deleting it entirely if it isn't committed). Destructive with no undo — the
 /// caller is expected to have confirmed with the user first.
@@ -1154,6 +1490,43 @@ pub fn revert_file(dir: &Path, path: &str, old_path: Option<&str>) -> Result<()>
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(Error::Io(e)),
     }
+}
+
+/// Stage a single file: the whole working-tree change (including a deletion
+/// or a new file) goes into the index. `git add -A` handles every shape —
+/// modified, added, deleted, untracked — and is a no-op on an already-staged
+/// file. `old_path` (a renamed/copied destination) stages the original path's
+/// deletion too, so the rename lands in the index as one change rather than
+/// as an unrelated deletion left behind.
+pub fn stage_file(dir: &Path, path: &str, old_path: Option<&str>) -> Result<()> {
+    let mut args = vec!["add", "-A", "--"];
+    if let Some(old) = old_path {
+        args.push(old);
+    }
+    args.push(path);
+    git(dir, &args).map(|_| ())
+}
+
+/// Unstage a single file, leaving the working-tree change (if any) alone.
+/// `git restore --staged` puts the index entry back to `HEAD` — the committed
+/// copy for a tracked file, or no entry at all for one that isn't in `HEAD`
+/// (an untracked/new file just returns to untracked). Named pathspecs only,
+/// so an unrelated file's staged state is never touched.
+///
+/// On an unborn branch (no `HEAD` commit yet, e.g. a hand-made `git init`
+/// repo with a staged file) `git restore` can't resolve `HEAD` and exits
+/// 128; there is nothing in `HEAD` to restore to, so drop the index entry
+/// with `git rm --cached` instead (the working file stays).
+pub fn unstage_file(dir: &Path, path: &str, old_path: Option<&str>) -> Result<()> {
+    let names: Vec<&str> = old_path.into_iter().chain(std::iter::once(path)).collect();
+    if !rev_parses(dir, "HEAD") {
+        let mut args = vec!["rm", "--cached", "--force", "--quiet", "--"];
+        args.extend(names.iter());
+        return git(dir, &args).map(|_| ());
+    }
+    let mut args = vec!["restore", "--staged", "--"];
+    args.extend(names.iter());
+    git(dir, &args).map(|_| ())
 }
 
 /// Parse the output of `git status --porcelain=v2 --branch`. Split out from
@@ -1356,6 +1729,34 @@ pub mod tests {
         // as a conflict.
         assert_eq!(classify('A', 'D'), ("added", true));
         assert_eq!(classify('D', 'A'), ("deleted", true));
+    }
+
+    #[test]
+    fn index_state_splits_index_and_worktree_columns() {
+        assert_eq!(index_state(' ', 'M'), IndexState::Unstaged);
+        assert_eq!(index_state('M', ' '), IndexState::Staged);
+        assert_eq!(index_state('A', ' '), IndexState::Staged);
+        assert_eq!(index_state('D', ' '), IndexState::Staged);
+        assert_eq!(index_state('R', ' '), IndexState::Staged);
+        // "MM" = staged, then edited again: both halves are present.
+        assert_eq!(index_state('M', 'M'), IndexState::Mixed);
+        // Staged-new, then deleted/modified in the worktree.
+        assert_eq!(index_state('A', 'D'), IndexState::Mixed);
+        assert_eq!(index_state('A', 'M'), IndexState::Mixed);
+        // Untracked: nothing in the index.
+        assert_eq!(index_state('?', '?'), IndexState::Unstaged);
+        // Unmerged: both sides, including the U-less AA/DD codes.
+        for (x, y) in [
+            ('U', 'U'),
+            ('A', 'A'),
+            ('D', 'D'),
+            ('A', 'U'),
+            ('U', 'A'),
+            ('D', 'U'),
+            ('U', 'D'),
+        ] {
+            assert_eq!(index_state(x, y), IndexState::Mixed, "for {x}{y}");
+        }
     }
 
     #[test]
@@ -2526,6 +2927,366 @@ pub mod tests {
             "one\ntwo\nthree\n"
         );
         assert!(changed_files(repo.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn stage_file_stages_each_working_tree_shape() {
+        let repo = init_repo();
+        // modified tracked, untracked new, deleted tracked
+        std::fs::write(repo.path().join("committed.txt"), "changed\n").unwrap();
+        std::fs::write(repo.path().join("new.txt"), "a\n").unwrap();
+        std::fs::write(repo.path().join("gone.txt"), "x\n").unwrap();
+        run_git(repo.path(), &["add", "gone.txt"]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "add gone"]);
+        std::fs::remove_file(repo.path().join("gone.txt")).unwrap();
+
+        for path in ["committed.txt", "new.txt", "gone.txt"] {
+            stage_file(repo.path(), path, None).unwrap();
+        }
+
+        let files = changed_files(repo.path()).unwrap();
+        for f in &files {
+            assert_eq!(
+                f.index_state,
+                IndexState::Staged,
+                "{} should be staged",
+                f.path
+            );
+            assert!(f.staged, "{} should have staged=true", f.path);
+        }
+        // The worktree isn't touched by staging.
+        assert!(repo.path().join("new.txt").exists());
+        assert!(!repo.path().join("gone.txt").exists());
+        assert_eq!(
+            git(repo.path(), &["diff", "--cached", "--name-only"]).unwrap(),
+            "committed.txt\ngone.txt\nnew.txt"
+        );
+    }
+
+    #[test]
+    fn stage_file_moves_a_partly_staged_file_to_staged() {
+        let repo = init_repo();
+        std::fs::write(repo.path().join("committed.txt"), "staged\n").unwrap();
+        run_git(repo.path(), &["add", "committed.txt"]);
+        std::fs::write(repo.path().join("committed.txt"), "staged\nmore\n").unwrap();
+
+        let before = changed_files(repo.path()).unwrap();
+        assert_eq!(before[0].index_state, IndexState::Mixed);
+
+        stage_file(repo.path(), "committed.txt", None).unwrap();
+
+        let after = changed_files(repo.path()).unwrap();
+        assert_eq!(after[0].index_state, IndexState::Staged);
+        assert_eq!(
+            git(repo.path(), &["show", ":committed.txt"]).unwrap(),
+            "staged\nmore"
+        );
+    }
+
+    #[test]
+    fn stage_file_stages_a_rename_as_a_deletion_plus_addition() {
+        let repo = init_repo();
+        std::fs::rename(
+            repo.path().join("committed.txt"),
+            repo.path().join("renamed.txt"),
+        )
+        .unwrap();
+
+        stage_file(repo.path(), "renamed.txt", Some("committed.txt")).unwrap();
+
+        let files = changed_files(repo.path()).unwrap();
+        // git detects the rename once the old path's deletion is staged.
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "renamed.txt");
+        assert_eq!(files[0].old_path.as_deref(), Some("committed.txt"));
+        assert_eq!(files[0].status, "renamed");
+        assert_eq!(files[0].index_state, IndexState::Staged);
+    }
+
+    #[test]
+    fn unstage_file_restores_the_index_and_leaves_the_worktree_alone() {
+        let repo = init_repo();
+        // A staged modified file with a further unstaged edit, and a staged new file.
+        std::fs::write(repo.path().join("committed.txt"), "staged\n").unwrap();
+        run_git(repo.path(), &["add", "committed.txt"]);
+        std::fs::write(repo.path().join("committed.txt"), "staged\nunstaged\n").unwrap();
+        std::fs::write(repo.path().join("new.txt"), "a\n").unwrap();
+        run_git(repo.path(), &["add", "new.txt"]);
+
+        unstage_file(repo.path(), "committed.txt", None).unwrap();
+        unstage_file(repo.path(), "new.txt", None).unwrap();
+
+        let files = changed_files(repo.path()).unwrap();
+        let committed = files.iter().find(|f| f.path == "committed.txt").unwrap();
+        assert_eq!(committed.index_state, IndexState::Unstaged);
+        assert_eq!(committed.status, "modified");
+        let new = files.iter().find(|f| f.path == "new.txt").unwrap();
+        assert_eq!(new.status, "untracked");
+        assert_eq!(new.index_state, IndexState::Unstaged);
+        // The working-tree edits survive the unstage.
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("committed.txt")).unwrap(),
+            "staged\nunstaged\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("new.txt")).unwrap(),
+            "a\n"
+        );
+        assert!(
+            git(repo.path(), &["diff", "--cached", "--name-only"])
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn unstage_file_reverts_a_staged_rename() {
+        let repo = init_repo();
+        run_git(repo.path(), &["mv", "committed.txt", "renamed.txt"]);
+
+        unstage_file(repo.path(), "renamed.txt", Some("committed.txt")).unwrap();
+
+        let files = changed_files(repo.path()).unwrap();
+        // Index is back to HEAD; the rename is now purely a worktree change:
+        // old path shows as deleted (unstaged), new path as untracked.
+        let deleted = files
+            .iter()
+            .find(|f| f.path == "committed.txt")
+            .expect("old path should be listed as deleted");
+        assert_eq!(deleted.status, "deleted");
+        assert_eq!(deleted.index_state, IndexState::Unstaged);
+        let new = files.iter().find(|f| f.path == "renamed.txt").unwrap();
+        assert_eq!(new.status, "untracked");
+        assert_eq!(new.index_state, IndexState::Unstaged);
+    }
+
+    #[test]
+    fn branch_changes_reports_index_state_for_the_file_list() {
+        let repo = init_repo_with_branch("feat/thing");
+        // Committed work on the branch, plus each uncommitted index state:
+        // a clean file (committed only), a mixed one ("AM": staged new file,
+        // then edited again), a fully staged one, and an untracked one.
+        std::fs::write(repo.path().join("committed.txt"), "committed work\n").unwrap();
+        run_git(repo.path(), &["add", "committed.txt"]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "branch work"]);
+        std::fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+        std::fs::write(repo.path().join("b.txt"), "b\n").unwrap();
+        std::fs::write(repo.path().join("c.txt"), "c\n").unwrap();
+        run_git(repo.path(), &["add", "a.txt", "b.txt"]);
+        std::fs::write(repo.path().join("a.txt"), "a\nmore\n").unwrap();
+
+        let files = branch_changes(repo.path()).unwrap().files;
+        let state = |files: &[ChangedFile], path: &str| {
+            files
+                .iter()
+                .find(|f| f.path == path)
+                .unwrap_or_else(|| panic!("missing {path}"))
+                .index_state
+        };
+        assert_eq!(state(&files, "committed.txt"), IndexState::Clean);
+        // "AM": added to the index, then edited again without staging.
+        assert_eq!(state(&files, "a.txt"), IndexState::Mixed);
+        // Added and untouched since: fully staged.
+        assert_eq!(state(&files, "b.txt"), IndexState::Staged);
+        assert_eq!(state(&files, "c.txt"), IndexState::Unstaged);
+
+        // Staging an unstaged file moves its whole change into the index.
+        stage_file(repo.path(), "c.txt", None).unwrap();
+        let files = branch_changes(repo.path()).unwrap().files;
+        assert_eq!(state(&files, "c.txt"), IndexState::Staged);
+        // Unstaging a fully staged new file returns it to untracked.
+        unstage_file(repo.path(), "b.txt", None).unwrap();
+        let files = branch_changes(repo.path()).unwrap().files;
+        assert_eq!(state(&files, "b.txt"), IndexState::Unstaged);
+    }
+
+    #[test]
+    fn branch_changes_drops_a_committed_renames_old_path_from_a_later_uncommitted_edit() {
+        // A rename committed on the branch is listed as `renamed` with the
+        // pre-rename path; when `new.txt` is then staged again on its own,
+        // `old_path` must not keep pointing at the committed rename's source
+        // (git would reject `restore --staged -- old new` / `add -A -- old new`
+        // with "pathspec 'old' did not match any file(s)").
+        let repo = init_repo_with_branch("feat/thing");
+        run_git(repo.path(), &["mv", "committed.txt", "new.txt"]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "rename"]);
+        std::fs::write(repo.path().join("new.txt"), "edited\n").unwrap();
+        run_git(repo.path(), &["add", "new.txt"]);
+
+        let files = branch_changes(repo.path()).unwrap().files;
+        let new = files.iter().find(|f| f.path == "new.txt").unwrap();
+        assert_eq!(new.index_state, IndexState::Staged);
+        assert_eq!(new.old_path, None);
+
+        // The action the pane runs now succeeds: unstage puts the index entry
+        // back to HEAD and the edit stays in the worktree.
+        unstage_file(repo.path(), &new.path, new.old_path.as_deref()).unwrap();
+        let files = branch_changes(repo.path()).unwrap().files;
+        let new = files.iter().find(|f| f.path == "new.txt").unwrap();
+        assert_eq!(new.index_state, IndexState::Unstaged);
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("new.txt")).unwrap(),
+            "edited\n"
+        );
+
+        // Staging it again works the same way (no stray `old` pathspec).
+        stage_file(repo.path(), &new.path, new.old_path.as_deref()).unwrap();
+        let files = branch_changes(repo.path()).unwrap().files;
+        let new = files.iter().find(|f| f.path == "new.txt").unwrap();
+        assert_eq!(new.index_state, IndexState::Staged);
+    }
+
+    #[test]
+    fn branch_changes_reports_a_staged_rename_with_porcelains_old_path() {
+        // A rename staged in the index (`git mv`): porcelain reports
+        // `R old -> new`, which is the pair `git restore --staged -- old new`
+        // needs; the branch diff sees the same rename, so both agree.
+        let repo = init_repo_with_branch("feat/thing");
+        run_git(repo.path(), &["mv", "committed.txt", "new.txt"]);
+
+        let files = branch_changes(repo.path()).unwrap().files;
+        let new = files.iter().find(|f| f.path == "new.txt").unwrap();
+        assert_eq!(new.status, "renamed");
+        assert_eq!(new.old_path.as_deref(), Some("committed.txt"));
+        assert_eq!(new.index_state, IndexState::Staged);
+
+        unstage_file(repo.path(), &new.path, new.old_path.as_deref()).unwrap();
+        let files = branch_changes(repo.path()).unwrap().files;
+        // Index is back to HEAD; the rename is now two worktree entries. The
+        // new row still carries the old path (exact-content match against the
+        // deleted committed path), so staging it re-stages the rename as one
+        // change rather than splitting it.
+        let deleted = files.iter().find(|f| f.path == "committed.txt").unwrap();
+        assert_eq!(deleted.index_state, IndexState::Unstaged);
+        let new = files.iter().find(|f| f.path == "new.txt").unwrap();
+        assert_eq!(new.index_state, IndexState::Unstaged);
+        assert_eq!(new.old_path.as_deref(), Some("committed.txt"));
+    }
+
+    #[test]
+    fn branch_changes_reads_a_committed_path_replaced_in_the_worktree_as_unstaged() {
+        // A committed file (here the destination of a rename committed on the
+        // branch) that is gone from the index entry's tree and replaced by an
+        // untracked file at the same path — the only porcelain state that is
+        // `?? <path>` while the branch diff still lists the path (`git rm
+        // --cached` + a fresh file leaves the worktree copy untracked). The
+        // row must read unstaged (there is a working change to stage), not
+        // take the untracked file's state for the committed one's.
+        let repo = init_repo_with_branch("feat/thing");
+        run_git(repo.path(), &["mv", "committed.txt", "new.txt"]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "rename"]);
+        // Delete the committed copy from the worktree *and* the index, then
+        // put a different file at the same path: porcelain reports `D  new.txt`
+        // + `?? new.txt` (a staged deletion plus an untracked replacement).
+        std::fs::remove_file(repo.path().join("new.txt")).unwrap();
+        run_git(repo.path(), &["rm", "--cached", "--quiet", "new.txt"]);
+        std::fs::write(repo.path().join("new.txt"), "brand new\n").unwrap();
+        let porcelain = changed_files(repo.path()).unwrap();
+        assert!(
+            porcelain
+                .iter()
+                .any(|f| f.path == "new.txt" && f.status == "untracked"),
+            "setup: porcelain should report the path as untracked: {porcelain:?}"
+        );
+
+        // The tracked deletion is the index state (the file's old content is
+        // gone from the index); the untracked file is the worktree change.
+        // Staging it puts the replacement back and clears the untracked entry.
+        let files = branch_changes(repo.path()).unwrap().files;
+        let new = files.iter().find(|f| f.path == "new.txt").unwrap();
+        assert_eq!(new.index_state, IndexState::Staged);
+        assert!(new.dirty);
+        stage_file(repo.path(), &new.path, new.old_path.as_deref()).unwrap();
+        let files = branch_changes(repo.path()).unwrap().files;
+        let new = files.iter().find(|f| f.path == "new.txt").unwrap();
+        assert_eq!(new.index_state, IndexState::Staged);
+        // The staged content is now the replacement file, not an empty/absent
+        // index entry.
+        assert_eq!(
+            git(repo.path(), &["show", ":new.txt"]).unwrap(),
+            "brand new"
+        );
+    }
+
+    #[test]
+    fn branch_changes_carries_a_worktree_only_renames_old_path_for_staging() {
+        // Old path gone from the worktree, new file untracked: porcelain has
+        // ` D old` + `?? new`, and the branch diff (vs. merge-base) sees a
+        // deletion plus an untracked file. Both rows are Unstaged, and the new
+        // row gets the porcelain rename pair as `old_path` so staging it
+        // moves the deletion with the addition instead of splitting the rename.
+        let repo = init_repo_with_branch("feat/thing");
+        std::fs::rename(
+            repo.path().join("committed.txt"),
+            repo.path().join("new.txt"),
+        )
+        .unwrap();
+
+        let files = branch_changes(repo.path()).unwrap().files;
+        let old = files.iter().find(|f| f.path == "committed.txt").unwrap();
+        assert_eq!(old.index_state, IndexState::Unstaged);
+        let new = files.iter().find(|f| f.path == "new.txt").unwrap();
+        assert_eq!(new.index_state, IndexState::Unstaged);
+        assert_eq!(new.old_path.as_deref(), Some("committed.txt"));
+
+        stage_file(repo.path(), &new.path, new.old_path.as_deref()).unwrap();
+        // One staged rename; the old path is gone from the diff's rows.
+        let files = branch_changes(repo.path()).unwrap().files;
+        let new = files.iter().find(|f| f.path == "new.txt").unwrap();
+        assert_eq!(new.index_state, IndexState::Staged);
+        assert_eq!(new.status, "renamed");
+        assert!(files.iter().all(|f| f.path != "committed.txt"));
+    }
+
+    #[test]
+    fn branch_changes_reports_a_committed_file_replaced_by_an_untracked_one() {
+        // The committed copy is gone from the index and worktree (`D ` in
+        // porcelain) and an untracked file sits at the path. The row has a
+        // tracked porcelain entry, so the staged deletion is its index state;
+        // staging brings the replacement in.
+        let repo = init_repo_with_branch("feat/thing");
+        std::fs::remove_file(repo.path().join("committed.txt")).unwrap();
+        run_git(repo.path(), &["rm", "--cached", "--quiet", "committed.txt"]);
+        std::fs::write(repo.path().join("committed.txt"), "again\n").unwrap();
+
+        let files = branch_changes(repo.path()).unwrap().files;
+        let file = files.iter().find(|f| f.path == "committed.txt").unwrap();
+        assert_eq!(file.index_state, IndexState::Staged);
+        stage_file(repo.path(), "committed.txt", None).unwrap();
+        assert_eq!(
+            git(repo.path(), &["show", ":committed.txt"]).unwrap(),
+            "again"
+        );
+    }
+
+    #[test]
+    fn branch_changes_reports_a_staged_deletion_as_staged() {
+        // `git rm` (both index and worktree): porcelain `D `, branch diff `D`,
+        // so the deletion is shown as staged (Unstage puts the file back).
+        let repo = init_repo_with_branch("feat/thing");
+        run_git(repo.path(), &["rm", "--quiet", "committed.txt"]);
+
+        let files = branch_changes(repo.path()).unwrap().files;
+        let file = files.iter().find(|f| f.path == "committed.txt").unwrap();
+        assert_eq!(file.index_state, IndexState::Staged);
+    }
+
+    #[test]
+    fn unstage_file_works_on_an_unborn_branch() {
+        // No HEAD commit yet: `git restore --staged` can't resolve HEAD, so
+        // unstage drops the index entry with `git rm --cached` instead and
+        // the file stays in the worktree.
+        let dir = tempfile::tempdir().unwrap();
+        run_git(dir.path(), &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        run_git(dir.path(), &["add", "a.txt"]);
+
+        unstage_file(dir.path(), "a.txt", None).unwrap();
+
+        let files = changed_files(dir.path()).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].status, "untracked");
+        assert!(dir.path().join("a.txt").exists());
     }
 
     #[test]

@@ -70,6 +70,10 @@ export interface ChecksSummary {
 
 export type SyncState = "uncommitted" | "committed" | "pushed";
 
+/** Where a file's uncommitted changes sit relative to the index — see
+ * `IndexState` in `corral-core/src/git.rs`. */
+export type IndexState = "clean" | "staged" | "unstaged" | "mixed";
+
 export interface ChangedFile {
   path: string;
   status: string;
@@ -77,6 +81,7 @@ export interface ChangedFile {
    * "copied". `null` otherwise. */
   old_path: string | null;
   staged: boolean;
+  index_state: IndexState;
   sync_state: SyncState;
   /** True if the file has uncommitted working-tree changes (staged,
    * unstaged, or untracked). Orthogonal to `sync_state`: a file that's
