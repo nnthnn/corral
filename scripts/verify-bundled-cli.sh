@@ -65,11 +65,56 @@ first_file() {
   done
 }
 
+# Unmount a dmg mounted on $1, tolerating a busy volume (Spotlight/MDS racing
+# the detach): retry for a few seconds, then fall back to a forced detach.
+detach_mnt() {
+  local tries=10
+  while [[ $tries -gt 0 ]]; do
+    hdiutil detach "$1" -quiet >/dev/null 2>&1 && return 0
+    sleep 0.5
+    tries=$((tries - 1))
+  done
+  hdiutil detach "$1" -force -quiet >/dev/null 2>&1 || true
+}
+
 if [[ "$(uname -s)" == "Darwin" ]]; then
-  # The dmg is built from this app, so checking the app checks both. `tauri
-  # bundle --bundles app` writes it to `bundle/macos/Corral.app`; a full build
-  # always has that directory there too (the dmg is generated from it).
-  check app "$bundle_dir/macos/Corral.app/Contents/MacOS/corral" 0
+  # Every macOS format present is inspected, like the Linux ones below: the
+  # `.app` (written by `tauri bundle --bundles app` at `bundle/macos/Corral.app`)
+  # and the `.dmg` (when the bundler produced one) are checked independently,
+  # so a stale dmg next to a fresh app — or a dmg-only partial artifact dir —
+  # can't slip through. At least one of them must exist.
+  checked=0
+  app_cli="$bundle_dir/macos/Corral.app/Contents/MacOS/corral"
+  if [[ -f "$app_cli" ]]; then
+    check app "$app_cli" 0
+    checked=$((checked + 1))
+  fi
+  dmg="$(first_file "$bundle_dir/dmg" ".dmg")"
+  if [[ -n "$dmg" ]]; then
+    # Mount the first dmg on a private read-only mountpoint, run the CLI from
+    # the app inside it, detach. The mountpoint lives in its own temp dir
+    # under $work (not next to the bundle's `macos/` dir), so the CLI checked
+    # is the one the image itself carries — the mount shadows the empty dir
+    # and an image without a `Corral.app` fails the existence check instead
+    # of resolving to a local copy.
+    work="$(mktemp -d "${TMPDIR:-/tmp}/corral-verify.XXXXXX")"
+    mnt="$work/mnt"
+    # Installed before the attach so a mount failure (which exits via `fail`)
+    # still removes the temp dir.
+    trap 'detach_mnt "$mnt"; rm -rf "$work"' EXIT
+    mkdir -p "$mnt"
+    hdiutil attach "$dmg" -nobrowse -readonly -quiet -mountpoint "$mnt" || \
+      fail "could not mount $dmg"
+    check dmg "$mnt/Corral.app/Contents/MacOS/corral" 0
+    detach_mnt "$mnt"
+    rm -rf "$work"
+    trap - EXIT
+    checked=$((checked + 1))
+  fi
+  if [[ $checked -eq 0 ]]; then
+    fail "no app or dmg under $bundle_dir — found neither \
+$bundle_dir/macos/Corral.app nor a .dmg under $bundle_dir/dmg"
+  fi
   exit 0
 fi
 
