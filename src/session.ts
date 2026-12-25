@@ -510,6 +510,12 @@ export class SessionManager {
   /** Set by `dispose()`, so async setup that lands afterwards (a `listen()`
    * promise, say) tears its handle down instead of re-subscribing. */
   private disposed = false;
+  /** PTY commands whose session has already been reported as unreachable
+   * (`write_session`/`resize_session`, see [`reportPtyError`]). Cleared when
+   * a PTY command succeeds, the session is restarted (`trackSession`), or
+   * its terminal is closed — not by incoming output, which can still be a
+   * dying session's final chunk. */
+  private droppedSession = new Set<string>();
 
   constructor(opts: {
     /** The `#terminals` element React mounts and owns; SessionManager
@@ -1270,7 +1276,47 @@ export class SessionManager {
       len: data.length,
       text: this.debugText(textEncoder.encode(data)),
     });
-    invoke("write_session", { id, data }).catch(() => {});
+    this.ptyCall(id, "write_session", { data });
+  }
+
+  /** Surface a failed `write_session`/`resize_session` once per dead session.
+   * Both fire in bursts while a session is gone — `write_session` on every
+   * keystroke, `resize_session` on every frame of a window drag — so a toast
+   * per rejection would bury the stack; instead the first failure names the
+   * worktree and later ones stay quiet until a successful PTY call, a
+   * restart (`trackSession`), or its terminal being closed */
+  private reportPtyError(id: string, err: unknown) {
+    if (this.disposed || this.droppedSession.has(id)) return;
+    this.droppedSession.add(id);
+    showError({
+      title: "Couldn't reach the agent session",
+      detail:
+        "The session is no longer running. Start the agent again to continue.",
+      subject: id,
+      output: err,
+    });
+  }
+
+  /** A `write_session`/`resize_session` call: a success clears the dead-
+   * session mark (the PTY is reachable again), a failure reports through
+   * [`reportPtyError`]. */
+  private ptyCall(
+    id: string,
+    cmd: "write_session" | "resize_session",
+    args: { data: string } | { rows: number; cols: number },
+  ): void {
+    const call =
+      cmd === "write_session"
+        ? invoke("write_session", { id, data: (args as { data: string }).data })
+        : invoke("resize_session", {
+            id,
+            rows: (args as { rows: number }).rows,
+            cols: (args as { cols: number }).cols,
+          });
+    call.then(
+      () => this.droppedSession.delete(id),
+      (err) => this.reportPtyError(id, err),
+    );
   }
 
   /**
@@ -1372,6 +1418,9 @@ export class SessionManager {
    * `createTerminal` when its reply names the old spawn. */
   trackSession(id: string, seq?: number) {
     if (this.disposed) return;
+    // The backend has just replaced `id`'s session with a new spawn, so a
+    // PTY error from the old one must not silence reporting for this one.
+    this.droppedSession.delete(id);
     this.resetStream(id, seq);
     if (this.usePullTransport) {
       // A fresh spawn's stream starts at offset 0 with its own seq. The
@@ -1545,6 +1594,7 @@ export class SessionManager {
     // hint forever and `hintBuffers` would just leak.
     this.hintBuffers.delete(id);
     this.hintedSessions.delete(id);
+    this.droppedSession.delete(id);
     this.pendingPrefills.delete(id);
     this.deferredOutput.delete(id);
     this.live.delete(id);
@@ -2199,7 +2249,7 @@ export class SessionManager {
     const { rows, cols } = entry.term;
     entry.lastRows = rows;
     entry.lastCols = cols;
-    invoke("resize_session", { id, rows, cols }).catch(() => {});
+    this.ptyCall(id, "resize_session", { rows, cols });
   }
 
   /** Make the TUI repaint its whole screen once: resize the PTY by one row
@@ -2214,8 +2264,8 @@ export class SessionManager {
     // A zero-row request would be clamped by the PTY layer; a 1-row terminal
     // has nothing to nudge (and the cap is far above it anyway).
     const detour = rows > 1 ? rows - 1 : rows + 1;
-    invoke("resize_session", { id, rows: detour, cols }).catch(() => {});
-    invoke("resize_session", { id, rows, cols }).catch(() => {});
+    this.ptyCall(id, "resize_session", { rows: detour, cols });
+    this.ptyCall(id, "resize_session", { rows, cols });
   }
 
   private fitActive() {
@@ -2242,11 +2292,7 @@ export class SessionManager {
     if (entry.lastRows === rows && entry.lastCols === cols) return;
     entry.lastRows = rows;
     entry.lastCols = cols;
-    invoke("resize_session", {
-      id: this.activeId,
-      rows,
-      cols,
-    }).catch(() => {});
+    this.ptyCall(this.activeId, "resize_session", { rows, cols });
   }
 }
 

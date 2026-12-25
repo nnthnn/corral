@@ -2977,3 +2977,167 @@ describe("SessionManager pull transport (macOS)", () => {
     });
   });
 });
+
+describe("SessionManager PTY error surfacing", () => {
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    listeners.clear();
+    attachSession.mockReset();
+    attachSession.mockResolvedValue({ info: {}, buffer: [] });
+    writeSession.mockReset();
+    writeSession.mockResolvedValue(undefined);
+    resizeSession.mockReset();
+    resizeSession.mockResolvedValue(undefined);
+    useStore.setState({ toasts: [] });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+  });
+
+  it("shows one error toast (count 1) across repeated write failures", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    writeSession.mockRejectedValue("session not found");
+
+    const term = FakeTerminal.instances[FakeTerminal.instances.length - 1];
+    term?.emitData("a");
+    term?.emitData("b");
+    term?.emitData("c");
+    await Promise.resolve();
+
+    const { toasts } = useStore.getState();
+    expect(toasts).toHaveLength(1);
+    // The dedup mark means only the first failure reaches showError; without
+    // it the toast is bumped and count climbs to 3.
+    expect(toasts[0]).toMatchObject({
+      kind: "error",
+      subject: "corral/hulling",
+      output: "session not found",
+      count: 1,
+    });
+  });
+
+  it("shows one toast when only resize fails (no write attempted)", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    resizeSession.mockRejectedValue("session not found");
+
+    // The first output triggers the one reannounced resize; nothing types.
+    fire("session-output", { id: "corral/hulling", data: "YQ==" });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(resizeSession).toHaveBeenCalledTimes(1);
+    expect(writeSession).not.toHaveBeenCalled();
+    const { toasts } = useStore.getState();
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]).toMatchObject({
+      kind: "error",
+      subject: "corral/hulling",
+      output: "session not found",
+      count: 1,
+    });
+  });
+
+  it("does not bump the toast when resize also fails after a write failure", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    writeSession.mockRejectedValue("session not found");
+    resizeSession.mockRejectedValue("session not found");
+
+    fire("session-output", { id: "corral/hulling", data: "YQ==" });
+    await Promise.resolve();
+    await Promise.resolve();
+    // The reannounced resize already failed first and made the one toast.
+    expect(resizeSession).toHaveBeenCalledTimes(1);
+    expect(useStore.getState().toasts[0]?.count).toBe(1);
+
+    // A keystroke then fails too: still one toast, count stays 1.
+    const term = FakeTerminal.instances[FakeTerminal.instances.length - 1];
+    term?.emitData("a");
+    await Promise.resolve();
+    expect(writeSession).toHaveBeenCalled();
+    const { toasts } = useStore.getState();
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].count).toBe(1);
+  });
+
+  it("does not re-toast when a dying session's last output lands between failures", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    writeSession.mockRejectedValue("session not found");
+    resizeSession.mockRejectedValue("session not found");
+
+    const term = FakeTerminal.instances[FakeTerminal.instances.length - 1];
+    term?.emitData("a");
+    await Promise.resolve();
+    // A trailing chunk arrives from the dead session; it must not clear the
+    // mark and let the reannounced resize fire a second toast.
+    fire("session-output", { id: "corral/hulling", data: "YQ==" });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const { toasts } = useStore.getState();
+    expect(toasts).toHaveLength(1);
+  });
+
+  it("reports again after a successful PTY call proves the session is back", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    writeSession.mockRejectedValue("session not found");
+
+    const term = FakeTerminal.instances[FakeTerminal.instances.length - 1];
+    term?.emitData("a");
+    await Promise.resolve();
+    useStore.setState({ toasts: [] });
+
+    // A successful write clears the mark, so the next failure reports again.
+    writeSession.mockResolvedValue(undefined);
+    term?.emitData("b");
+    await Promise.resolve();
+    writeSession.mockRejectedValue("session not found");
+    term?.emitData("c");
+    await Promise.resolve();
+
+    const { toasts } = useStore.getState();
+    expect(toasts).toHaveLength(1);
+  });
+
+  it("reports again after the session is restarted, even before any output", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    writeSession.mockRejectedValue("session not found");
+
+    const term = FakeTerminal.instances[FakeTerminal.instances.length - 1];
+    term?.emitData("a");
+    await Promise.resolve();
+    useStore.setState({ toasts: [] });
+
+    // A restart replaces the PTY and reuses the terminal entry; no output has
+    // arrived from the new spawn yet.
+    mgr.resetSizeCache("corral/hulling");
+    mgr.trackSession("corral/hulling", 2);
+    term?.emitData("b");
+    await Promise.resolve();
+
+    expect(useStore.getState().toasts).toHaveLength(1);
+  });
+
+  it("clears the dead-session mark when the terminal is closed", async () => {
+    const mgr = new SessionManager({ container, fontSize: 13 });
+    await mgr.show("corral/hulling");
+    writeSession.mockRejectedValue("session not found");
+
+    const term = FakeTerminal.instances[FakeTerminal.instances.length - 1];
+    term?.emitData("a");
+    await Promise.resolve();
+
+    mgr.closeTerminal("corral/hulling");
+    await mgr.show("corral/hulling");
+    useStore.setState({ toasts: [] });
+    FakeTerminal.instances[FakeTerminal.instances.length - 1]?.emitData("b");
+    await Promise.resolve();
+
+    expect(useStore.getState().toasts).toHaveLength(1);
+  });
+});
