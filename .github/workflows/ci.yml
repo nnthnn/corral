@@ -81,6 +81,21 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      # sccache caches per compilation unit on the GitHub Actions cache
+      # backend, so a `Cargo.lock` bump doesn't throw away the whole Tauri /
+      # webkit2gtk dependency tree the way `rust-cache`'s one-blob target dir
+      # does. `rust-cache` still warms the registry and the small crate
+      # targets that sccache doesn't cover.
+      # `SCCACHE_GHA_ENABLED` has to be in the server's environment when it
+      # starts, not just the step that runs cargo: the action installs sccache
+      # and exports `SCCACHE_PATH`, but doesn't enable the GHA backend itself.
+      - name: sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+      - name: Export sccache env
+        run: echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+
       - name: Cache cargo registry/build
         uses: Swatinem/rust-cache@v2
 
@@ -129,6 +144,16 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+
+      # `SCCACHE_GHA_ENABLED` has to be in the server's environment when it
+      # starts, not just the step that runs cargo: the action installs sccache
+      # and exports `SCCACHE_PATH`, but doesn't enable the GHA backend itself.
+      - name: sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+      - name: Export sccache env
+        run: echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
 
       - name: Cache cargo registry/build
         uses: Swatinem/rust-cache@v2
