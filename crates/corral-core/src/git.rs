@@ -675,19 +675,27 @@ fn conflicts_with_base(dir: &Path, base_ref: &str) -> bool {
 /// ancestor of base") is never proof of a merge on its own. Real evidence
 /// takes one of two forms, checked regardless of whether `HEAD` and `base`
 /// currently sit at the same commit:
-/// - a merge commit reachable from `base` that names `HEAD` as a parent
-///   (`base_has_merge_of`) — covers `git merge --no-ff`;
-/// - a "Fast-forward" entry for `branch` in `base`'s reflog
-///   (`base_has_ff_merge_reflog_entry`) — covers `git merge --ff-only`
-///   (whether run through corral's merge button or a terminal), which
-///   collapses `HEAD` and `base` onto the identical commit and so leaves no
-///   merge commit to find. Reflog entries persist even after `base` advances
-///   further, so this still fires once other work has landed on `base`
-///   since. Only a branch that never diverged (and was never merged) has
-///   neither signal.
+/// - a merge commit reachable from `base` that names `HEAD` as a non-first
+///   parent (`base_has_merge_of`) — covers `git merge --no-ff`;
+/// - a "Fast-forward" entry for `branch` in `base`'s reflog whose recorded
+///   destination commit is exactly `HEAD` (`base_has_ff_merge_reflog_entry`)
+///   — covers `git merge --ff-only` (whether run through corral's merge
+///   button or a terminal), which collapses `HEAD` and `base` onto the
+///   identical commit and so leaves no merge commit to find. Reflog entries
+///   persist even after `base` advances further, so this still fires once
+///   other work has landed on `base` since. Only a branch that never diverged
+///   (and was never merged) has neither signal.
+///
+/// Both signals verify commit identity, not just the branch name: branch
+/// names can be reused after `corral rename` (or `git branch -m`), so a merge
+/// recorded for an older branch of the same name must not be mistaken for
+/// merging today's `HEAD`.
 pub fn is_merged_into_base(dir: &Path, base: &str, branch: &str) -> bool {
+    let Ok(head) = git(dir, &["rev-parse", "HEAD"]) else {
+        return false;
+    };
     let is_ancestor = Command::new("git")
-        .args(["merge-base", "--is-ancestor", "HEAD", base])
+        .args(["merge-base", "--is-ancestor", &head, base])
         .current_dir(dir)
         .output()
         .map(|o| o.status.success())
@@ -695,10 +703,7 @@ pub fn is_merged_into_base(dir: &Path, base: &str, branch: &str) -> bool {
     if !is_ancestor {
         return false;
     }
-    let Ok(head) = git(dir, &["rev-parse", "HEAD"]) else {
-        return false;
-    };
-    base_has_merge_of(dir, base, &head) || base_has_ff_merge_reflog_entry(dir, base, branch)
+    base_has_merge_of(dir, base, &head) || base_has_ff_merge_reflog_entry(dir, base, branch, &head)
 }
 
 /// True if some commit reachable from `base` but not from `head` (i.e. added
@@ -706,6 +711,14 @@ pub fn is_merged_into_base(dir: &Path, base: &str, branch: &str) -> bool {
 /// direct proof `head`'s history was folded into `base` via a real merge
 /// commit, as opposed to `head` merely being an old ancestor `base` has
 /// since moved past without ever merging it.
+///
+/// The first parent of a merge commit is whatever was current before the
+/// merge — for a merge into `base` that is a previous `base` tip, which a
+/// fresh branch that never diverged from `base` can sit at. A plain commit at
+/// that first-parent position is therefore not proof of a merge; a `head`
+/// that is itself a merge commit (the feature merged `base` into itself,
+/// then `base` merged the feature) is, and still counts as a first parent.
+/// Other parents (a `--no-ff` branch tip) always count.
 fn base_has_merge_of(dir: &Path, base: &str, head: &str) -> bool {
     let Ok(log) = git_untrimmed(
         dir,
@@ -713,8 +726,15 @@ fn base_has_merge_of(dir: &Path, base: &str, head: &str) -> bool {
     ) else {
         return false;
     };
-    log.lines()
-        .any(|parents| parents.split_whitespace().any(|p| p == head))
+    let head_is_merge = git(dir, &["rev-list", "--parents", "-n", "1", head])
+        .ok()
+        .is_some_and(|line| line.split_whitespace().count() > 2);
+    log.lines().any(|parents| {
+        parents
+            .split_whitespace()
+            .enumerate()
+            .any(|(i, p)| p == head && (i > 0 || head_is_merge))
+    })
 }
 
 /// Best-effort scan of `base`'s reflog for a recorded fast-forward merge of
@@ -725,16 +745,29 @@ fn base_has_merge_of(dir: &Path, base: &str, head: &str) -> bool {
 /// the reflog is missing/expired — indistinguishable, at that point, from a
 /// branch that never diverged.
 ///
+/// Matches only an entry whose destination commit (`%H`, the reflog line's
+/// new value) is exactly `head`: a `"merge <branch>: Fast-forward"` line for
+/// a *previous* branch with the same name that recorded a different commit
+/// must not count as merging the current branch. (A new branch that sits at
+/// that exact old merge commit is reported merged, since all its commits are
+/// in `base`.)
+///
 /// Capped at the 100 most recent entries (`-n 100`): the merge entry of
 /// interest is always recent, and a long-lived busy repo's reflog can hold
 /// 100k+ entries that we'd otherwise read on every status poll.
-fn base_has_ff_merge_reflog_entry(dir: &Path, base: &str, branch: &str) -> bool {
-    let Ok(log) = git_untrimmed(dir, &["reflog", "show", "--format=%gs", "-n", "100", base]) else {
+fn base_has_ff_merge_reflog_entry(dir: &Path, base: &str, branch: &str, head: &str) -> bool {
+    let Ok(log) = git_untrimmed(
+        dir,
+        &["reflog", "show", "--format=%H%x09%gs", "-n", "100", base],
+    ) else {
         return false;
     };
     let needle = format!("merge {branch}:");
-    log.lines()
-        .any(|line| line.starts_with(&needle) && line.contains("Fast-forward"))
+    log.lines().any(|line| {
+        line.split_once('\t').is_some_and(|(commit, subject)| {
+            commit == head && subject.starts_with(&needle) && subject.contains("Fast-forward")
+        })
+    })
 }
 
 /// The current branch's upstream tracking ref (e.g. `origin/feat/x`), or
@@ -3444,6 +3477,195 @@ pub mod tests {
 
         let st = status(repo.path()).unwrap();
         assert!(st.merged_into_base);
+    }
+
+    #[test]
+    fn status_reports_not_merged_when_a_fast_forwarded_branch_name_is_reused() {
+        // Regression test for a reused branch name: feat/x was fast-forward
+        // merged, then a new branch with the same name was created off the
+        // later base tip and given fresh work on top. The old
+        // "merge feat/x: Fast-forward" reflog entry names a different commit
+        // and must not mark the new branch as merged.
+        let repo = init_repo();
+        run_git(repo.path(), &["checkout", "-b", "feat/reused"]);
+        std::fs::write(repo.path().join("old.txt"), "old\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "old feature"]);
+
+        run_git(repo.path(), &["checkout", "main"]);
+        run_git(repo.path(), &["merge", "--ff-only", "feat/reused"]);
+        std::fs::write(repo.path().join("later.txt"), "later\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "later main work"]);
+        run_git(repo.path(), &["branch", "-D", "feat/reused"]);
+
+        run_git(repo.path(), &["checkout", "-b", "feat/reused"]);
+        std::fs::write(repo.path().join("new.txt"), "new\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "new work"]);
+
+        let st = status(repo.path()).unwrap();
+        assert_eq!(st.commits_ahead_of_base, 1);
+        assert!(!st.merged_into_base);
+    }
+
+    #[test]
+    fn status_reports_not_merged_for_a_fresh_branch_reusing_a_fast_forwarded_name() {
+        // Same reuse trap without new commits: after feat/x was fast-forward
+        // merged and main moved on, a fresh branch named feat/x at main's tip
+        // has never diverged and was never merged. The stale reflog entry
+        // (whose recorded commit is not HEAD) must not mark it merged.
+        let repo = init_repo();
+        run_git(repo.path(), &["checkout", "-b", "feat/reused"]);
+        std::fs::write(repo.path().join("old.txt"), "old\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "old feature"]);
+
+        run_git(repo.path(), &["checkout", "main"]);
+        run_git(repo.path(), &["merge", "--ff-only", "feat/reused"]);
+        std::fs::write(repo.path().join("later.txt"), "later\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "later main work"]);
+        run_git(repo.path(), &["branch", "-D", "feat/reused"]);
+
+        run_git(repo.path(), &["checkout", "-b", "feat/reused"]);
+
+        let st = status(repo.path()).unwrap();
+        assert_eq!(st.commits_ahead_of_base, 0);
+        assert!(!st.merged_into_base);
+    }
+
+    #[test]
+    fn status_reports_not_merged_when_a_no_ff_merged_name_is_reused() {
+        // Reusing the name of a --no-ff merged branch: the old merge commit
+        // names the old tip as a parent, not the new branch's HEAD.
+        let repo = init_repo();
+        run_git(repo.path(), &["checkout", "-b", "feat/reused"]);
+        std::fs::write(repo.path().join("old.txt"), "old\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "old feature"]);
+
+        run_git(repo.path(), &["checkout", "main"]);
+        run_git(
+            repo.path(),
+            &[
+                "merge",
+                "--no-ff",
+                "--quiet",
+                "-m",
+                "merge old",
+                "feat/reused",
+            ],
+        );
+        run_git(repo.path(), &["branch", "-D", "feat/reused"]);
+        run_git(repo.path(), &["checkout", "-b", "feat/reused"]);
+        std::fs::write(repo.path().join("new.txt"), "new\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "new work"]);
+
+        let st = status(repo.path()).unwrap();
+        assert_eq!(st.commits_ahead_of_base, 1);
+        assert!(!st.merged_into_base);
+    }
+
+    #[test]
+    fn status_reports_merged_when_the_feature_merged_base_first_then_base_fast_forwarded() {
+        // Mirror topology: the feature branch merged main into itself first
+        // (making it the merge commit's first parent) and base then
+        // fast-forwarded to that tip. The branch was genuinely merged and
+        // must still report merged.
+        let repo = init_repo();
+        run_git(repo.path(), &["checkout", "-b", "feat/mirror"]);
+        std::fs::write(repo.path().join("feature.txt"), "feature\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "feature work"]);
+        run_git(repo.path(), &["checkout", "main"]);
+        std::fs::write(repo.path().join("later.txt"), "later\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "main work"]);
+        run_git(repo.path(), &["checkout", "feat/mirror"]);
+        run_git(
+            repo.path(),
+            &["merge", "--no-ff", "--quiet", "-m", "merge main", "main"],
+        );
+        run_git(repo.path(), &["checkout", "main"]);
+        run_git(repo.path(), &["merge", "--ff-only", "feat/mirror"]);
+
+        // Recreate the branch at the merged tip, as the worktree still is.
+        run_git(repo.path(), &["checkout", "feat/mirror"]);
+        let st = status(repo.path()).unwrap();
+        assert_eq!(st.commits_ahead_of_base, 0);
+        assert!(st.merged_into_base);
+    }
+
+    #[test]
+    fn status_reports_merged_when_the_feature_merged_base_first_then_base_merged_it_with_no_ff() {
+        // Same mirror topology, but base integrates the feature with a
+        // --no-ff merge commit whose first parent is the feature's
+        // `git merge main` commit (and `base..HEAD` is empty because all of
+        // its history is already in base). Still a genuine merge.
+        let repo = init_repo();
+        run_git(repo.path(), &["checkout", "-b", "feat/mirror"]);
+        std::fs::write(repo.path().join("feature.txt"), "feature\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "feature work"]);
+        run_git(repo.path(), &["checkout", "main"]);
+        std::fs::write(repo.path().join("later.txt"), "later\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "main work"]);
+        run_git(repo.path(), &["checkout", "feat/mirror"]);
+        run_git(
+            repo.path(),
+            &["merge", "--no-ff", "--quiet", "-m", "merge main", "main"],
+        );
+        run_git(repo.path(), &["checkout", "main"]);
+        run_git(
+            repo.path(),
+            &[
+                "merge",
+                "--no-ff",
+                "--quiet",
+                "-m",
+                "merge feature",
+                "feat/mirror",
+            ],
+        );
+        run_git(repo.path(), &["checkout", "feat/mirror"]);
+
+        let st = status(repo.path()).unwrap();
+        assert_eq!(st.commits_ahead_of_base, 0);
+        assert!(st.merged_into_base);
+    }
+
+    #[test]
+    fn status_reports_not_merged_for_a_never_diverged_branch_when_base_merges_something_else() {
+        // A merge commit in base names base's previous tip as its *first*
+        // parent; a fresh branch sitting at that previous tip has never been
+        // merged, even though its HEAD is a parent of the merge commit.
+        let repo = init_repo();
+        run_git(repo.path(), &["checkout", "-b", "feat/never-touched"]);
+        run_git(repo.path(), &["checkout", "main"]);
+        run_git(repo.path(), &["checkout", "-b", "feat/other"]);
+        std::fs::write(repo.path().join("other.txt"), "other\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "other work"]);
+        run_git(repo.path(), &["checkout", "main"]);
+        run_git(
+            repo.path(),
+            &[
+                "merge",
+                "--no-ff",
+                "--quiet",
+                "-m",
+                "merge other",
+                "feat/other",
+            ],
+        );
+        run_git(repo.path(), &["checkout", "feat/never-touched"]);
+
+        let st = status(repo.path()).unwrap();
+        assert_eq!(st.commits_ahead_of_base, 0);
+        assert!(!st.merged_into_base);
     }
 
     #[test]
